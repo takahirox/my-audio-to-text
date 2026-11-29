@@ -45,3 +45,14 @@ export async function authorizePage(tabId) {
   try { const description = await connection.request('describe'); return { ...target, label: `${description.label} · tab ${tabId} · top frame` }; }
   finally { connection.close(); }
 }
+
+export async function observePageSelection(target, publish, signal, unavailable, connectionFactory = (...args) => new PageConnection(...args)) {
+  if (!target) throw Error('Invoke the toolbar on a normal page, then Start in Live.');
+  signal.throwIfAborted();
+  const connection = connectionFactory(target, event => {
+    if (event.event === 'selection') publish(event.text);
+    if (event.event === 'ended') unavailable(Error(event.error));
+  });
+  signal.addEventListener('abort', () => connection.close(), { once: true });
+  await connection.request('observe-selection');
+}

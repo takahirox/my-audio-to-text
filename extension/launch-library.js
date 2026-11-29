@@ -1,5 +1,6 @@
-import { GraphLibrary, openLibrary, readLibrary, readSelectedGraph, usable, legacyChanged, compareGraphNames } from './graph-library.js';
+import { GraphLibrary, openLibrary, readLibrary, readSelectedGraph, resolvedEntryGraph, usable, legacyChanged, compareGraphNames } from './graph-library.js';
 import { webVoiceChoices } from './web-voice-graph.js';
+import { executableGraph, SELECTED_TEXT } from './graph.js';
 
 // Executed in the existing offscreen DOM host: localStorage remains the single
 // source of truth and all selection changes use the library's existing Web Lock.
@@ -28,5 +29,7 @@ export async function launchLibrary(storage, operation = 'live-list', id, locks 
   }
   const entries = choices(library);
   const defaultId = entries.some(entry => entry.id === library.assignments[target]) ? library.assignments[target] : null;
-  return { graphs: entries.map(({ id, name }) => ({ id, name })), defaultId };
+  const selectedText = !web && defaultId && executableGraph(resolvedEntryGraph(entries.find(entry => entry.id === defaultId), library))
+    .nodes.some(node => node.type === SELECTED_TEXT);
+  return { graphs: entries.map(({ id, name }) => ({ id, name })), defaultId, ...(selectedText && { selectedText }) };
 }

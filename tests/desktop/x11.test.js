@@ -77,9 +77,9 @@ async function editor(t, dir) {
   return { id, process, get };
 }
 
-async function gtkFixture(t, dir) {
+async function gtkFixture(t, dir, ...args) {
   const path = join(dir, 'editor.json');
-  const process = child(t, '/usr/bin/python3', ['tests/desktop/editor.py', path]);
+  const process = child(t, '/usr/bin/python3', ['tests/desktop/editor.py', path, ...args]);
   const id = await windowId('^Voice typing test editor$');
   return { id, process, get: () => JSON.parse(readFileSync(path, 'utf8')) };
 }
@@ -430,6 +430,47 @@ test('packaged app follows GTK focus and skips protected controls during a sessi
     values: ['left|right', '', 'secret', 'xaby'], focus: 5, limitedEdits: 1,
     tagged: 'open locked tail', constrained: 'left|abright', constrainedCaret: 7, constrainedEdits: 1,
   });
+});
+
+test('packaged X11 shortcut observes GTK read-only selection and keeps it for Live Graph Actions', { timeout: 45000 }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'desktop-x11-selection-'));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10 }));
+  const { app, page, phase, view, show } = await launch(t);
+  const graph = { version: GRAPH_VERSION, nodes: ['SelectedText', 'Button', 'Hold', 'Display', 'FloatingDisplay']
+    .map((type, index) => graphNode(type, ['selection', 'action', 'held', 'result', 'latest'][index])),
+  edges: [edge('selection', 'text', 'latest', 'text'), edge('selection', 'text', 'held', 'input'),
+    edge('action', 'trigger', 'held', 'trigger'), edge('held', 'value', 'result', 'input1')] };
+  await importGraph(page, 'Selection fixture', graph);
+  await selectGraph(page, 'Selection fixture');
+  await page.getByRole('button', { name: 'Live', exact: true }).click();
+  const native = await gtkFixture(t, dir, '--selection');
+  await activate(native.id);
+  x('key', 'ctrl+a');
+  await trigger(native.id);
+  await phase('running');
+  assert.equal((await view()).session.microphone, false);
+  const indicator = app.windows().find(window => window.url().endsWith('/indicator.html'));
+  const latest = indicator.locator('#floating-text');
+  const initial = '  東京🙂\n next  ';
+  await expect.poll(() => latest.textContent()).toBe(initial);
+  assert.equal(x('getwindowfocus'), native.id);
+
+  await show();
+  const action = page.getByRole('button', { name: 'Run action' }), result = page.getByRole('tabpanel');
+  await expect(result).toHaveText('');
+  await action.click();
+  await expect.poll(() => result.textContent()).toBe(initial);
+  await expect.poll(() => latest.textContent()).toBe(initial);
+  await activate(native.id);
+  x('key', 'Left');
+  await expect(latest).toHaveText('');
+  await show();
+  await action.click();
+  await expect(result).toHaveText('');
+  await page.getByRole('button', { name: 'Stop', exact: true }).click();
+  await phase('idle');
+  assert.equal(native.get().copies, 0);
+  assert.equal(native.get().values[0], initial);
 });
 
 test('packaged app skips unsupported Chromium targets and follows focus back to an editor', { timeout: 90000 }, async t => {

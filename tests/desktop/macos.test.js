@@ -233,11 +233,13 @@ const originalClipboard = [
 function dispatchFixture(t, tool) {
   const target = new FocusedTarget(tool, [], {
     onFailure: (id, error) => { void controller.cancel(error, id); },
+    onSelection: (...args) => controller.selection(...args),
     onLost: () => {},
   });
-  const runtime = [];
+  const runtime = [], selections = [];
   const controller = new DesktopSession({
     target,
+    onSelection: update => selections.push(update),
     run: async (action, id) => {
       runtime.push([action, id]);
       controller.captureState(id, action === 'start');
@@ -270,8 +272,45 @@ function dispatchFixture(t, tool) {
   };
   // The stdin reader signals the blocked AX call without waiting for main.
   const resumeFocus = () => target.connect().process.stdin.write('{"action":"resume-focus"}\n');
-  return { target, controller, configure, dispatched, start, runtime, resumeFocus, waiting: () => waiting, focusReadPaused: () => focusReadPaused };
+  return { target, controller, configure, dispatched, start, runtime, selections, resumeFocus, waiting: () => waiting, focusReadPaused: () => focusReadPaused };
 }
+
+test('macOS reads AX selection from read-only text and keeps it across Live focus without posting keys', async t => {
+  const { configure, controller, selections } = dispatchFixture(t, await compileDispatchFixture(t));
+  const initial = '  東京🙂\n next  ';
+  const plan = { selectedText: true, displays: [], graph: {} };
+  const original = await configure({ selection: initial, readOnly: true, notEditable: true, canPost: false, advance: 500 });
+  assert.equal(original.selectionReads, 0);
+  await controller.start(plan);
+  const { id } = controller.current;
+  assert.equal(await controller.observeSelection(id), initial);
+  assert.deepEqual(selections.map(update => update.text), [initial]);
+
+  let state = await configure({ frontPid: process.pid, selection: 'own controls', advance: 500 });
+  assert.equal(state.selectionReads, 1);
+  assert.equal(await controller.observeSelection(id), initial);
+  await configure({ frontPid: 100, selection: 'new external text', advance: 500 });
+  await configure({ selection: '', advance: 500 });
+  await configure({ selection: 'text before protected field', advance: 500 });
+  state = await configure({ protected: true, selection: 'secret', advance: 500 });
+  assert.equal(state.selectionReads, 4);
+  assert.deepEqual(selections.map(update => update.text), [initial, 'new external text', '', 'text before protected field', '']);
+  await configure({ protected: false, axFailure: 'AXFocusedUIElement', advance: 500 });
+  assert.equal(selections.length, 5);
+  await controller.stop();
+  controller.selection(id, 'late');
+  state = await configure({ axFailure: '', selection: 'after stop', advance: 500 });
+  assert.equal(state.selectionReads, 4);
+  assert.equal(state.keyDowns, 0);
+  assert.deepEqual(state.clipboard, originalClipboard);
+  assert.equal(selections.length, 5);
+
+  await configure({ trusted: false });
+  await controller.start(plan);
+  await assert.rejects(controller.observeSelection(controller.current.id), /Accessibility/);
+  assert.equal(controller.state.phase, 'running');
+  await controller.cancel();
+});
 
 test('macOS clipboard paste', async t => {
   const tool = await compileDispatchFixture(t);

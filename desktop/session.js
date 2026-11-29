@@ -1,7 +1,7 @@
 // The main process authorizes focused TEXT delivery from Start through the Stop drain.
 export class DesktopSession {
-  constructor({ target, run, onChange, onDisplay, onFloatingDisplay }) {
-    Object.assign(this, { target, run, onChange, onDisplay, onFloatingDisplay });
+  constructor({ target, run, onChange, onDisplay, onFloatingDisplay, onSelection }) {
+    Object.assign(this, { target, run, onChange, onDisplay, onFloatingDisplay, onSelection });
     this.state = { phase: 'idle', error: '', microphone: false };
   }
 
@@ -37,7 +37,9 @@ export class DesktopSession {
     session.floatingText = '';
     this.update({ phase: 'stopping' });
     try {
+      const selectionStopped = this.stopSelection(session);
       await this.run('stop', session.id);
+      await selectionStopped;
       await session.queue;
       if (this.current === session && this.state.phase === 'stopping') await this.finish(session, 'stopping');
     } catch (error) { await this.cancel(error.message, session.id); }
@@ -59,6 +61,7 @@ export class DesktopSession {
       // Release authorization before waiting for renderer cleanup. A response
       // from an already dispatched OS mutation is never retried.
       const results = await Promise.allSettled([
+        this.stopSelection(session),
         this.release(session),
         session.plan.focused ? session.queue : undefined,
         started ? this.run('cancel', session.id) : undefined,
@@ -69,6 +72,40 @@ export class DesktopSession {
 
   release(session) {
     return session.release ??= session.plan.focused ? this.target.request('release', session.id) : Promise.resolve();
+  }
+
+  observesSelection(session, id) {
+    return session?.id === id && session?.admitted && session.plan.selectedText
+      && ['preparing', 'running'].includes(this.state.phase);
+  }
+
+  async observeSelection(id) {
+    const session = this.current;
+    if (!this.observesSelection(session, id)) throw Error('The graph is no longer authorized to observe selection.');
+    session.selectionSetup ??= this.target.request('observe-selection', id);
+    await session.selectionSetup;
+    if (session.selectionEnded) throw Error(session.selectionEnded);
+    if (this.observesSelection(session, id)) return session.selectedText;
+  }
+
+  selection(id, text, error) {
+    const session = this.current;
+    if (!this.observesSelection(session, id) || !session.selectionSetup || session.selectionEnded) return;
+    if (typeof error === 'string') {
+      session.selectedText = undefined;
+      session.selectionEnded = error;
+    } else {
+      if (typeof text !== 'string') return;
+      session.selectedText = text;
+    }
+    this.onSelection?.({ id, text, error });
+  }
+
+  stopSelection(session) {
+    session.selectedText = undefined;
+    if (!session.selectionSetup) return Promise.resolve();
+    // A detached provider is a source limitation, including during teardown.
+    return session.selectionStopped ??= this.target.request('stop-selection', session.id).catch(() => {});
   }
 
   async finish(session, phase, error = '') {

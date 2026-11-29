@@ -86,6 +86,19 @@ async function start(id, graph) {
   try {
     const runtime = buildGraph(graph, {
       preload: true,
+      async observeSelection(publish, signal, unavailable) {
+        let delivered = false;
+        const unsubscribe = host.onSelection(update => {
+          if (update.id !== id || signal.aborted) return;
+          delivered = true;
+          if (update.error) unavailable(Error(update.error));
+          else publish(update.text);
+        });
+        signal.addEventListener('abort', unsubscribe, { once: true });
+        const initial = await host.observeSelection(id);
+        if (!delivered) publish(initial);
+      },
+      onSelectionUnavailable: (node, message) => status(node, `Selected Text unavailable. ${message}`, 'warning'),
       formatterOptions: { separatePreviews: true },
       hostNodes: {
         [MICROPHONE]: ({ id: node }) => new DesktopMicrophoneNode(fail, capturing => onCaptureChange(node, capturing)),

@@ -1,8 +1,9 @@
 // Transport and toolbar capabilities only. The offscreen coordinator owns all
 // native resources and tab-keyed acquisition/teardown barriers.
+export const liveTabGrantKey = session => `live-tab-grant:${session}`;
+
 export function installTabCaptureBridge({ ensureHost, hostPost, idleCleanup }, chrome = globalThis.chrome) {
   const clients = new Map(), acquisitions = new Map(), epochs = new Map();
-  const grantKey = session => `live-tab-grant:${session}`;
   const post = (port, message) => { try { port.postMessage(message); } catch {} };
   function remove(client, error = '') {
     if (clients.get(client.id) !== client) return;
@@ -54,7 +55,7 @@ export function installTabCaptureBridge({ ensureHost, hostPost, idleCleanup }, c
       client = { id: crypto.randomUUID(), port, tabId: message.tabId, session: message.session };
       clients.set(client.id, client); // Reserve host lifetime before any await.
       void (async () => {
-        const grant = (await chrome.storage.session.get(grantKey(client.session)))[grantKey(client.session)];
+        const grant = (await chrome.storage.session.get(liveTabGrantKey(client.session)))[liveTabGrantKey(client.session)];
         if (!grant || grant.tabId !== client.tabId || !Number.isInteger(client.tabId) ||
             (epochs.has(client.tabId) && epochs.get(client.tabId) !== grant.epoch) ||
             url.searchParams.get('session') !== client.session || url.searchParams.get('tab') !== String(client.tabId)) {
@@ -63,7 +64,7 @@ export function installTabCaptureBridge({ ensureHost, hostPost, idleCleanup }, c
         if (client.canceled || disconnected) return;
         await ensureHost();
         // Navigation may revoke the capability while the host is starting.
-        const current = (await chrome.storage.session.get(grantKey(client.session)))[grantKey(client.session)];
+        const current = (await chrome.storage.session.get(liveTabGrantKey(client.session)))[liveTabGrantKey(client.session)];
         if (!current || current.tabId !== client.tabId || (epochs.has(client.tabId) && epochs.get(client.tabId) !== current.epoch)) throw Error('Source tab navigated or closed. Invoke its toolbar to open a new Live window.');
         if (client.canceled || disconnected) return;
         client.sent = true;
@@ -95,12 +96,17 @@ export function installTabCaptureBridge({ ensureHost, hostPost, idleCleanup }, c
   return {
     clients,
     async authorize(session, tabId, openWindow) {
-      const key = grantKey(session);
+      const key = liveTabGrantKey(session);
       const epoch = epochs.get(tabId) || crypto.randomUUID(); epochs.set(tabId, epoch);
-      await chrome.storage.session.set({ [key]: { tabId, epoch } });
+      const grant = { tabId, epoch };
+      await chrome.storage.session.set({ [key]: grant });
       try {
-        const window = await openWindow();
-        if (epochs.get(tabId) === epoch) await chrome.storage.session.set({ [key]: { tabId, epoch, windowId: window.id } });
+        const window = await openWindow(async pageTarget => {
+          if (epochs.get(tabId) !== epoch) return;
+          grant.pageTarget = pageTarget;
+          await chrome.storage.session.set({ [key]: grant });
+        });
+        if (epochs.get(tabId) === epoch) await chrome.storage.session.set({ [key]: { ...grant, windowId: window.id } });
         else await chrome.storage.session.remove(key);
       } catch (error) { await chrome.storage.session.remove(key); throw error; }
     },

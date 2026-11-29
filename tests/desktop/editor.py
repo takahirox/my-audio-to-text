@@ -9,6 +9,7 @@ gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk, GLib, GObject
 
 state = Path(sys.argv[1])
+selection_fixture = "--selection" in sys.argv
 window = Gtk.Window(title="Voice typing test editor")
 window.set_default_size(420, 230)
 box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -69,6 +70,11 @@ window.add(box)
 window.connect("destroy", Gtk.main_quit)
 window.show_all()
 a.grab_focus()
+if selection_fixture:
+    a.get_buffer().set_text("  東京🙂\n next  ")
+    a.set_editable(False)
+    copies = []
+    a.connect("copy-clipboard", lambda *_args: copies.append(True))
 
 def report():
     values = []
@@ -83,6 +89,8 @@ def report():
              "constrained": constrained_text.get_text(*constrained_text.get_bounds(), True),
              "constrainedCaret": constrained_text.get_iter_at_mark(constrained_text.get_insert()).get_offset(),
              "constrainedEdits": constrained_edits}
+    if selection_fixture:
+        value["copies"] = len(copies)
     temp = state.with_suffix(".tmp")
     try:
         temp.write_text(json.dumps(value))

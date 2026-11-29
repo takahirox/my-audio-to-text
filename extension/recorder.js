@@ -3,9 +3,12 @@ import { renderTextRegions } from './live-text-regions.js';
 import { GRAPH_VERSION, GRAPH_KEY, INPUT_TYPES, executableGraph, graphExecutionFingerprint } from './graph.js';
 import { openLibrary, readLiveGraph, readSelectedGraph, readLibrary, resolvedEntryGraph, LIBRARY_KEY } from './graph-library.js';
 import { audioToWav } from '../web/synthesized-audio.js';
+import { liveTabGrantKey } from './tab-capture-background.js';
 
 const params = new URLSearchParams(location.search);
 const sessionId = params.get('session') || crypto.randomUUID();
+const tabId = params.has('tab') ? Number(params.get('tab')) : NaN;
+let preparingPage = Number.isInteger(tabId);
 let selectedGraphId = params.get('graph');
 const readWindowGraph = () => readSelectedGraph(localStorage, selectedGraphId);
 const element = id => document.getElementById(id);
@@ -84,6 +87,7 @@ const session = new TabSession(view => {
   element('retry-models').hidden = !['error', 'canceled'].includes(view.modelState);
   element('status').textContent = view.status;
   element('session-prompt').textContent = view.prompt;
+  element('selection-status').textContent = view.selectionStatus || '';
   element('errors').textContent = graphError || view.error;
   const inputs = (view.state !== 'idle' ? view.activeGraph : view.savedGraph)?.nodes.filter(node => INPUT_TYPES.includes(node.type)) || [];
   element('tab-status').textContent = inputs.length ? inputs.map(node => `${node.id} · ${node.type === 'MicrophoneAudio' ? 'microphone' : `whole tab ${view.tabId ?? '(invoke toolbar)'}`}`).join('\n') : 'No active audio sources.';
@@ -103,7 +107,7 @@ const session = new TabSession(view => {
   element('tts-output').hidden = !audioURLs.size && !hasSpeaker;
   element('model-recovery').hidden = !view.modelRecovery;
   const needsTab = nextGraph.nodes.some(node => node.type === 'ChromeTabAudio');
-  element('start').disabled = !!graphError || running || view.modelState !== 'ready' || view.preparingOutput || (needsTab && !Number.isInteger(view.tabId));
+  element('start').disabled = !!graphError || running || view.modelState !== 'ready' || preparingPage || view.preparingOutput || (needsTab && !Number.isInteger(view.tabId));
   element('stop').disabled = view.modelState !== 'preparing' && !['loading', 'starting', 'running'].includes(view.state);
   const nextState = JSON.stringify(graphState(view));
   if (!closed && nextState !== publishedState) { publishedState = nextState; stateChannel.postMessage(graphState(view)); }
@@ -156,15 +160,22 @@ async function invokeTab(tabId) {
   clearAudio();
   session.update({ tabId });
   if (!refreshSaved()) return;
+  const key = liveTabGrantKey(sessionId);
+  const grant = (await chrome.storage.session.get(key).catch(() => ({})))[key];
+  if (grant?.tabId === tabId && grant.pageTarget?.tabId === tabId
+      && (grant.windowId === undefined || grant.windowId === (await chrome.windows.getCurrent()).id)) {
+    session.selectionTarget = grant.pageTarget;
+  }
   await session.prepareFocusedOutput(tabId);
   // Toolbar invocation selects the target. Capture and permission requests
   // remain tied to the explicit Start button after model readiness.
 }
-const tabId = params.has('tab') ? Number(params.get('tab')) : NaN;
 if (Number.isInteger(tabId)) {
   // New Live windows open unfocused so tracking is prepared before a page
   // editor can blur on window deactivation.
-  void invokeTab(tabId).then(async () => {
+  void invokeTab(tabId).finally(async () => {
+    preparingPage = false;
+    session.update();
     if (!closed) { const live = await chrome.windows.getCurrent(); await chrome.windows.update(live.id, { focused: true }); }
   });
 }
