@@ -16,7 +16,8 @@ import { TranslationSchedulerNode } from './translation-scheduler.js';
 import { FocusedInputTextOutputNode } from './page-output-node.js';
 import { ExtensionMicrophoneAudioNode } from './media-source.js';
 import { TextAccumulatorNode, TextFormatterNode } from '../web/text-nodes.js';
-import { executableGraph, INPUT_TYPES, ASR_TYPES } from './graph.js';
+import { executableGraph, INPUT_TYPES, ASR_TYPES, SELECTED_TEXT } from './graph.js';
+import { SelectedTextNode } from '../web/selected-text-node.js';
 import { verifiedTtsCache } from './tts-cache.js';
 import { TextNode } from '../web/text-constant-node.js';
 import { SpeechToTextMoonshineSmallJaNode } from '../web/moonshine-small-ja-node.js';
@@ -143,6 +144,9 @@ export function buildGraph(graph, options) {
       case 'Button': node = new ButtonNode(); break;
       case 'Hold': node = new HoldNode({ onState: state => options.onHoldState?.(state, spec.id) }); break;
       case 'Text': node = new TextNode(spec.settings); break;
+      case SELECTED_TEXT:
+        node = new SelectedTextNode(options.observeSelection ?? (() => { throw Error('Selection is unavailable on this host.'); }),
+          error => options.onSelectionUnavailable?.(spec.id, error.message)); break;
       case 'TextProcessingLfm2': case 'TextProcessingQwen35':
         node = new TextProcessingNode({ ...spec.settings, lazy: !options.preload && gatedAncestor(spec.id), type: spec.type, workerFactory: options.textProcessingWorkerFactory,
           onEvent: event => options.onTextProcessingEvent?.(event, spec.id) }); break;

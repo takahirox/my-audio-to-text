@@ -18,6 +18,7 @@ import { processingPrompt, processingInputs, DEFAULT_PROCESSING_PROMPT, MAX_INST
 export const GRAPH_VERSION = 15;
 export const ASR_TYPES = ['SpeechToTextMoonshineMediumEn', 'SpeechToTextMoonshineSmallJa'];
 export const INPUT_TYPES = ['ChromeTabAudio', 'MicrophoneAudio'];
+export const SELECTED_TEXT = 'SelectedText';
 export const FIELD_TYPES = ['FocusedInputTextOutputNode'];
 export const GRAPH_KEY = 'processing-graph-v1';
 // Presentation only: committed data/ID first, then previews. Never reorder the
@@ -35,6 +36,7 @@ const aiPresentation = (label, model, languages, runtime = 'CPU / WASM') => ({
 // Fixed concrete production types and their public ports, not a model registry.
 export const NODE_TYPES = Object.freeze({
   ChromeTabAudio: { label: 'Chrome tab audio', inputs: {}, outputs: { audio: MONO_16KHZ_PCM } },
+  [SELECTED_TEXT]: { label: 'Selected Text', inputs: {}, outputs: { text: TEXT }, help: 'Publishes the current selected text when available, then emits changes, including empty text when the selection clears. Connect directly to process updates or use Hold and Button to process on demand.' },
   MicrophoneAudio: { label: 'Microphone audio', inputs: {}, outputs: { audio: MONO_16KHZ_PCM }, help: 'Press Start in Live to request microphone permission.' },
   FocusedInputTextOutputNode: { label: 'Focused input text output', inputs: { text: TEXT }, outputs: {}, help: 'Append plain text to the user-focused editable field on the toolbar-invoked tab. Connect ASR.final or a processor’s completed text output; no separate authorization or field picker.' },
   FloatingDisplay: { label: 'Floating Display', inputs: { text: TEXT }, outputs: {}, help: 'Show the latest TEXT beside the recording controls during the session. An empty string clears the display. Connect streaming ASR provisional for a dictation preview.' },

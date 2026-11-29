@@ -561,6 +561,10 @@ connections. Each input accepts one edge. Validation rejects unknown ports,
 invalid settings, duplicate IDs/edges and cycles. Consumers validate their own
 payloads, startup configuration and correlation.
 
+**Selected Text** is a source with one `text: TEXT` output and no inputs or
+settings. It can be placed in the parent graph or exposed through a Subgraph.
+See [processing selected text in Live](chrome-extension.md#process-selected-text-in-live).
+
 ## Capture, output and lifecycle
 
 Whole-tab capture uses the toolbar-invoked tab. Microphone capture requires

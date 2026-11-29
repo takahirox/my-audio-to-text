@@ -270,6 +270,37 @@ and press Start to request browser permission; denied/canceled permission is
 visible and late-granted tracks are released after cancellation.
 See [target policies, named ports and browser limitations](extension-graph.md).
 
+## Process selected text in Live
+
+Add **Selected Text** from **Sources / inputs** in Graph Editor. It emits the
+current selection as `text: TEXT` when available, then emits changes including
+an empty string when the selection clears. Unicode, spaces, and line breaks
+pass through as selected. The Node has no inputs or settings and can be used
+in a reusable Subgraph.
+
+- Automatic translation — `Selected Text.text → TranslateGemma.text → Floating Display.text`.
+- On-demand processing — connect `Selected Text.text → Hold.input` and
+  `Button.trigger → Hold.trigger`, then connect
+  `Hold.value → Text Processing.input1` and `Text Processing.result → Display.input1`.
+  Press the Button in **Live → Graph Actions** to process the latest selection.
+  You can press it again to process the same text. Text Processing requires a
+  nonempty input, so select text before pressing the Button.
+
+Save the graph, open a normal web page, and select some text. Invoke the toolbar
+there using the graph as the default or via **Graphs → Launch**. In Live, wait
+for the model to be ready and press **Start**. Return to the page to select
+other text. Live retains the latest snapshot when you switch to its controls.
+Either example runs without a microphone or a focused output Node.
+
+Only the toolbar-authorized top-level document is observed, and only while
+the graph is running. Read-only page text and ordinary input and textarea
+selections are supported. Frames, protected controls such as password fields,
+and browser-internal pages are outside this source's access. Some sites clear
+their selection on window blur. If that happens before Start, select the text
+again after starting. After page navigation or closing the target, invoke the
+toolbar on the desired page again. This uses the ordinary Live workflow and
+the toolbar's existing page access.
+
 ## Opt-in Web voice typing (#247)
 
 Right-click the extension toolbar icon and check **Microphone → Enable**. The native

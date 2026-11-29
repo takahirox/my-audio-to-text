@@ -1,4 +1,4 @@
-"""Insert into the current X11 field using AT-SPI. JSON lines are private pipes."""
+"""Read selected text and insert into the focused X11 field using AT-SPI."""
 import json
 import os
 import sys
@@ -51,6 +51,12 @@ class Focus:
         self.active_atom = self.x.intern_atom("_NET_ACTIVE_WINDOW")
         self.pid_atom = self.x.intern_atom("_NET_WM_PID")
         self.token = None
+        self.selection_token = None
+        self.selection_listener = None
+        self.selection_timer = None
+        self.selection_window = None
+        self.last_selection = None
+        self.next_selection_read = 0
         self.unadvanced_carets = {}
         self.shortcut_context = 0
         self.held_context = 0
@@ -62,14 +68,14 @@ class Focus:
         self.requests = deque()
         self.dispatch_source = None
 
-    def window(self):
+    def window(self, allow_own=False):
         active = self.root.get_full_property(self.active_atom, Xatom.WINDOW)
         if active is None or len(active.value) != 1 or active.value[0] == 0:
             raise TargetError()
         xid = int(active.value[0])
         window = self.x.create_resource_object("window", xid)
         pid = window.get_full_property(self.pid_atom, Xatom.CARDINAL)
-        if pid is None or len(pid.value) != 1 or pid.value[0] == os.getppid():
+        if pid is None or len(pid.value) != 1 or (not allow_own and pid.value[0] == os.getppid()):
             raise TargetError()
         focused = self.x.get_input_focus().focus
         # Editors can use an input child window of their EWMH toplevel.
@@ -110,7 +116,7 @@ class Focus:
                     raise TargetError()
         return offset, count
 
-    def locate(self, window, deadline):
+    def locate(self, window, deadline, selection=False):
         frames = []
         for app in children(Atspi.get_desktop(0), deadline):
             if app is not None and app.get_process_id() == window[1]:
@@ -129,7 +135,8 @@ class Focus:
             node = pending.pop()
             states = node.get_state_set()
             if states.contains(Atspi.StateType.FOCUSED):
-                self.editable(node)
+                if not selection:
+                    self.editable(node)
                 if focused is not None:
                     raise TargetError()
                 focused = node
@@ -139,6 +146,79 @@ class Focus:
         if focused is None or pending or self.window() != window:
             raise TargetError()
         return frames[0], focused
+
+    def selection_changed(self, *_args):
+        self.next_selection_read = 0
+
+    def start_selection(self, token):
+        if self.selection_token is not None or not isinstance(token, str):
+            raise ValueError("A selection observer is already active.")
+        self.selection_token = token
+        try:
+            listener = Atspi.EventListener.new(self.selection_changed, None)
+            if listener.register("object:text-selection-changed"):
+                self.selection_listener = listener
+        except GLib.Error:
+            pass  # A focused AT-SPI Text object can still be polled.
+        self.selection_timer = GLib.timeout_add(100, self.poll_selection)
+        self.poll_selection()
+
+    def stop_selection(self):
+        self.selection_token = None
+        if self.selection_timer is not None:
+            GLib.source_remove(self.selection_timer)
+            self.selection_timer = None
+        if self.selection_listener is not None:
+            listener, self.selection_listener = self.selection_listener, None
+            try:
+                listener.deregister("object:text-selection-changed")
+            except GLib.Error:
+                pass
+        self.selection_window = self.last_selection = None
+        self.next_selection_read = 0
+
+    @staticmethod
+    def read_selection(node):
+        if node.get_role() == Atspi.Role.PASSWORD_TEXT:
+            return ""
+        if "Text" not in node.get_interfaces() or node.get_state_set().contains(Atspi.StateType.DEFUNCT):
+            return None
+        count = node.get_n_selections()
+        if count == 0:
+            return ""
+        if count > 0:
+            selection = node.get_selection(0)
+            if selection is not None and 0 <= selection.start_offset <= selection.end_offset:
+                return node.get_text(selection.start_offset, selection.end_offset)
+        return None
+
+    def poll_selection(self):
+        now = time.monotonic()
+        if now < self.next_selection_read:
+            return True
+        self.next_selection_read = now + 0.35
+        try:
+            window = self.window(allow_own=True)
+        except (TargetError, error.XError):
+            return True
+        # Electron controls leave the last external snapshot usable by Button.
+        if window[1] == os.getppid():
+            return True
+        text = None
+        try:
+            _, node = self.locate(window, now + 0.5, selection=True)
+            text = self.read_selection(node)
+            if self.window() != window:
+                return True
+        except (TargetError, GLib.Error, error.XError):
+            pass
+        if text is None and self.selection_window not in (None, window):
+            text = ""
+        self.selection_window = window
+        if text is not None and text != self.last_selection:
+            self.last_selection = text
+            send({"selection": self.selection_token, "text": text})
+        return True
 
     def focus_is_settling(self):
         return self.shortcut.pressed is not None or time.monotonic() < self.focus_settles_at
@@ -288,6 +368,11 @@ class Focus:
             if action == "shortcut-context":
                 self.x_event()
                 self.shortcut_context = message["text"]
+            elif action == "observe-selection":
+                self.start_selection(token)
+            elif action == "stop-selection":
+                if token == self.selection_token:
+                    self.stop_selection()
             elif action == "authorize":
                 if self.token is not None or not isinstance(token, str):
                     raise ValueError(AUTHORIZATION_ERROR)

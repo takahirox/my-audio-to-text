@@ -1,4 +1,4 @@
-import { assertGraph, edge, executableGraph, graphNode, GRAPH_VERSION, NODE_TYPES } from '../extension/graph.js';
+import { assertGraph, edge, executableGraph, graphNode, GRAPH_VERSION, NODE_TYPES, SELECTED_TEXT } from '../extension/graph.js';
 import { graphModelRequirements } from '../extension/graph-model-preparation.js';
 import { assertSubgraph, resolveSubgraphs } from '../extension/subgraphs.js';
 import { buttonLabel } from '../web/button-node.js';
@@ -60,11 +60,14 @@ export function planGraph(value, mode, definitions = []) {
   const byType = type => graph.nodes.filter(node => node.type === type);
   const focused = byType(FOCUSED_OUTPUT).length > 0;
   const microphone = byType(MICROPHONE).length > 0;
-  if (mode === 'dictation' && !focused) throw Error('Choose a saved graph with a connected focused application output in Graph Library.');
+  const selectedText = byType(SELECTED_TEXT).length > 0;
+  if (mode === 'dictation' && !focused && !(selectedText && (byType('Display').length || byType('FloatingDisplay').length))) {
+    throw Error('Choose a saved graph with a connected focused application output or a Selected Text graph with a display in Graph Library.');
+  }
   if (mode === 'live' && focused) throw Error('Start this graph from the global shortcut or tray.');
   if (!graph.nodes.length) throw Error('No executable path. Connect a source through complete processors to an output destination.');
   const displays = byType('Display').map(({ id, settings }) => ({ id, settings }));
   const actions = byType('Button').map(({ id, settings }) => ({ id, label: buttonLabel(settings.label) }));
   const modelKeys = graphModelRequirements(graph).map(({ key }) => key);
-  return { graph, microphone, focused, displays, actions, modelKeys };
+  return { graph, microphone, focused, selectedText, displays, actions, modelKeys };
 }

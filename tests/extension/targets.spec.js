@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
+import { edge, GRAPH_VERSION, graphNode } from '../../extension/graph.js';
 
 function wav(frequency) {
   const length = 48000 * 2, buffer = Buffer.alloc(44 + length * 2);
@@ -221,6 +222,114 @@ test('first toolbar-created Live popup prepares a pre-focused editor before wind
   await live.locator('#stop').click(); await expect(live.locator('#status')).toContainText('Stopped');
   await expect(t.website.locator('#chosen')).toHaveValue('existingconfirmed fixture');
   await expect(live.locator('[data-display="transcript"] .display-content')).toHaveText('confirmed fixture');
+});
+
+test('toolbar Selected Text reads the authorized document only while Live runs and keeps the snapshot for Graph Actions', async ({ targets: t }) => {
+  const graph = {
+    version: GRAPH_VERSION, nodes: ['SelectedText', 'FloatingDisplay', 'Button', 'Hold', 'Display']
+      .map((type, i) => graphNode(type, ['selection', 'latest', 'action', 'held', 'result'][i])),
+    edges: [edge('selection', 'text', 'latest', 'text'), edge('selection', 'text', 'held', 'input'),
+      edge('action', 'trigger', 'held', 'trigger'), edge('held', 'value', 'result', 'input1')],
+  };
+  await t.page.evaluate(async graph => {
+    const { saveLiveGraphData } = await import('./graph-library.js');
+    await saveLiveGraphData(localStorage, graph);
+  }, graph);
+  await t.page.close();
+  await t.website.bringToFront();
+  const initial = '  東京🙂\n next  ';
+  await t.website.evaluate(text => {
+    const readable = document.createElement('pre');
+    readable.id = 'readable';
+    readable.textContent = text;
+    document.body.append(readable);
+    getSelection().selectAllChildren(readable);
+    window.copies = 0;
+    document.addEventListener('copy', () => window.copies++);
+  }, initial);
+  const opening = t.context.waitForEvent('page');
+  await t.invoke();
+  const live = await opening;
+  await live.waitForURL(/extension\/recorder.html/);
+  await (await t.context.newCDPSession(live)).send('Emulation.setFocusEmulationEnabled', { enabled: false });
+  const isolated = operation => live.evaluate(async ({ tabId, operation }) => {
+    // The extension's own isolated world is used for observation. The test
+    // counts calls on that side without replacing any selection behavior.
+    const { result } = (await chrome.scripting.executeScript({
+      target: { tabId }, world: 'ISOLATED',
+      func: operation === 'install' ? () => {
+        const read = document.getSelection.bind(document);
+        globalThis.selectionReads = 0;
+        document.getSelection = () => { globalThis.selectionReads++; return read(); };
+      } : () => globalThis.selectionReads,
+    }))[0];
+    return result;
+  }, { tabId: Number(new URL(live.url()).searchParams.get('tab')), operation });
+  await expect(live.locator('#start')).toBeEnabled();
+  await isolated('install');
+  const latest = live.locator('#floating-text');
+  const held = live.locator('[data-display="result"] .display-content');
+  const action = live.getByRole('button', { name: 'Run action' });
+  await expect(live.locator('#session-state')).toHaveText('Idle');
+  expect(await isolated('count')).toBe(0);
+  await live.locator('#start').click();
+  await expect(live.locator('#session-state')).toHaveText('Running');
+  await expect.poll(() => latest.textContent()).toBe(initial);
+  await expect(held).toHaveText('');
+
+  await t.website.bringToFront();
+  await t.website.locator('#chosen').evaluate(control => {
+    control.value = '  新しい🙂\n notes  ';
+    control.focus();
+    control.setSelectionRange(0, control.value.length);
+  });
+  const formText = '  新しい🙂\n notes  ';
+  await expect.poll(() => latest.textContent()).toBe(formText);
+  await expect(held).toHaveText('');
+  await live.bringToFront();
+  await action.click();
+  await expect.poll(() => held.textContent()).toBe(formText);
+  expect(await latest.textContent()).toBe(formText);
+
+  await t.website.bringToFront();
+  await t.website.locator('#chosen').evaluate(control => control.setSelectionRange(3, 3));
+  await expect(latest).toHaveText('');
+  await action.click();
+  await expect(held).toHaveText('');
+  await t.website.bringToFront();
+  await t.website.locator('#readonly').evaluate(control => { control.value = 'read-only form'; control.focus(); control.select(); });
+  await expect(latest).toHaveText('read-only form');
+  await t.website.locator('#password').evaluate(control => { control.value = 'protected text'; control.focus(); control.select(); });
+  await expect(latest).toHaveText('');
+  expect(await t.website.evaluate(() => ({ copies, edits }))).toEqual({ copies: 0, edits: [] });
+
+  await live.locator('#stop').click();
+  await expect(live.locator('#session-state')).toHaveText('Completed');
+  const afterStop = await isolated('count');
+  await t.website.bringToFront();
+  await t.website.evaluate(() => {
+    document.activeElement.blur();
+    getSelection().selectAllChildren(document.querySelector('#readable'));
+  });
+  await expect.poll(() => t.website.evaluate(() => getSelection().toString())).toBe(initial);
+  expect(await isolated('count')).toBe(afterStop);
+
+  const unauthorized = await t.context.newPage();
+  await unauthorized.goto(t.origin + '/extension/recorder.html?tab=' + new URL(live.url()).searchParams.get('tab'));
+  await unauthorized.locator('#start').click();
+  await expect(unauthorized.locator('#selection-status')).toContainText('Invoke the toolbar');
+  expect(await isolated('count')).toBe(afterStop);
+  await unauthorized.close();
+
+  await live.locator('#start').click();
+  await expect.poll(() => latest.textContent()).toBe(initial);
+  await action.click();
+  await expect.poll(() => held.textContent()).toBe(initial);
+  await t.website.reload();
+  await expect(live.locator('#selection-status')).toContainText('Selected Text unavailable');
+  await expect(latest).toHaveText('');
+  await action.click();
+  await expect(held).toHaveText('');
 });
 
 test('no focus skips without guessing; dynamic YouTube-style comment activation and focus changes route later values', async ({ targets: t }) => {

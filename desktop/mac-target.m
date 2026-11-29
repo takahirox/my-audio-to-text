@@ -3,6 +3,7 @@
 #import <Carbon/Carbon.h>
 #import <signal.h>
 #import <stdio.h>
+#import <unistd.h>
 
 static NSString *const permissionError =
     @"Allow My Audio to Text in System Settings → Privacy & Security → Device Control and Data Access (Accessibility), then start again.";
@@ -111,6 +112,111 @@ static id focusedField(AXUIElementRef application, pid_t pid, BOOL *unverifiedOw
     }
     *unverifiedOwner = owner != pid;
     return field;
+}
+
+static NSString *selectionToken;
+static NSString *lastSelection;
+static pid_t selectionPID;
+static AXObserverRef selectionObserver;
+static id selectionElement;
+static CFAbsoluteTime nextSelectionRead;
+
+static void selectionChanged(AXObserverRef observer, AXUIElementRef element, CFStringRef notification, void *data) {
+    (void)observer; (void)element; (void)notification; (void)data;
+    nextSelectionRead = 0;
+}
+
+static void watchSelection(id element, pid_t pid) {
+    if (selectionElement == element || [selectionElement isEqual:element]) return;
+    if (selectionObserver) {
+        CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(selectionObserver), kCFRunLoopCommonModes);
+        CFRelease(selectionObserver);
+        selectionObserver = NULL;
+    }
+    selectionElement = element;
+    if (element && AXObserverCreate(pid, selectionChanged, &selectionObserver) == kAXErrorSuccess) {
+        AXObserverAddNotification(selectionObserver, (__bridge AXUIElementRef)element, kAXSelectedTextChangedNotification, NULL);
+        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(selectionObserver), kCFRunLoopCommonModes);
+    }
+}
+
+static void stopSelection(void) {
+    watchSelection(nil, 0);
+    selectionToken = nil;
+    lastSelection = nil;
+    selectionPID = 0;
+}
+
+static NSString *readSelectedText(AXUIElementRef field, BOOL *queryFailed) {
+    id role = attribute(field, kAXRoleAttribute, queryFailed);
+    id subrole = attribute(field, kAXSubroleAttribute, queryFailed);
+    if (*queryFailed || !role) return nil;
+    if ([role isEqual:(__bridge NSString *)kAXSecureTextFieldSubrole] ||
+        [subrole isEqual:(__bridge NSString *)kAXSecureTextFieldSubrole] ||
+        [attribute(field, CFSTR("AXProtectedContent"), queryFailed) isEqual:@YES]) return @"";
+    if (*queryFailed) return nil;
+    CFTypeRef value = NULL;
+    AXError status = AXUIElementCopyAttributeValue(field, kAXSelectedTextAttribute, &value);
+    if (status == kAXErrorSuccess) {
+        id text = CFBridgingRelease(value);
+        if ([text isKindOfClass:NSString.class]) return text;
+    }
+    id rangeValue = attribute(field, kAXSelectedTextRangeAttribute, queryFailed);
+    CFRange range;
+    if (rangeValue && CFGetTypeID((__bridge CFTypeRef)rangeValue) == AXValueGetTypeID() &&
+        AXValueGetValue((__bridge AXValueRef)rangeValue, kAXValueCFRangeType, &range)) {
+        if (range.length == 0) return @"";
+        if (range.location >= 0 && range.length > 0 &&
+            AXUIElementCopyParameterizedAttributeValue(field, kAXStringForRangeParameterizedAttribute,
+                (__bridge CFTypeRef)rangeValue, &value) == kAXErrorSuccess) {
+            id text = CFBridgingRelease(value);
+            if ([text isKindOfClass:NSString.class]) return text;
+        }
+        return nil;
+    }
+    *queryFailed |= status == kAXErrorCannotComplete || status == kAXErrorInvalidUIElement;
+    return status == kAXErrorNoValue && !*queryFailed ? @"" : nil;
+}
+
+static void pollSelection(void) {
+    if (!selectionToken || CFAbsoluteTimeGetCurrent() < nextSelectionRead) return;
+    nextSelectionRead = CFAbsoluteTimeGetCurrent() + 0.35;
+    if (!AXIsProcessTrusted()) {
+        emitMessage(@{@"selection": selectionToken, @"error": permissionError});
+        stopSelection();
+        return;
+    }
+    pid_t pid = foregroundPID();
+    // Live and Graph Actions can take focus without changing external selection.
+    if (pid <= 0 || pid == getppid()) return;
+    NSString *text = nil;
+    if (IsSecureEventInputEnabled()) {
+        text = @"";
+        watchSelection(nil, 0);
+    } else {
+        id application = CFBridgingRelease(AXUIElementCreateApplication(pid));
+        BOOL unverifiedOwner, queryFailed = NO;
+        id field = focusedField((__bridge AXUIElementRef)application, pid, &unverifiedOwner, &queryFailed);
+        if (unverifiedOwner || queryFailed) return;
+        id element = field;
+        // Some read-only document views expose the selection on a container.
+        for (unsigned depth = 0; element && depth < 4; depth++) {
+            AXUIElementRef candidate = (__bridge AXUIElementRef)element;
+            pid_t owner = 0;
+            if (AXUIElementGetPid(candidate, &owner) != kAXErrorSuccess || owner != pid) break;
+            text = readSelectedText(candidate, &queryFailed);
+            if (text || queryFailed) break;
+            element = elementAttribute(candidate, kAXParentAttribute, &queryFailed);
+        }
+        if (pid != foregroundPID()) return;
+        watchSelection(text ? element : field, pid);
+    }
+    if (!text && selectionPID && pid != selectionPID) text = @"";
+    selectionPID = pid;
+    if (text && ![lastSelection isEqualToString:text]) {
+        lastSelection = text;
+        emitMessage(@{@"selection": selectionToken, @"text": text});
+    }
 }
 
 static pid_t pasteTarget(void) {
@@ -386,6 +492,23 @@ static void handle(NSDictionary *message) {
     } else if ([action isEqualToString:@"shortcut-context"]) {
         shortcutContext = message[@"text"];
         respond(request, nil);
+    } else if ([action isEqualToString:@"observe-selection"]) {
+        if (selectionToken || ![id isKindOfClass:NSString.class]) {
+            respond(request, @"A selection observer is already active.");
+        } else if (!AXIsProcessTrusted()) {
+            respond(request, permissionError);
+        } else {
+            AXUIElementRef system = AXUIElementCreateSystemWide();
+            AXUIElementSetMessagingTimeout(system, 0.25);
+            CFRelease(system);
+            selectionToken = id;
+            nextSelectionRead = 0;
+            pollSelection();
+            respond(request, nil);
+        }
+    } else if ([action isEqualToString:@"stop-selection"]) {
+        if ([id isEqual:selectionToken]) stopSelection();
+        respond(request, nil);
     } else if ([action isEqualToString:@"authorize"]) {
         if (token || pendingRequest || ![id isKindOfClass:NSString.class]) {
             respond(request, authorizationError);
@@ -467,6 +590,7 @@ int main(void) {
                 finishWrite(permissionError);
             }
             insertWhenReleased();
+            pollSelection();
         });
         dispatch_resume(poll);
         readRequests(^(NSDictionary *message) {

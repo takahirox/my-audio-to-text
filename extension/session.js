@@ -1,8 +1,8 @@
 import { graphModelRequirements, prepareGraphModelAssets } from './graph-model-preparation.js';
 import { microphoneCaptureError } from './media-source.js';
-import { authorizePage } from './page-target.js';
+import { authorizePage, observePageSelection } from './page-target.js';
 import { graphActions, pressGraphButton } from './graph-actions.js';
-import { assertGraph, executableGraph, graphExecutionFingerprint, defaultGraph, hasTranslation, INPUT_TYPES, FIELD_TYPES, ASR_TYPES, NODE_TYPES } from './graph.js';
+import { assertGraph, executableGraph, graphExecutionFingerprint, defaultGraph, hasTranslation, INPUT_TYPES, FIELD_TYPES, ASR_TYPES, NODE_TYPES, SELECTED_TEXT } from './graph.js';
 import { buildGraph } from './graph-runtime.js';
 import { SpeakerOutputNode } from '../web/speaker-output.js';
 
@@ -127,7 +127,7 @@ export class TabSession {
     if (!executableGraph(this.graph).nodes.some(node => FIELD_TYPES.includes(node.type))) return;
     this.update({ preparingOutput: true });
     try {
-      const target = await authorizePage(tabId);
+      const target = this.selectionTarget?.tabId === tabId ? this.selectionTarget : await authorizePage(tabId);
       if (!this.session) this.outputTarget = target;
     } catch {
       // The focused output Node reports its actionable failure on Start.
@@ -170,10 +170,11 @@ export class TabSession {
     this.prepared = null;
     session.tabId = tabId;
     session.outputTarget = this.outputTarget && structuredClone(this.outputTarget);
+    session.selectionTarget = this.selectionTarget?.tabId === tabId ? this.selectionTarget : undefined;
     session.started = new Promise(resolve => { session.markStarted = resolve; });
     this.session = session;
     if (this.livePreparation) this.update({ modelState: 'active' });
-    this.update({ state: 'loading', tabId, activeGraph: graph, activeSavedGraph: snapshot, activeGraphId: this.view.savedGraphId, activeGraphName: this.view.savedGraphName, displays: {}, ttsStatus: '', speakerStatus: '', speakerNeedsActivation: false, holdStatus: '', processingStatus: '', conditionStatus: '', outputStatus: '', modelRecovery: false, preparingOutput: false, translationStatus: session.translationEnabled ? 'Local translation ready' : 'Translation off', status: this.livePreparation ? 'Starting prepared graph…' : graph.nodes.filter(node => ASR_TYPES.includes(node.type)).map(node => `${node.id}: Loading ${NODE_TYPES[node.type].label}…`).join('\n') || `Preparing ${graph.nodes.length} active Nodes…`, error: '', signal: '' });
+    this.update({ state: 'loading', tabId, activeGraph: graph, activeSavedGraph: snapshot, activeGraphId: this.view.savedGraphId, activeGraphName: this.view.savedGraphName, displays: {}, ttsStatus: '', speakerStatus: '', speakerNeedsActivation: false, holdStatus: '', processingStatus: '', conditionStatus: '', outputStatus: '', selectionStatus: '', modelRecovery: false, preparingOutput: false, translationStatus: session.translationEnabled ? 'Local translation ready' : 'Translation off', status: this.livePreparation ? 'Starting prepared graph…' : graph.nodes.filter(node => ASR_TYPES.includes(node.type)).map(node => `${node.id}: Loading ${NODE_TYPES[node.type].label}…`).join('\n') || `Preparing ${graph.nodes.length} active Nodes…`, error: '', signal: '' });
     try {
       for (const spec of speakers) {
         const node = session.speakers.get(spec.id) || new SpeakerOutputNode({ contextFactory: this.speakerContextFactory, onState: state => {
@@ -234,6 +235,10 @@ export class TabSession {
             speakerNeedsActivation: Object.values(session.speakerStates).some(value => value.needsActivation) });
         },
         speakers: session.speakers,
+        observeSelection: (publish, signal, unavailable) => observePageSelection(session.selectionTarget, publish, signal, unavailable, this.pageConnectionFactory),
+        onSelectionUnavailable: (_id, message) => {
+          if (this.session === session && !session.stopping) this.update({ selectionStatus: `Selected Text unavailable. ${message}` });
+        },
         tabId: session.tabId, outputTarget: session.outputTarget, microphoneStreams: session.microphoneStreams, microphoneSourceFactory: this.microphoneSourceFactory, pageConnectionFactory: this.pageConnectionFactory,
         onTargetState: (id, state, active, severity) => {
           if (this.ownsRuntime(session) && state) {
@@ -350,10 +355,12 @@ export class TabSession {
     session.sourceStates[id] = 'Capture ended; finalizing this path.';
     this.update({ signal: this.sourceStatus(session) });
     // When all live capture ends, retain the existing full-session Stop policy.
-    if ([...session.audioSources.keys()].every(source => session.endedSources.has(source) || session.pipeline.entries.get(source).failed)) return this.stop();
+    const selections = session.description.nodes.filter(node => node.type === SELECTED_TEXT);
+    if (!selections.length && [...session.audioSources.keys()].every(source => session.endedSources.has(source) || session.pipeline.entries.get(source).failed)) return this.stop();
     // Drain only Nodes with no remaining live source ancestor. A formatter with
     // another live input stays open; one-source fan-out drains all its branches.
     const live = new Set([...session.audioSources.keys()].filter(source => !session.endedSources.has(source) && !session.pipeline.entries.get(source).failed));
+    for (const node of selections) live.add(node.id);
     // Buttons remain live event producers. Startup-only Text/Number constants
     // must not keep an ended audio branch open through configuration edges.
     for (const node of session.description.nodes) if (node.type === 'Button') live.add(node.id);
@@ -387,6 +394,7 @@ export class TabSession {
     }
     const starting = this.view.state === 'starting';
     this.update({ state: 'stopping', status: 'Finalizing graph outputs…' });
+    for (const spec of session.description.nodes) if (spec.type === SELECTED_TEXT) session.pipeline.entries.get(spec.id).node.stop();
     // Schedule before ending the source: onEnded can reenter stop().
     return session.stopping = Promise.resolve().then(async () => {
       try {
@@ -405,7 +413,7 @@ export class TabSession {
         if (this.session !== session) return;
         this.session = null;
         this.releaseMicrophones(session);
-        this.update({ state: 'idle', speakerNeedsActivation: false, status: 'Stopped. Outputs are ready.' });
+        this.update({ state: 'idle', speakerNeedsActivation: false, selectionStatus: '', status: 'Stopped. Outputs are ready.' });
         if (this.livePreparation && !this.closed) await this.prepareModels({ clearErrors: false });
       } catch (error) { if (this.session === session) this.fail(error.message || String(error)); }
     });
@@ -437,7 +445,7 @@ export class TabSession {
     });
     session.canceled = canceled;
     if (!canceled) this.canceling = null;
-    this.update({ state: 'idle', ...(this.livePreparation && !this.closed ? { modelState: 'preparing', modelStatus: 'Preparing models…' } : {}), signal: '', speakerStatus: '', speakerNeedsActivation: false, translationStatus: session.translations?.length ? 'Translation canceled' : this.view.translationStatus });
+    this.update({ state: 'idle', ...(this.livePreparation && !this.closed ? { modelState: 'preparing', modelStatus: 'Preparing models…' } : {}), signal: '', speakerStatus: '', speakerNeedsActivation: false, selectionStatus: '', translationStatus: session.translations?.length ? 'Translation canceled' : this.view.translationStatus });
     return canceled;
   }
   enableSpeakers() {
@@ -462,6 +470,8 @@ export class TabSession {
     if (changed && this.livePreparation && !this.session && !this.closed) void this.prepareModels();
   }
   tabEnded(tabId) {
+    if (this.selectionTarget?.tabId === tabId) this.selectionTarget = null;
+    if (this.session?.selectionTarget?.tabId === tabId) this.session.selectionTarget = null;
     if (this.outputTarget?.tabId === tabId) this.outputTarget = null;
     if (this.session?.outputTarget?.tabId === tabId) {
       for (const spec of this.session.description?.nodes || []) if (FIELD_TYPES.includes(spec.type)) {

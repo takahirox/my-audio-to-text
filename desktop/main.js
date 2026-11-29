@@ -86,12 +86,18 @@ function showIndicator() {
 
 function updateTray() {
   const state = controller.state;
+  let selectedText = controller.current?.plan.selectedText;
+  if (state.phase === 'idle') {
+    try { selectedText = planGraph(library.lookup(library.value.selected).graph, 'dictation', library.value.graphs).selectedText; }
+    catch { /* Keep a launch entry available for error recovery. */ }
+  }
+  const actionTarget = selectedText ? 'graph' : 'voice typing';
   tray.setToolTip(`My Audio to Text · ${statusText()} · ${registeredShortcut || 'Set a shortcut in Settings'}`);
   trayMenu = Menu.buildFromTemplate([
-    { label: state.phase === 'preparing' ? 'Cancel preparation' : state.phase === 'idle' ? 'Start voice typing' : 'Stop voice typing',
+    { label: state.phase === 'preparing' ? 'Cancel preparation' : state.phase === 'idle' ? `Start ${actionTarget}` : `Stop ${actionTarget}`,
       enabled: !['stopping', 'canceling'].includes(state.phase), click: trayToggle },
     ...(state.phase === 'running' || state.phase === 'stopping' ? [
-      { label: 'Cancel voice typing', click: () => { void controller.cancel(); } },
+      { label: `Cancel ${actionTarget}`, click: () => { void controller.cancel(); } },
     ] : []),
     { label: 'Shortcut graph', submenu: library.value.graphs.filter(entry => entry.kind !== 'subgraph').map(entry => ({
       label: entry.name, type: 'radio', checked: entry.id === library.value.selected,
@@ -415,6 +421,7 @@ function bindIPC() {
     if (!authorized()) throw Error('Microphone start was canceled.');
   });
   handle('runtime', () => runtime, 'runtime:insert', (id, text) => controller.insert(id, text));
+  handle('runtime', () => runtime, 'runtime:observe-selection', id => controller.observeSelection(id));
   fromRuntime('response', result => pendingCommands.get(result.request)?.(result));
   fromRuntime('failure', (id, message) => { void controller.cancel(String(message).slice(0, 700), id); });
   fromRuntime('capture-state', (id, capturing, message) => {
@@ -485,8 +492,10 @@ else {
       : ['/usr/bin/python3', ['-u', join(import.meta.dirname, 'x11-accessibility.py')]];
     target = new FocusedTarget(...helper, {
       onFailure: (id, error) => { void controller.cancel(error, id); },
+      onSelection: (id, text, error) => controller.selection(id, text, error),
       onShortcut: shortcutReleased,
-      onLost: () => {
+      onLost: error => {
+        if (controller.current) controller.selection(controller.current.id, undefined, error);
         if (!registeredShortcut || quitting) return;
         registeredShortcut = undefined;
         shortcutError = 'The shortcut was released. Save the shortcut again in Settings.';
@@ -494,7 +503,8 @@ else {
       },
     });
     target.connect();
-    controller = new DesktopSession({ target, run, onChange: updateSession, onFloatingDisplay: showIndicator, onDisplay: item => {
+    controller = new DesktopSession({ target, run, onChange: updateSession, onFloatingDisplay: showIndicator,
+      onSelection: update => send(runtime, 'runtime:selection', update), onDisplay: item => {
       displayItems.set(JSON.stringify([item.node, item.port]), item);
       send(management, 'management:display', item);
     } });

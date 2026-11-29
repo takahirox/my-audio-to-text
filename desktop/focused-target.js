@@ -4,8 +4,8 @@ import { createInterface } from 'node:readline';
 const timeoutError = 'The accessibility service did not respond. Voice typing stopped.';
 
 export class FocusedTarget {
-  constructor(command, args, { onFailure, onShortcut, onLost }) {
-    Object.assign(this, { command, args, onFailure, onShortcut, onLost });
+  constructor(command, args, { onFailure, onShortcut, onLost, onSelection }) {
+    Object.assign(this, { command, args, onFailure, onShortcut, onLost, onSelection });
     this.pending = new Map();
     this.sequence = 0;
   }
@@ -21,6 +21,7 @@ export class FocusedTarget {
       const message = JSON.parse(line);
       if (message.failed) this.onFailure(message.failed, message.error);
       if (message.shortcut) this.onShortcut(message.shortcut, message.context);
+      if (message.selection) this.onSelection?.(message.selection, message.text, message.error);
       const complete = this.pending.get(message.request);
       complete?.(message);
     });
@@ -32,7 +33,7 @@ export class FocusedTarget {
   }
 
   request(action, token, text) {
-    if (action === 'release' && (!this.worker || this.closing)) return Promise.resolve();
+    if (['release', 'stop-selection'].includes(action) && (!this.worker || this.closing)) return Promise.resolve();
     if (this.closing) return Promise.reject(Error('Accessibility session closed.'));
     if (this.draining) return Promise.reject(Error(timeoutError));
     const worker = this.connect();
