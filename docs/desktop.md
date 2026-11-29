@@ -193,7 +193,7 @@ keep their original connections.
 
 | Category | Desktop Nodes |
 | --- | --- |
-| Sources and controls | Microphone audio, Text, Number, Button |
+| Sources and controls | Microphone audio, Selected Text, Text, Number, Button |
 | Speech recognition | Moonshine Small Streaming Japanese, Moonshine Medium Streaming English |
 | Translation | TranslateGemma 4B, experimental PLaMo 3 Translate 2B |
 | AI text and conditions | LFM2.5 1.2B JP, Qwen3.5 2B, IfCondition (XtremeDistil) |
@@ -206,7 +206,7 @@ Desktop uses the shared graph JSON, typed ports, settings, and validation.
 Import compatible extension graphs directly. For a parent with dependencies,
 use **Export JSON** and import the resulting Subgraph bundle from Graph Library.
 Select connected processing Nodes and choose **Create Subgraph** to make a
-reusable definition. Input and output destinations stay in the parent graph.
+reusable definition. Keep audio capture Nodes and output destinations in the parent graph.
 Nested Subgraphs are outside the shared format. **Chrome tab audio** depends
 on the toolbar-invoked browser tab and Chrome's tab-capture APIs. Desktop
 identifies that Node when rejecting an incompatible import and preserves the
@@ -219,7 +219,42 @@ accepted click. Display renders text, keyed pairs, and keyed history snapshots
 in their configured tabs. Speaker plays clips and streaming audio. Audio player
 / WAV retains generated clips for replay and saving. Start graphs with a
 focused output from the global shortcut or tray. Their Display panes are
-available in Live. Edits and shared definition changes apply at the next Start.
+available in Live. The global shortcut and tray can also start a Selected Text
+graph with a Display or Floating Display. Edits and shared definition changes
+apply at the next Start.
+
+### Process selected text
+
+Add **Selected Text** from **Sources / inputs**. It has no inputs or settings
+and emits the current `text: TEXT` when available. It preserves Unicode,
+spaces, and line breaks, emits only changed selections, and emits an empty
+string when the target clears its selection. The graph wiring controls when
+processing runs.
+
+- Automatic translation — `Selected Text.text → TranslateGemma.text → Floating Display.text`.
+- On-demand processing — connect `Selected Text.text → Hold.input` and
+  `Button.trigger → Hold.trigger`, then connect
+  `Hold.value → Text Processing.input1` and `Text Processing.result → Display.input1`.
+  Each accepted click in **Live → Graph Actions** processes the latest selection,
+  including when it matches the previous click. Select text before pressing
+  the Button because Text Processing requires a nonempty input.
+
+Prepare the processor's model as usual. For either graph, start in **Live** and
+switch to the application that has the text. You can also choose the saved
+graph for the shortcut, select text in the external app, and use the global
+shortcut or **Start graph** in the tray. Start requires neither microphone
+access nor a focused output Node. Use **Stop** to finish and drain accepted
+work, or **Cancel** to discard pending work.
+
+On macOS, grant [Accessibility access](#packaged-app-permissions). On X11,
+enable AT-SPI accessibility in the desktop session. Selection is available
+from editable and read-only controls that expose it through the OS. Protected
+fields are skipped. Some applications or document views expose no usable
+selection. Temporary unavailability can leave the previous snapshot in place
+until the observer sees a change. Live keeps the last external snapshot while
+its own window has focus, so pressing a Graph Action can use it. Observation
+ends when the graph stops and uses neither the clipboard nor keyboard shortcuts
+to read text.
 
 ### Models and hardware
 

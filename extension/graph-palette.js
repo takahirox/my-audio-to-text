@@ -3,7 +3,7 @@
 // The exhaustive registry test prevents new types from silently falling into a
 // port-count heuristic. Object order is the picker category order.
 const categoryTypes = {
-  'Sources / inputs': ['ChromeTabAudio', 'MicrophoneAudio', 'Button', 'Text', 'Number'],
+  'Sources / inputs': ['ChromeTabAudio', 'MicrophoneAudio', 'SelectedText', 'Button', 'Text', 'Number'],
   'AI Models / Speech Recognition': [
     'SpeechToTextMoonshineMediumEn', 'SpeechToTextMoonshineSmallJa',
   ],
