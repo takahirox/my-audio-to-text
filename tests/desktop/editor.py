@@ -71,10 +71,16 @@ window.connect("destroy", Gtk.main_quit)
 window.show_all()
 a.grab_focus()
 if selection_fixture:
-    a.get_buffer().set_text("  東京🙂\n next  ")
+    selection_buffer = a.get_buffer()
+    selection_buffer.set_text("  東京🙂\n next  ")
     a.set_editable(False)
     copies = []
     a.connect("copy-clipboard", lambda *_args: copies.append(True))
+    clear_selection = Gtk.Button(label="Clear selection")
+    clear_selection.connect("clicked", lambda _button: selection_buffer.place_cursor(selection_buffer.get_start_iter()))
+    box.pack_start(clear_selection, False, False, 0)
+    box.reorder_child(clear_selection, 0)
+    clear_selection.show()
 
 def report():
     values = []
@@ -91,6 +97,8 @@ def report():
              "constrainedEdits": constrained_edits}
     if selection_fixture:
         value["copies"] = len(copies)
+        value["hasSelection"] = selection_buffer.get_has_selection()
+        value["clearFocused"] = focused == clear_selection
     temp = state.with_suffix(".tmp")
     try:
         temp.write_text(json.dumps(value))

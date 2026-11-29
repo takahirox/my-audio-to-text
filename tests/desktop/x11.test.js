@@ -458,11 +458,22 @@ test('packaged X11 shortcut observes GTK read-only selection and keeps it for Li
   await show();
   const action = page.getByRole('button', { name: 'Run action' }), result = page.getByRole('tabpanel');
   await expect(result).toHaveText('');
+  // Let the native observer poll while Live owns focus.
+  await wait(500);
   await action.click();
   await expect.poll(() => result.textContent()).toBe(initial);
   await expect.poll(() => latest.textContent()).toBe(initial);
   await activate(native.id);
   x('key', 'Left');
+  await expect(latest).toHaveText('');
+  x('key', 'ctrl+a');
+  await expect.poll(() => latest.textContent()).toBe(initial);
+  // The clear button sits above the text view in this fixture.
+  x('mousemove', '--window', native.id, '200', '12', 'click', '1');
+  await eventually(() => {
+    const { clearFocused, hasSelection } = native.get();
+    return clearFocused && !hasSelection;
+  }, 'GTK did not clear the selection and focus the button');
   await expect(latest).toHaveText('');
   await show();
   await action.click();

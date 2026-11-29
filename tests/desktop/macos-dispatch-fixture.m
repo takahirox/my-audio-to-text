@@ -14,7 +14,7 @@ static pid_t frontPid = 100;
 static pid_t systemFieldPID;
 static BOOL trusted = YES, canPost = YES;
 static BOOL secureInput, protectedField, disabledField, readOnly, notEditable;
-static BOOL modifiers, noField, systemField, noRole, menu;
+static BOOL modifiers, noField, systemField, noRole, menu, button;
 static CGEventFlags postedModifiers;
 static BOOL failSnapshot, failStage, failRestore, copyAfterStage, pauseAfterStage;
 static BOOL switchDuringProtection, switchLayoutAfterStage;
@@ -97,7 +97,10 @@ static AXError copyAttribute(AXUIElementRef element, CFStringRef attribute, CFTy
     id result = nil;
     if ([key isEqual:@"AXFocusedUIElement"]) {
         if (object == systemElement ? systemField : !noField) result = fields[focused];
-    } else if ([key isEqual:@"AXRole"] && !noRole) result = menu ? @"AXMenuItem" : @"AXTextArea";
+    } else if ([key isEqual:@"AXRole"] && !noRole) {
+        if (button) result = @"AXButton";
+        else result = menu ? @"AXMenuItem" : @"AXTextArea";
+    }
     else if ([key isEqual:@"AXSubrole"]) {
         // Move focus after the post-staging identity and AXFocused reads.
         if (switchDuringProtection && object == fields[0] &&
@@ -112,7 +115,7 @@ static AXError copyAttribute(AXUIElementRef element, CFStringRef attribute, CFTy
     else if ([key isEqual:@"AXEditable"] && notEditable) result = @NO;
     else if ([key isEqual:@"AXSelectedText"]) {
         selectionReads++;
-        result = fixtureSelection;
+        if (!button) result = fixtureSelection;
     }
     *value = CFBridgingRetain(result);
     if ([key isEqual:@"AXFocusedUIElement"] && pauseAfterStage && [clipboard availableTypeFromArray:@[@"org.nspasteboard.TransientType"]]) {
@@ -294,6 +297,7 @@ static void handleFixture(NSDictionary *message) {
     if (options[@"systemField"]) systemField = [options[@"systemField"] boolValue];
     if (options[@"systemFieldPID"]) systemFieldPID = [options[@"systemFieldPID"] intValue];
     if (options[@"menu"]) menu = [options[@"menu"] boolValue];
+    if (options[@"button"]) button = [options[@"button"] boolValue];
     if (options[@"noRole"]) noRole = [options[@"noRole"] boolValue];
     if (options[@"axFailure"]) axFailure = options[@"axFailure"];
     if (options[@"selection"]) fixtureSelection = options[@"selection"];

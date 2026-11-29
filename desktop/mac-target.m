@@ -117,6 +117,7 @@ static id focusedField(AXUIElementRef application, pid_t pid, BOOL *unverifiedOw
 static NSString *selectionToken;
 static NSString *lastSelection;
 static pid_t selectionPID;
+static id selectionFocus;
 static AXObserverRef selectionObserver;
 static id selectionElement;
 static CFAbsoluteTime nextSelectionRead;
@@ -145,6 +146,7 @@ static void stopSelection(void) {
     selectionToken = nil;
     lastSelection = nil;
     selectionPID = 0;
+    selectionFocus = nil;
 }
 
 static NSString *readSelectedText(AXUIElementRef field, BOOL *queryFailed) {
@@ -190,6 +192,7 @@ static void pollSelection(void) {
     // Live and Graph Actions can take focus without changing external selection.
     if (pid <= 0 || pid == getppid()) return;
     NSString *text = nil;
+    id focus = nil;
     if (IsSecureEventInputEnabled()) {
         text = @"";
         watchSelection(nil, 0);
@@ -204,14 +207,20 @@ static void pollSelection(void) {
             AXUIElementRef candidate = (__bridge AXUIElementRef)element;
             pid_t owner = 0;
             if (AXUIElementGetPid(candidate, &owner) != kAXErrorSuccess || owner != pid) break;
+            if (depth == 0) focus = field;
             text = readSelectedText(candidate, &queryFailed);
             if (text || queryFailed) break;
             element = elementAttribute(candidate, kAXParentAttribute, &queryFailed);
         }
         if (pid != foregroundPID()) return;
         watchSelection(text ? element : field, pid);
+        if (queryFailed) focus = nil;
     }
-    if (!text && selectionPID && pid != selectionPID) text = @"";
+    BOOL appChanged = selectionPID && pid != selectionPID;
+    BOOL focusChanged = focus && selectionFocus && ![focus isEqual:selectionFocus];
+    // A non-text control can take focus as the external selection clears.
+    if (!text && (appChanged || focusChanged)) text = @"";
+    if (focus || appChanged) selectionFocus = focus;
     selectionPID = pid;
     if (text && ![lastSelection isEqualToString:text]) {
         lastSelection = text;

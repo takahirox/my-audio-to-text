@@ -291,19 +291,25 @@ test('macOS reads AX selection from read-only text and keeps it across Live focu
   assert.equal(await controller.observeSelection(id), initial);
   await configure({ frontPid: 100, selection: 'new external text', advance: 500 });
   await configure({ selection: '', advance: 500 });
-  await configure({ selection: 'text before protected field', advance: 500 });
+  await configure({ selection: 'text before button click', advance: 500 });
+  state = await configure({ focused: 1, button: true, selection: '', advance: 500 });
+  assert.equal(state.selectionReads, 5);
+  assert.equal(await controller.observeSelection(id), '');
+  await configure({ focused: 0, button: false, selection: 'text before protected field', advance: 500 });
   state = await configure({ protected: true, selection: 'secret', advance: 500 });
-  assert.equal(state.selectionReads, 4);
-  assert.deepEqual(selections.map(update => update.text), [initial, 'new external text', '', 'text before protected field', '']);
+  assert.equal(state.selectionReads, 6);
+  assert.deepEqual(selections.map(update => update.text), [
+    initial, 'new external text', '', 'text before button click', '', 'text before protected field', '',
+  ]);
   await configure({ protected: false, axFailure: 'AXFocusedUIElement', advance: 500 });
-  assert.equal(selections.length, 5);
+  assert.equal(selections.length, 7);
   await controller.stop();
   controller.selection(id, 'late');
   state = await configure({ axFailure: '', selection: 'after stop', advance: 500 });
-  assert.equal(state.selectionReads, 4);
+  assert.equal(state.selectionReads, 6);
   assert.equal(state.keyDowns, 0);
   assert.deepEqual(state.clipboard, originalClipboard);
-  assert.equal(selections.length, 5);
+  assert.equal(selections.length, 7);
 
   await configure({ trusted: false });
   await controller.start(plan);
