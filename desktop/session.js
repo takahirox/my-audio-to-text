@@ -12,7 +12,7 @@ export class DesktopSession {
 
   async start(plan) {
     if (this.current) return;
-    const session = { id: crypto.randomUUID(), plan, queue: Promise.resolve(), admitted: false, displays: new Map(), floatingText: '', status: new Map() };
+    const session = { id: crypto.randomUUID(), plan, queue: Promise.resolve(), admitted: false, displays: new Map(), status: new Map() };
     this.current = session;
     this.update({ phase: 'preparing', error: '', microphone: false, displays: plan.displays, actions: plan.actions, id: session.id });
     try {
@@ -34,7 +34,6 @@ export class DesktopSession {
   async stop() {
     const session = this.current;
     if (!session || this.state.phase !== 'running') return;
-    session.floatingText = '';
     this.update({ phase: 'stopping' });
     try {
       const selectionStopped = this.stopSelection(session);
@@ -50,7 +49,6 @@ export class DesktopSession {
     if (!session || session.id !== id || this.state.phase === 'canceling') return session?.canceling;
     const started = session.admitted;
     session.admitted = false;
-    session.floatingText = '';
     // Restore the last committed snapshot before publishing cancellation.
     // Cleanup and ordinary deliveries from the canceled runtime stay closed.
     for (const { node, port, committed, provisional } of session.displays.values()) {
@@ -148,11 +146,10 @@ export class DesktopSession {
     }
   }
 
-  floatingDisplay(id, text) {
+  floatingDisplay(id, nodeId, text) {
     const session = this.current;
     if (!session?.admitted || session.id !== id || this.state.phase === 'stopping'
-        || typeof text !== 'string' || text === session.floatingText) return;
-    session.floatingText = text;
-    this.onFloatingDisplay(text);
+        || typeof text !== 'string' || !session.plan.graph.nodes.some(node => node.id === nodeId && node.type === 'FloatingDisplay')) return;
+    this.onFloatingDisplay({ sessionId: id, nodeId, text });
   }
 }

@@ -208,12 +208,12 @@ function reconcile(stop = false) {
       return;
     }
     if (!registered) await chrome.scripting.registerContentScripts([{ id: scriptId, matches: WEB_VOICE_ORIGINS,
-      js: ['extension/text-insertion.js', 'extension/web-voice-capture.js', 'extension/web-voice-content.js'], runAt: 'document_idle', allFrames: false, persistAcrossSessions: false }]);
+      js: ['extension/text-insertion.js', 'extension/web-voice-capture.js', 'extension/floating-displays.js', 'extension/web-voice-content.js'], runAt: 'document_idle', allFrames: false, persistAcrossSessions: false }]);
     // Registration handles future navigations; existing authorized tabs need an
     // explicit one-time install. No query/injection runs for an OFF user.
     const tabs = await chrome.tabs.query({ url: WEB_VOICE_ORIGINS });
     await Promise.allSettled(tabs.map(tab => chrome.scripting.executeScript({ target: { tabId: tab.id, frameIds: [0] },
-      files: ['extension/text-insertion.js', 'extension/web-voice-capture.js', 'extension/web-voice-content.js'], world: 'ISOLATED' })));
+      files: ['extension/text-insertion.js', 'extension/web-voice-capture.js', 'extension/floating-displays.js', 'extension/web-voice-content.js'], world: 'ISOLATED' })));
   });
 }
 chrome.runtime.onConnect.addListener(port => {
@@ -306,8 +306,8 @@ chrome.runtime.onConnect.addListener(port => {
       }
       if (message.type === 'state' && message.state === 'recording') owner.recording = true;
       if (message.type === 'state' && ['preparing', 'recording', 'stopping', 'error'].includes(message.state)) sessionPost(owner, message);
-      if (message.type === 'floating-display' && !owner.stopRequested && typeof message.text === 'string') {
-        sessionPost(owner, { type: 'floating-display', text: message.text });
+      if (message.type === 'floating-display' && !owner.stopRequested && typeof message.nodeId === 'string' && typeof message.text === 'string') {
+        sessionPost(owner, { type: 'floating-display', nodeId: message.nodeId, text: message.text });
       }
       if (message.type === 'ended') end(owner, message.error || owner.cancelError || '');
     });

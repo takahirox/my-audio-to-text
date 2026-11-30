@@ -69,11 +69,8 @@ async function start(owner, target, entry) {
         if (!displayNodes.has(id) || (!provisional && fieldNodes.has(id))) return false;
         return previewNotice(id, message);
       },
-      onFloatingDisplay: text => {
-        if (!owner.ending && owner.floatingText !== text) {
-          owner.floatingText = text;
-          send(owner, { type: 'floating-display', text });
-        }
+      onFloatingDisplay: ({ nodeId, text }) => {
+        if (!owner.ending) send(owner, { type: 'floating-display', nodeId, text });
       },
       onSourceEnded: () => { void finish(owner, true, 'Microphone ended or permission was removed. Click the mic to start a new session.'); } });
     owner.session.outputTarget = structuredClone(target);
@@ -113,7 +110,7 @@ port.onMessage.addListener(message => {
   }
   if (message.type !== 'initialize' || owner || disconnected) return;
   if (message.stopRequested) { send({ token: message.token }, { type: 'ended' }); return; }
-  const next = { token: message.token, state: 'preparing', floatingText: '' };
+  const next = { token: message.token, state: 'preparing' };
   owners.set(next.token, next);
   void start(next, message.target, message.graph);
 });

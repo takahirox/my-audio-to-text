@@ -1,0 +1,5 @@
+:root { color-scheme: dark; font: 14px system-ui, sans-serif; }
+body { margin: 0; height: 100vh; display: flex; flex-direction: column; background: #171a22; color: #f6f7fa; }
+.handle { flex: 0 0 18px; display: grid; place-items: center; -webkit-app-region: drag; }
+.handle::after { content: ""; width: 30px; height: 3px; border-radius: 3px; background: #8d94a3; }
+#text { margin: 0; padding: 2px 12px 9px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }

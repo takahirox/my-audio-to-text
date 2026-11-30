@@ -38,6 +38,7 @@ let modelOperation, graphDownload, shortcutChanging = false, runtimeSequence = 0
 let shortcutSession, shortcutContext = 0;
 let trayMenu;
 const pendingCommands = new Map(), displayItems = new Map(), audioItems = new Map(), modelViews = new Map();
+const floatingDisplays = new Map();
 
 function isFrom(event, window, page) {
   return window && !window.isDestroyed() && event.sender === window.webContents
@@ -70,18 +71,66 @@ function publish() {
 
 function showIndicator() {
   const state = controller.state;
-  const text = controller.current?.floatingText ?? '';
-  send(indicator, 'indicator:update', { ...state, text });
+  send(indicator, 'indicator:update', state);
   if ((state.phase === 'canceling' && !state.microphone) || (state.phase === 'idle' && !state.error)) {
     indicator?.hide();
     return;
   }
   const { workArea } = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
-  const width = state.error || text ? 430 : 226, height = (state.error ? 120 : 52) + (text ? 80 : 0);
+  const width = state.error ? 430 : 226, height = state.error ? 120 : 52;
   const bounds = { width, height, x: workArea.x + workArea.width - width - 16, y: workArea.y + workArea.height - height - 16 };
   const previous = indicator.getBounds();
   if (Object.keys(bounds).some(key => bounds[key] !== previous[key])) indicator.setBounds(bounds);
   if (!indicator.isVisible()) indicator.showInactive();
+}
+
+function showFloatingDisplay(update) {
+  const { sessionId, nodeId, text } = update;
+  let displays = floatingDisplays.get(sessionId);
+  let display = displays?.get(nodeId);
+  if (!display) {
+    if (!text) return;
+    if (!displays) floatingDisplays.set(sessionId, displays = new Map());
+    const { workArea } = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+    const width = 300, height = 104, gap = 12;
+    const columns = Math.max(1, Math.floor((workArea.width - 2 * gap) / (width + gap)));
+    const x = workArea.x + workArea.width - (displays.size % columns + 1) * (width + gap);
+    const y = workArea.y + Math.max(gap, workArea.height - 80 - height - Math.floor(displays.size / columns) * (height + gap));
+    const window = makeWindow('floating-display', {
+      ...(mac && { type: 'panel' }), frame: false, focusable: false, alwaysOnTop: true,
+      skipTaskbar: true, resizable: false, backgroundColor: '#171a22', x, y, width, height,
+    });
+    display = { window, ready: false, update };
+    displays.set(nodeId, display);
+    window.once('closed', () => displays.delete(nodeId));
+    void window.loadURL(appURL('floating-display')).then(() => {
+      display.ready = true;
+      renderFloatingDisplay(display);
+    }).catch(error => {
+      if (!window.isDestroyed()) {
+        console.error('Could not load Floating Display:', error.message);
+        window.destroy();
+      }
+    });
+    return;
+  }
+  if (display.update.text === text) return;
+  display.update = update;
+  renderFloatingDisplay(display);
+}
+
+function renderFloatingDisplay({ window, ready, update }) {
+  if (!ready || window.isDestroyed()) return;
+  send(window, 'floating-display:update', update);
+  if (!update.text) window.hide();
+  else if (!window.isVisible()) window.showInactive();
+}
+
+function closeFloatingDisplays(sessionId) {
+  const displays = floatingDisplays.get(sessionId);
+  if (!displays) return;
+  floatingDisplays.delete(sessionId);
+  for (const { window } of displays.values()) window.destroy();
 }
 
 function updateTray() {
@@ -149,6 +198,7 @@ function trayToggle() {
 
 function updateSession() {
   const { id, preparation } = controller.current || {};
+  if (['stopping', 'canceling'].includes(controller.state.phase)) closeFloatingDisplays(id);
   if (controller.state.phase === 'canceling' && ['Checking', 'Downloading'].includes(preparation?.state)) {
     modelViews.set(preparation.key, { ...modelViews.get(preparation.key), state: 'Canceled', error: 'Model preparation canceled. Retry to finish downloading.' });
   }
@@ -428,7 +478,7 @@ function bindIPC() {
     if (typeof capturing === 'boolean') controller.captureState(id, capturing, typeof message === 'string' ? message.slice(0, 700) : undefined);
   });
   fromRuntime('display', (...args) => controller.display(...args));
-  fromRuntime('floating-display', (id, text) => controller.floatingDisplay(id, text));
+  fromRuntime('floating-display', (...args) => controller.floatingDisplay(...args));
   fromRuntime('actions', (id, actions) => {
     if (controller.current?.id === id && controller.current.admitted) controller.update({ actions });
   });
@@ -503,7 +553,7 @@ else {
       },
     });
     target.connect();
-    controller = new DesktopSession({ target, run, onChange: updateSession, onFloatingDisplay: showIndicator,
+    controller = new DesktopSession({ target, run, onChange: updateSession, onFloatingDisplay: showFloatingDisplay,
       onSelection: update => send(runtime, 'runtime:selection', update), onDisplay: item => {
       displayItems.set(JSON.stringify([item.node, item.port]), item);
       send(management, 'management:display', item);

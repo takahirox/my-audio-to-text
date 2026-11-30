@@ -814,48 +814,90 @@ test('macOS Live Cancel clears unfinished text, keeps committed text, and ignore
   assert.deepEqual((await view()).items.map(({ item }) => item), [[]]);
 });
 
-test('macOS Floating Display renders inert snapshots in the inactive indicator and clears on Stop and Cancel', {
+test('macOS Floating Display opens two independent inactive windows and closes them on Stop and Cancel', {
   timeout: 45000,
 }, async t => {
   const { desktop, management, view } = await launch(t);
-  const emit = await textProducer(desktop);
-  const id = await management.evaluate(async graph => (await window.desktop.add('Floating preview', graph)).id,
-    testGraph('FloatingDisplay', ''));
+  const runtime = await eventually(() => desktop.windows().find(page => page.url().endsWith('/runtime.html')),
+    'The packaged runtime did not load');
+  await runtime.evaluate(async () => {
+    const { TextNode } = await import(new URL('../web/text-constant-node.js', location.href));
+    globalThis.displaySources = new Map();
+    TextNode.prototype.start = function (context) { displaySources.set(this.value, context); };
+  });
+  const emit = (source, text) => runtime.evaluate(([source, text]) => displaySources.get(source).emit('value', text), [source, text]);
+  const graph = testGraph('FloatingDisplay', 'a');
+  const literal = graphNode('Text', 'second');
+  literal.settings.value = 'b';
+  graph.nodes.push(literal, graphNode('FloatingDisplay', 'second-out'), graphNode('FloatingDisplay', 'unconnected'));
+  graph.edges.push(edge('second', 'value', 'second-out', 'text'));
+  const id = await management.evaluate(async graph => (await window.desktop.add('Floating preview', graph)).id, graph);
+  const displays = () => desktop.windows().filter(page => page.url().endsWith('/floating-display.html'));
+  const indicator = desktop.windows().find(page => page.url().endsWith('/indicator.html'));
+  const nativeIndicator = await desktop.browserWindow(indicator);
   const start = async () => {
     await management.evaluate(id => window.desktop.startLive(id), id);
     await eventually(async () => (await view()).session.phase === 'running', 'Live did not start');
+    assert.deepEqual(displays(), []);
   };
-  const indicator = await eventually(() => desktop.windows().find(page => page.url().endsWith('/indicator.html')),
-    'The packaged indicator did not load');
-  const preview = indicator.locator('#floating-text');
   await start();
-  await preview.waitFor({ state: 'hidden' });
-  await emit('first hypothesis');
-  await preview.getByText('first hypothesis', { exact: true }).waitFor();
-  await emit('<b>東京🙂</b>');
-  await preview.getByText('<b>東京🙂</b>', { exact: true }).waitFor();
-  assert.equal(await preview.locator('b').count(), 0);
-  assert.deepEqual(await desktop.evaluate(({ BrowserWindow }) => {
-    const indicator = BrowserWindow.getAllWindows().find(window => window.webContents.getURL().endsWith('/indicator.html'));
-    return { visible: indicator.isVisible(), focused: indicator.isFocused() };
-  }), { visible: true, focused: false });
+  const indicatorBounds = await nativeIndicator.evaluate(window => window.getBounds());
+  const focused = () => desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getFocusedWindow()?.id);
+  const focusedBefore = await focused();
+  await emit('a', 'First hypothesis');
+  const a = await eventually(() => displays()[0], 'First Floating Display did not open');
+  const first = a.locator('#text');
+  await first.getByText('First hypothesis', { exact: true }).waitFor();
+  await emit('b', 'Other text');
+  const b = await eventually(() => displays().find(page => page !== a), 'Second Floating Display did not open');
+  const second = b.locator('#text');
+  await second.getByText('Other text', { exact: true }).waitFor();
+
+  const nativeA = await desktop.browserWindow(a), nativeB = await desktop.browserWindow(b);
+  const state = window => window.evaluate(win => ({ visible: win.isVisible(), focused: win.isFocused(), bounds: win.getBounds() }));
+  const aBefore = await state(nativeA), bBefore = await state(nativeB);
+  assert.equal(aBefore.visible && bBefore.visible, true);
+  assert.equal(aBefore.focused || bBefore.focused, false);
+  assert.equal(await focused(), focusedBefore);
+  const separated = (first, second) => first.x + first.width <= second.x || first.y + first.height <= second.y;
+  assert.ok(separated(aBefore.bounds, bBefore.bounds) || separated(bBefore.bounds, aBefore.bounds));
+  assert.equal(await a.locator('.handle').evaluate(handle => getComputedStyle(handle).getPropertyValue('-webkit-app-region')), 'drag');
+  await nativeA.evaluate(win => { const [x, y] = win.getPosition(); win.setPosition(x, y - 80); });
+  assert.deepEqual(await state(nativeB), bBefore);
+  const movedA = await state(nativeA);
+  assert.notDeepEqual(movedA.bounds, aBefore.bounds);
+  await nativeB.evaluate(win => { const [x, y] = win.getPosition(); win.setPosition(x, y - 80); });
+  const movedB = await state(nativeB);
+  assert.notDeepEqual(movedB.bounds, bBefore.bounds);
+
+  await emit('a', '<b>東京🙂</b>');
+  await first.getByText('<b>東京🙂</b>', { exact: true }).waitFor();
+  assert.equal(await first.locator('b').count(), 0);
+  assert.equal(await second.textContent(), 'Other text');
+  await emit('a', '');
+  await eventually(async () => !(await state(nativeA)).visible, 'First Floating Display did not hide');
+  assert.deepEqual(await state(nativeB), movedB);
+  await emit('a', 'Other text');
+  await first.getByText('Other text', { exact: true }).waitFor();
+  assert.deepEqual(await state(nativeA), movedA);
+  assert.deepEqual(await state(nativeB), movedB);
+  assert.equal(await focused(), focusedBefore);
+  assert.deepEqual(await nativeIndicator.evaluate(window => window.getBounds()), indicatorBounds);
   assert.deepEqual((await view()).items, []);
-  await emit('');
-  await preview.waitFor({ state: 'hidden' });
-  await emit('before Stop');
-  await preview.getByText('before Stop', { exact: true }).waitFor();
+
   await indicator.getByRole('button', { name: 'Stop' }).click();
   assert.equal((await idle(view)).error, '');
-  await preview.waitFor({ state: 'hidden' });
-
+  await eventually(() => !displays().length, 'Stop did not close the Floating Displays');
+  await emit('a', 'Stale after Stop');
   await start();
-  assert.equal(await preview.textContent(), '');
-  await emit('before Cancel');
-  await preview.getByText('before Cancel', { exact: true }).waitFor();
+  await emit('a', 'Before Cancel');
+  const fresh = await eventually(() => displays()[0], 'New session did not open a Floating Display');
+  await fresh.getByText('Before Cancel', { exact: true }).waitFor();
   await management.evaluate(() => window.desktop.cancel());
   assert.equal((await idle(view)).error, '');
-  await preview.waitFor({ state: 'hidden' });
-  assert.equal(await preview.textContent(), '');
+  await eventually(() => !displays().length, 'Cancel did not close the Floating Display');
+  await emit('a', 'Stale after Cancel');
+  assert.deepEqual(displays(), []);
 });
 
 test('macOS package reopens an invalid Auto Save draft for repair or Undo', {

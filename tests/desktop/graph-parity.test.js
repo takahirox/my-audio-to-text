@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { _electron, expect } from '@playwright/test';
 import { edge, GRAPH_VERSION, graphNode } from '../../extension/graph.js';
+import { defaultDesktopGraph } from '../../desktop/graph.js';
 import { streamingTtsWorkerFixture, textProcessingWorkerFixture } from '../fixtures/inference-workers.js';
 import { moonshineWorkerFixture } from '../fixtures/moonshine-worker.js';
 import { observeSpeaker } from '../fixtures/speaker-observer.js';
@@ -364,22 +365,38 @@ test('packaged desktop shows recording with one live microphone during Start and
   assert.deepEqual({ duringStart, duringStop }, { duringStart: 'true', duringStop: 'true' });
 });
 
-test('packaged desktop stops default shortcut dictation, releases capture and shows the fatal Japanese ASR error', {
+test('packaged desktop dictation shows separate displays, then clears them and releases capture on a fatal ASR error', {
   timeout: 30000,
 }, async t => {
   const { app, page, runtime } = await launch(t);
   const shortcut = await shortcutInference(app, page, runtime, [japaneseAsr]);
+  const dictation = defaultDesktopGraph();
+  dictation.nodes.push(spec('FloatingDisplay', 'confirmed'));
+  dictation.edges.push(edge('speech', 'final', 'confirmed', 'text'));
+  await page.evaluate(async graph => {
+    const entry = await window.desktop.add('Dictation displays', graph);
+    await window.desktop.select(entry.id);
+  }, dictation);
   await shortcut.start();
   await phase(page, 'running');
   await expect(shortcut.indicator.locator('#state')).toHaveText('Recording');
   assert.deepEqual(await shortcut.tracks(), ['live']);
+  const emit = (type, id, text) => runtime.evaluate(({ key, message }) => window.moonshineWorkers[key].postMessage(message),
+    { key: japaneseAsr.worker, message: { type, id, text } });
+  const displays = () => app.windows().filter(window => window.url().endsWith('/floating-display.html'));
+  await emit('fixture-final', 0, 'Confirmed phrase');
+  await expect.poll(() => app.evaluate(() => globalThis.testInsertions)).toEqual(['Confirmed phrase']);
+  await emit('fixture-partial', 1, 'New hypothesis');
+  await expect.poll(async () => (await Promise.all(displays().map(window => window.locator('#text').textContent()))).sort())
+    .toEqual(['Confirmed phrase', 'New hypothesis']);
 
   await shortcut.fail(japaneseAsr.worker);
   await expect(shortcut.indicator.locator('#state')).toContainText('Controlled worker failure');
   await phase(page, 'idle');
   await expect(shortcut.indicator.locator('body')).toHaveAttribute('data-recording', 'false');
   assert.deepEqual(await shortcut.tracks(), ['ended']);
-  assert.deepEqual(await app.evaluate(() => globalThis.testInsertions), []);
+  await expect.poll(() => displays().length).toBe(0);
+  assert.deepEqual(await app.evaluate(() => globalThis.testInsertions), ['Confirmed phrase']);
 });
 
 test('packaged desktop releases capture after the last ASR route fails and keeps an independent focused action running', {

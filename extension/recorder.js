@@ -12,7 +12,8 @@ let preparingPage = Number.isInteger(tabId);
 let selectedGraphId = params.get('graph');
 const readWindowGraph = () => readSelectedGraph(localStorage, selectedGraphId);
 const element = id => document.getElementById(id);
-const floatingText = element('floating-text');
+const floatingDisplays = new LocalFloatingDisplays();
+let displaySessionId;
 const stateChannel = new BroadcastChannel('live-graph-state');
 function renderDiagnostics(view) {
   for (const [id, text] of [['signal', view.signal], ['translation-status', view.translationStatus], ['processing-status', view.processingStatus], ['condition-status', view.conditionStatus], ['hold-status', view.holdStatus], ['tts-status', view.ttsStatus], ['speaker-status', view.speakerStatus], ['output-status', view.outputStatus]]) {
@@ -95,7 +96,10 @@ const session = new TabSession(view => {
   const current = view.state !== 'idle' ? view.activeGraph : view.savedGraph;
   const nextGraph = executableGraph(view.savedGraph);
   const running = view.state !== 'idle';
-  if (!running || view.state === 'stopping') floatingText.textContent = '';
+  if (displaySessionId !== view.activeSessionId) {
+    floatingDisplays.clear();
+    displaySessionId = view.activeSessionId;
+  }
   const pending = running && (view.activeGraphId !== view.savedGraphId || graphExecutionFingerprint(view.activeSavedGraph) !== graphExecutionFingerprint(view.savedGraph) || view.activeGraphName !== view.savedGraphName);
   element('saved-state').textContent = pending ? `Next session: ${view.savedGraphName}. This session keeps ${view.activeGraphName}; changes apply on Start.` : '';
   renderTextRegions(element('live-displays'), view.activeGraph || nextGraph, view.displays);
@@ -111,8 +115,8 @@ const session = new TabSession(view => {
   element('stop').disabled = view.modelState !== 'preparing' && !['loading', 'starting', 'running'].includes(view.state);
   const nextState = JSON.stringify(graphState(view));
   if (!closed && nextState !== publishedState) { publishedState = nextState; stateChannel.postMessage(graphState(view)); }
-}, { graph, graphId: graphContext.id, graphName: graphContext.name, onFloatingDisplay: text => {
-  if (floatingText.textContent !== text) floatingText.textContent = text;
+}, { graph, graphId: graphContext.id, graphName: graphContext.name, onFloatingDisplay: ({ sessionId, nodeId, text }) => {
+  if (sessionId === displaySessionId) floatingDisplays.update(nodeId, text);
 }, onSynthesizedAudio: (audio, signal) => {
   if (signal.aborted) return;
   const url = URL.createObjectURL(audioToWav(audio)); audioURLs.add(url);
