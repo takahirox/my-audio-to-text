@@ -75,6 +75,7 @@
     const modal = (session || recovery) && LocalTextInsertion.activeModal(host);
     const parent = modal || document.documentElement;
     if (host.parentElement !== parent) parent.append(host);
+    session?.displays.setParent(parent);
     const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
     // Placement is a field-relative preference; the opposite side and viewport
     // clamps keep idle microphones and active Stop/Cancel reachable at edges.

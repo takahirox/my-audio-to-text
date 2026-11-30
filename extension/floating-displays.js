@@ -1,6 +1,7 @@
 // Shared by Live and the isolated page mic script. Each owner gets its own panels.
 globalThis.LocalFloatingDisplays ??= class {
   panels = new Map();
+  parent = document.documentElement;
 
   constructor({ keepBelow } = {}) {
     this.keepBelow = keepBelow;
@@ -18,6 +19,16 @@ globalThis.LocalFloatingDisplays ??= class {
     if (!panel.host.popover) panel.host.hidden = !text;
     else if (!text) panel.host.hidePopover();
     else if (!panel.host.matches(':popover-open')) panel.host.showPopover();
+  }
+
+  setParent(parent) {
+    if (this.parent === parent) return;
+    this.parent = parent;
+    for (const { host, text } of this.panels.values()) {
+      // Moving a popover closes it. Reopen visible panels at their existing coordinates.
+      parent.append(host);
+      if (host.popover && text.textContent) host.showPopover();
+    }
   }
 
   clear() {
@@ -40,8 +51,10 @@ globalThis.LocalFloatingDisplays ??= class {
         box-sizing: border-box !important; z-index: 1 !important;
         width: min(272px, calc((100vw - 36px) / 2)) !important; height: min(104px, 30vh) !important;
         overflow: hidden !important; color-scheme: light dark !important;
-        font: 14px system-ui, sans-serif !important; color: light-dark(#171a22, #f6f7fa) !important;
-        background: light-dark(#fff, #202833) !important; border: 1px solid #8d94a3 !important;
+        font: 14px system-ui, sans-serif !important;
+        color: #171a22 !important; color: light-dark(#171a22, #f6f7fa) !important;
+        background: #fff !important; background: light-dark(#fff, #202833) !important;
+        border: 1px solid #8d94a3 !important;
         border-radius: 8px !important; box-shadow: 0 2px 8px #161a2430 !important;
       }
       :host(:popover-open), :host(:not([popover], [hidden])) { display: flex !important; flex-direction: column !important; }
@@ -62,7 +75,7 @@ globalThis.LocalFloatingDisplays ??= class {
     shadow.append(style, handle, text);
     // Prevent the pointer's default focus change inside the surface.
     host.addEventListener('mousedown', event => event.preventDefault());
-    document.documentElement.append(host);
+    this.parent.append(host);
     if (host.popover) host.showPopover();
     const gap = 12;
     const place = (x, y) => {

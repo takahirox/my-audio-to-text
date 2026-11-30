@@ -991,16 +991,31 @@ test('Floating Display shows two independent page panels and clears them while f
     await dragDisplay(t.website, a.box, 20, -110);
     const movedA = { ...a.box, x: a.box.x + 20, y: a.box.y - 110 };
     await expect.poll(async () => (await panels()).map(panel => panel.box)).toEqual([b.box, movedA]);
+    expect((await inspectControl(t)).button).toEqual(micBefore.button);
+    await expect(field).toBeFocused();
+
+    await field.evaluate(field => {
+      const dialog = document.createElement('dialog');
+      dialog.id = 'floating-test-modal';
+      dialog.style.margin = '40px auto auto';
+      field.form.append(dialog);
+      dialog.append(field);
+      dialog.showModal();
+      field.focus();
+      field.setSelectionRange(7, 7);
+    });
+    await expect(t.website.locator('#floating-test-modal [data-local-web-voice]')).toHaveCount(1);
+    await expect.poll(async () => (await panels()).map(panel => panel.box)).toEqual([b.box, movedA]);
     await dragDisplay(t.website, b.box, -40, -110);
     const movedB = { ...b.box, x: b.box.x - 40, y: b.box.y - 110 };
     await expect.poll(async () => (await panels()).map(panel => panel.box)).toEqual([movedB, movedA]);
+    await expect(field).toBeFocused();
 
     const text = '<b>東京🙂</b> '.repeat(55).trim();
     await emit('fixture-partial', 0, text);
     const byId = async id => (await panels()).find(panel => panel.id === id);
     await expect.poll(() => byId(a.id)).toMatchObject({ text, visible: true, elements: 0, box: movedA });
     expect(await byId(b.id)).toMatchObject({ text: other, box: movedB });
-    expect((await inspectControl(t)).button).toEqual(micBefore.button);
     await expect(field).toBeFocused();
     await expect(field).toHaveValue('before after');
 
@@ -1008,6 +1023,15 @@ test('Floating Display shows two independent page panels and clears them while f
     await expect.poll(() => byId(a.id)).toMatchObject({ text: '', visible: false });
     await expect.poll(visibleText).toEqual([other]);
     await expect(field).toHaveValue('before committed after');
+    await field.evaluate(field => {
+      const dialog = field.closest('dialog');
+      dialog.before(field);
+      dialog.close();
+      dialog.remove();
+      field.focus();
+    });
+    await expect(t.website.locator('html > [data-local-web-voice]')).toHaveCount(1);
+    await expect.poll(() => byId(b.id)).toMatchObject({ text: other, visible: true, box: movedB });
     await emit('fixture-partial', 1, other);
     await expect.poll(visibleText).toEqual([other, other]);
     expect(await byId(a.id)).toMatchObject({ box: movedA });
