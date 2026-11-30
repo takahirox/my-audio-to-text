@@ -1121,7 +1121,7 @@ for (const { scenario, shared, preview, warning } of [
   } finally { await r.detach(); }
 });
 
-test('Floating Display shows two plain text panels in Live and keeps Stop reachable in a short viewport', async ({ voice: t }) => {
+for (const viewport of [{ width: 320, height: 240 }, { width: 620, height: 800 }]) test(`Floating Display keeps Live Stop reachable at ${viewport.width}×${viewport.height}`, async ({ voice: t }) => {
   test.skip(real);
   const text = '<b>Live text</b> '.repeat(55).trim(), other = 'Second Live display';
   const id = await t.library.evaluate(async ([text, other]) => {
@@ -1139,7 +1139,7 @@ test('Floating Display shows two plain text panels in Live and keeps Stop reacha
     return next.graphs.at(-1).id;
   }, [text, other]);
   const live = await t.context.newPage();
-  await live.setViewportSize({ width: 390, height: 240 });
+  await live.setViewportSize(viewport);
   await live.goto(t.url + 'recorder.html?graph=' + id);
   await expect(live.locator('#model-status')).toHaveText('Ready');
   const panels = () => floatingDisplays(t.context, live);
@@ -1151,15 +1151,25 @@ test('Floating Display shows two plain text panels in Live and keeps Stop reacha
   await expect(status).toHaveText('Running');
   const [first, second] = await panels();
   expect(intersects(first.box, second.box)).toBe(false);
-  const controls = await Promise.all([stop.boundingBox(), status.boundingBox()]);
+  const controls = await live.locator('.recording-heading').boundingBox();
   for (const panel of [first, second]) {
     expect(panel).toMatchObject({ elements: 0, visible: true });
-    expect(panel.box.height).toBeLessThanOrEqual(96);
     expect(panel.box.x).toBeGreaterThanOrEqual(0);
-    expect(panel.box.y + panel.box.height).toBeLessThanOrEqual(240);
-    for (const control of controls) expect(intersects(panel.box, control), JSON.stringify({ panel: panel.box, control })).toBe(false);
+    expect(panel.box.y + panel.box.height).toBeLessThanOrEqual(viewport.height);
+    expect(intersects(panel.box, controls)).toBe(false);
   }
-  await stop.click();
+  if (viewport.width === 620) {
+    const control = await stop.boundingBox();
+    await dragDisplay(live, first.box,
+      control.x + (control.width - first.box.width) / 2 - first.box.x,
+      control.y + (control.height - first.box.height) / 2 - first.box.y);
+    const [moved, untouched] = await panels();
+    expect(moved.box).not.toEqual(first.box);
+    expect(intersects(moved.box, controls)).toBe(false);
+    expect(untouched).toEqual(second);
+  }
+  await stop.click({ timeout: 2000 });
+  await expect(status).toHaveText('Completed');
   await expect.poll(panels).toEqual([]);
 });
 

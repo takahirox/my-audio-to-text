@@ -12,7 +12,7 @@ let preparingPage = Number.isInteger(tabId);
 let selectedGraphId = params.get('graph');
 const readWindowGraph = () => readSelectedGraph(localStorage, selectedGraphId);
 const element = id => document.getElementById(id);
-const floatingDisplays = new LocalFloatingDisplays();
+const floatingDisplays = new LocalFloatingDisplays({ keepBelow: document.querySelector('.recording-heading') });
 let displaySessionId;
 const stateChannel = new BroadcastChannel('live-graph-state');
 function renderDiagnostics(view) {

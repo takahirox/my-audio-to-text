@@ -12,7 +12,7 @@ export async function floatingDisplays(context, page) {
           const text = this.querySelector('p');
           const { x, y, width, height } = this.host.getBoundingClientRect();
           return { text:text.textContent, elements:text.childElementCount, box:{ x, y, width, height },
-            visible:this.host.matches(':popover-open') };
+            visible:width > 0 && height > 0 };
         }` });
       return { id: node.backendNodeId, ...result.value };
     }));

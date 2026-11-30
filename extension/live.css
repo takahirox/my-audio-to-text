@@ -20,7 +20,7 @@ body.live-page {
 .live-page .page-header { margin-bottom: .5rem; }
 .live-page h1 { font-size: 1.5rem; }
 .live-page .capture-panel { padding: 0; margin: 0; border: 0; background: transparent; }
-.live-page .recording-heading { display: block; }
+.live-page .recording-heading { display: block; position: relative; z-index: 2; background: #fff; }
 .live-page .session-pill {
   display: inline-flex;
   align-items: center;
