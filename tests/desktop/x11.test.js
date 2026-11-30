@@ -449,8 +449,9 @@ test('packaged X11 shortcut observes GTK read-only selection and keeps it for Li
   await trigger(native.id);
   await phase('running');
   assert.equal((await view()).session.microphone, false);
-  const indicator = app.windows().find(window => window.url().endsWith('/indicator.html'));
-  const latest = indicator.locator('#floating-text');
+  const display = await eventually(
+    () => app.windows().find(window => window.url().endsWith('/floating-display.html')), 'Floating Display did not open');
+  const latest = display.locator('#text');
   const initial = '  東京🙂\n next  ';
   await expect.poll(() => latest.textContent()).toBe(initial);
   assert.equal(x('getwindowfocus'), native.id);

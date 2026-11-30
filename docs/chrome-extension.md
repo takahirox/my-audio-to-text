@@ -447,14 +447,24 @@ multiple field sinks, cumulative snapshot processors and trigger/sampled paths.
 In Graph Editor, connect **Microphone audio** to a streaming **Speech Recognition**
 node. Connect its `final` output to **Focused input text output** and its
 `provisional` output to **Floating Display**, both at `text`. Choose the saved
-graph from the page mic. While you speak, the latest hypothesis appears beside
-the mic. The final result goes into the field. An empty string clears the
-preview, and stopping clears it immediately.
+graph from the page mic. While you speak, the latest hypothesis appears in a
+floating panel. The final result goes into the field. The page mic keeps its
+own recording and Stop/Cancel controls.
 
 Floating Display also accepts TEXT from processors such as TextFormatter and
-translation. In Live, the same node shows text in a small overlay during the
-session. Graphs with Button actions driving a Floating Display run in Live,
+translation. In both the website and Live, each connected Floating Display
+opens its own panel on the first nonempty delivery. Drag the handle at the top
+to move it. An empty string hides only that panel, and the next text brings it
+back at the same position. Stop or session teardown removes the session's
+panels. Graphs with Button actions driving a Floating Display run in Live,
 where those actions are available.
+
+To try two panels, connect **Selected Text** to one **Floating Display** and a
+**Text** Node with a fixed string to another. Save and [launch the graph from
+a web page](#process-selected-text-in-live), then start Live. Select text on
+the page and move both panels in Live. Change and clear the selection to
+check that only its panel updates and hides. Select text again to check that
+the panel reopens in place, then press **Stop** to remove both panels.
 
 Model preparation uses #239's actual runtime initialization with verified local
 cached/package assets. Missing files/GPU support fail visibly with Models/Graph
@@ -515,7 +525,8 @@ copy retained text and start a new session after selecting the replacement.
 Ambiguous edits disable Retry: **Review text** and **Copy for review** let the user
 check for duplicates before pasting. Clipboard writes require that explicit Copy
 action; **Discard retained text** clears the queue. An active mic always remains
-Stop/Cancel. No interim ASR preview is delivered by the Web microphone graph.
+Stop/Cancel. Connect an ASR provisional output to a Floating Display to
+show interim text during Web microphone capture.
 
 Multiline browser edits currently reconcile safely in the plain, ProseMirror and
 Quill fixtures. Chromium's multiline browser commands corrupt or discard content

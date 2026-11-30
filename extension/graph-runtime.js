@@ -167,7 +167,7 @@ export function buildGraph(graph, options) {
       case 'KeyedTextPair': node = new KeyedTextPairNode(); break;
       case 'KeyedPairedTextAccumulator': node = new KeyedPairedTextAccumulatorNode(); break;
       case 'Display': node = new DisplayNode((dom, port) => options.onDisplay?.(spec.id, dom, port), spec.settings); break;
-      case 'FloatingDisplay': node = new FloatingDisplayNode(text => options.onFloatingDisplay?.(text)); break;
+      case 'FloatingDisplay': node = new FloatingDisplayNode(text => options.onFloatingDisplay?.(spec.id, text)); break;
       case 'TextAccumulator': node = new TextAccumulatorNode(); break;
       case 'TextSlidingWindow': node = new TextSlidingWindowNode(); break;
       case 'TextWindow': node = new TextWindowNode(); break;

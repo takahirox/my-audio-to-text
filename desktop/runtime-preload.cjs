@@ -8,7 +8,7 @@ contextBridge.exposeInMainWorld('runtimeHost', {
   failure: (id, message) => ipcRenderer.send('runtime:failure', id, message),
   captureState: (id, capturing, message) => ipcRenderer.send('runtime:capture-state', id, capturing, message),
   display: (id, node, port, item, provisional) => ipcRenderer.send('runtime:display', id, node, port, item, provisional),
-  floatingDisplay: (id, text) => ipcRenderer.send('runtime:floating-display', id, text),
+  floatingDisplay: (id, nodeId, text) => ipcRenderer.send('runtime:floating-display', id, nodeId, text),
   microphone: id => ipcRenderer.invoke('runtime:microphone', id),
   observeSelection: id => ipcRenderer.invoke('runtime:observe-selection', id),
   onSelection: callback => {

@@ -28,7 +28,7 @@ function fixture(value, options = {}) {
     prepareTranslateGemma: async () => {},
     translationWorkerFactory: () => worker('translate', translations, ({ text }) => ({ type: 'result', texts: [`Translated: ${text}`] })),
     textProcessingWorkerFactory: () => worker('process', generations, ({ inputs }) => ({ type: 'result', result: `Processed: ${inputs[0]}` })),
-    onFloatingDisplay: text => floating.push(text),
+    onFloatingDisplay: update => floating.push(update),
     pageConnectionFactory(document, event) {
       assert.deepEqual(document, target);
       const connection = {
@@ -87,11 +87,14 @@ test('direct Selected Text runs translation on changed snapshots and clears Floa
   page.select('');
   await tick();
   assert.deepEqual(f.translations, [initial, 'different']);
-  assert.deepEqual(f.floating, [`Translated: ${initial}`, 'Translated: different', '']);
+  assert.deepEqual(f.floating, [`Translated: ${initial}`, 'Translated: different', ''].map(text => ({
+    sessionId: s.view.activeSessionId, nodeId: 'floating', text,
+  })));
   await s.stop();
   assert.equal(page.closed, true);
   page.select('late after Stop'); await tick();
   assert.deepEqual(f.translations, [initial, 'different']);
+  assert.equal(f.floating.length, 3);
   await s.close();
 });
 

@@ -8,6 +8,7 @@ import { graphModelRequirements } from '../extension/graph-model-preparation.js'
 import { webVoiceGraph, webVoiceChoices } from '../extension/web-voice-graph.js';
 import { buildGraph } from '../extension/graph-runtime.js';
 import { GraphEditor } from '../extension/graph-editor.js';
+import { TEXT } from '../web/port-contracts.js';
 
 async function fixture() {
   const values = new Map(), storage = { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) };
@@ -440,6 +441,35 @@ test('flattened boundaries preserve real runtime events and independent per-inst
   assert.ok(id); // Disposing one graph must leave the other running.
   assert.equal(second.pipeline.state, 'running');
   await second.pipeline.stop(); await second.pipeline.dispose();
+});
+
+test('Floating Display routes two expanded Subgraph instances to their own display IDs', async () => {
+  const format = graphNode('TextFormatter', 'format');
+  format.settings.template = '{1}';
+  const graph = { version: 15, nodes: [graphNode('Text', 'a'), format, graphNode('FloatingDisplay', 'display-a')],
+    edges: [edge('a', 'value', 'format', 'input1'), edge('format', 'text', 'display-a', 'text')] };
+  const { shared, parent, instance } = extractSubgraph(graph, ['format'], 'shared-format');
+  parent.nodes.push(graphNode('Text', 'b'), { ...instance, id: 'second-instance' },
+    graphNode('FloatingDisplay', 'display-b'), graphNode('FloatingDisplay', 'unconnected'));
+  parent.edges.push(edge('b', 'value', 'second-instance', 'in1'), edge('second-instance', 'out1', 'display-b', 'text'));
+  const snapshot = resolveSubgraphs(parent, [{ id: 'shared-format', kind: 'subgraph', graph: shared }]);
+  const sources = new Map(), updates = [];
+  const { pipeline, description } = buildGraph(snapshot, {
+    hostNodes: { Text: ({ id }) => ({ outputs: { value: TEXT }, start(context) { sources.set(id, context); } }) },
+    onFloatingDisplay: (id, text) => updates.push([id, text]),
+  });
+  await pipeline.start();
+  assert.equal(description.nodes.some(node => node.id === 'unconnected'), false);
+  for (const [source, text] of [['a', 'First'], ['b', 'Second'], ['a', 'Changed'], ['a', ''], ['a', 'Second']]) {
+    sources.get(source).emit('value', text);
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  await pipeline.cancel();
+  sources.get('a').emit('value', 'Stale');
+  assert.deepEqual(updates, [
+    ['display-a', 'First'], ['display-b', 'Second'], ['display-a', 'Changed'],
+    ['display-a', ''], ['display-a', 'Second'],
+  ]);
 });
 
 test('Live/Web snapshots own separate ASR workers; disposing one leaves the other usable and final cleanup terminates all', async () => {

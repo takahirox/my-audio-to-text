@@ -168,13 +168,14 @@ export class TabSession {
     if (speakers.length && !speakerGesture) { this.update({ tabId, status: 'Speaker selected. Press Start to enable audio. Keep this window open.', prompt: 'Press Start to enable speaker audio.' }); return; }
     const session = this.prepared || { speakers: new Map(), speakerStates: Object.create(null), microphoneStreams: new Map(), endedSources: new Set(), sourceStates: Object.create(null), tabId, outputTarget: this.outputTarget && structuredClone(this.outputTarget), targetStates: {}, activeFieldOutputs: new Set(), translationEnabled };
     this.prepared = null;
+    session.id = crypto.randomUUID();
     session.tabId = tabId;
     session.outputTarget = this.outputTarget && structuredClone(this.outputTarget);
     session.selectionTarget = this.selectionTarget?.tabId === tabId ? this.selectionTarget : undefined;
     session.started = new Promise(resolve => { session.markStarted = resolve; });
     this.session = session;
     if (this.livePreparation) this.update({ modelState: 'active' });
-    this.update({ state: 'loading', tabId, activeGraph: graph, activeSavedGraph: snapshot, activeGraphId: this.view.savedGraphId, activeGraphName: this.view.savedGraphName, displays: {}, ttsStatus: '', speakerStatus: '', speakerNeedsActivation: false, holdStatus: '', processingStatus: '', conditionStatus: '', outputStatus: '', selectionStatus: '', modelRecovery: false, preparingOutput: false, translationStatus: session.translationEnabled ? 'Local translation ready' : 'Translation off', status: this.livePreparation ? 'Starting prepared graph…' : graph.nodes.filter(node => ASR_TYPES.includes(node.type)).map(node => `${node.id}: Loading ${NODE_TYPES[node.type].label}…`).join('\n') || `Preparing ${graph.nodes.length} active Nodes…`, error: '', signal: '' });
+    this.update({ state: 'loading', activeSessionId: session.id, tabId, activeGraph: graph, activeSavedGraph: snapshot, activeGraphId: this.view.savedGraphId, activeGraphName: this.view.savedGraphName, displays: {}, ttsStatus: '', speakerStatus: '', speakerNeedsActivation: false, holdStatus: '', processingStatus: '', conditionStatus: '', outputStatus: '', selectionStatus: '', modelRecovery: false, preparingOutput: false, translationStatus: session.translationEnabled ? 'Local translation ready' : 'Translation off', status: this.livePreparation ? 'Starting prepared graph…' : graph.nodes.filter(node => ASR_TYPES.includes(node.type)).map(node => `${node.id}: Loading ${NODE_TYPES[node.type].label}…`).join('\n') || `Preparing ${graph.nodes.length} active Nodes…`, error: '', signal: '' });
     try {
       for (const spec of speakers) {
         const node = session.speakers.get(spec.id) || new SpeakerOutputNode({ contextFactory: this.speakerContextFactory, onState: state => {
@@ -291,8 +292,10 @@ export class TabSession {
         onDisplay: (id, state, port) => {
           if (this.ownsRuntime(session) || (!this.session && this.canceling === session)) this.update({ displays: { ...this.view.displays, [id]: { ...this.view.displays[id], [port]: state } } });
         },
-        onFloatingDisplay: text => {
-          if (this.session === session && this.view.state !== 'stopping') this.onFloatingDisplay?.(text);
+        onFloatingDisplay: (nodeId, text) => {
+          if (this.session === session && this.view.state !== 'stopping') {
+            this.onFloatingDisplay?.({ sessionId: session.id, nodeId, text });
+          }
         },
         onCapturedAudio: (pcm, id) => {
           if (!this.ownsRuntime(session)) return;
@@ -393,7 +396,7 @@ export class TabSession {
       const canceled = this.cancel(); this.update({ status: 'Stopped before capture started.' }); return canceled;
     }
     const starting = this.view.state === 'starting';
-    this.update({ state: 'stopping', status: 'Finalizing graph outputs…' });
+    this.update({ state: 'stopping', activeSessionId: null, status: 'Finalizing graph outputs…' });
     for (const spec of session.description.nodes) if (spec.type === SELECTED_TEXT) session.pipeline.entries.get(spec.id).node.stop();
     // Schedule before ending the source: onEnded can reenter stop().
     return session.stopping = Promise.resolve().then(async () => {
@@ -445,7 +448,7 @@ export class TabSession {
     });
     session.canceled = canceled;
     if (!canceled) this.canceling = null;
-    this.update({ state: 'idle', ...(this.livePreparation && !this.closed ? { modelState: 'preparing', modelStatus: 'Preparing models…' } : {}), signal: '', speakerStatus: '', speakerNeedsActivation: false, selectionStatus: '', translationStatus: session.translations?.length ? 'Translation canceled' : this.view.translationStatus });
+    this.update({ state: 'idle', activeSessionId: null, ...(this.livePreparation && !this.closed ? { modelState: 'preparing', modelStatus: 'Preparing models…' } : {}), signal: '', speakerStatus: '', speakerNeedsActivation: false, selectionStatus: '', translationStatus: session.translations?.length ? 'Translation canceled' : this.view.translationStatus });
     return canceled;
   }
   enableSpeakers() {

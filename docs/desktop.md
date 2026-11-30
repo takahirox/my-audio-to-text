@@ -62,7 +62,7 @@ its GTK/XEmbed fallback. [Electron Linux tray behavior](https://www.electronjs.o
 3. Press **Control+Option+Command+D** on macOS or **Ctrl+Alt+Shift+D** on X11.
    The indicator shows **Preparing** while the graph loads and **Recording**
    once microphone capture starts.
-4. Speak Japanese. With the default graph, the recording indicator shows the
+4. Speak Japanese. With the default graph, a Floating Display window shows the
    latest hypothesis and clears it when the recognizer completes the utterance.
    Each final result goes to the field focused when it is delivered. Switch
    fields, windows, or apps while recording. Press the shortcut again or click
@@ -185,9 +185,21 @@ New default dictation graphs connect the recognizer's `provisional` output to
 **Floating Display** and its `final` output to **Focused application text output**.
 To add the preview to an existing graph, add **Floating Display** in Graph Editor
 and connect `provisional` to its `text` input. Keep the `final` connection to
-the focused output. The indicator shows the latest supplied TEXT beside Stop
-until an empty string clears it or the session ends. Existing saved graphs
-keep their original connections.
+the focused output.
+
+Each connected **Floating Display** opens its own window on the first
+nonempty TEXT delivery. Drag the handle at the top to move it. New text
+replaces that window's contents. An empty string hides the window, and
+the next text brings it back at the same position. Stop and Cancel close
+all of the session's floating windows. The recording indicator has its
+own window and controls.
+
+To try two windows, connect **Selected Text** to one **Floating Display**
+and a **Text** Node with a fixed string to another. Save the graph and start
+it in Live, then select text in another app. Move both windows by their
+handles. Change and then clear the selection to check that only its window
+updates and hides. Select text again to check that it reopens in place,
+then press **Stop** to close both windows.
 
 ### Supported Nodes
 

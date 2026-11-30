@@ -146,37 +146,39 @@ test('focused output ignores cancellation deliveries even with a fresh cleanup s
 
 test('Stop drains and blocks new starts, then rejects the old runtime token', async () => {
   const inserted = [], shown = [];
+  const nodeId = 'floating-display';
   let id;
   const controller = new DesktopSession({
     target: { request: async (action, token, text) => { if (action === 'insert') inserted.push([token, text]); } },
     run: async (action, token) => {
       if (action === 'start') id = token;
       if (action === 'stop') {
-        assert.equal(controller.current.floatingText, '');
-        controller.floatingDisplay(token, 'during drain');
+        controller.floatingDisplay(token, nodeId, 'during drain');
         await controller.insert(token, ' final\n');
       }
     },
-    onChange() {}, onDisplay() {}, onFloatingDisplay: text => shown.push(text),
+    onChange() {}, onDisplay() {}, onFloatingDisplay: update => shown.push(update),
   });
   await controller.start(plan());
   const old = id;
-  controller.floatingDisplay(old, 'first preview');
+  controller.floatingDisplay(old, nodeId, 'first preview');
   const draining = controller.stop();
   await controller.start(plan());
   assert.equal(id, old);
   await draining;
   await controller.start(plan());
   assert.notEqual(id, old);
-  assert.equal(controller.current.floatingText, '');
-  controller.floatingDisplay(old, 'late preview');
+  controller.floatingDisplay(old, nodeId, 'late preview');
+  controller.floatingDisplay(id, 'focused-output', 'not a floating display');
   await assert.rejects(controller.insert(old, 'late'), /no longer authorized/);
   assert.deepEqual(inserted, [[old, ' final\n']]);
-  controller.floatingDisplay(id, 'new preview');
+  controller.floatingDisplay(id, nodeId, 'new preview');
   const cancel = controller.cancel();
-  assert.equal(controller.current.floatingText, '');
-  controller.floatingDisplay(id, 'after cancel');
-  assert.deepEqual(shown, ['first preview', 'new preview']);
+  controller.floatingDisplay(id, nodeId, 'after cancel');
+  assert.deepEqual(shown, [
+    { sessionId: old, nodeId, text: 'first preview' },
+    { sessionId: id, nodeId, text: 'new preview' },
+  ]);
   await cancel;
 });
 

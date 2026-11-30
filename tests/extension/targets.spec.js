@@ -1,6 +1,7 @@
 import { writeMoonshineAssetFixture } from './moonshine-asset-fixture.js';
 import { moonshineWorkerFixture } from '../fixtures/moonshine-worker.js';
 import { expectPreparedIdle } from './live-lifecycle.js';
+import { floatingDisplays } from './floating-displays.js';
 import { test as base, expect, chromium } from '@playwright/test';
 import { cp, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -267,14 +268,14 @@ test('toolbar Selected Text reads the authorized document only while Live runs a
   }, { tabId: Number(new URL(live.url()).searchParams.get('tab')), operation });
   await expect(live.locator('#start')).toBeEnabled();
   await isolated('install');
-  const latest = live.locator('#floating-text');
+  const latest = async () => (await floatingDisplays(t.context, live))[0]?.text ?? '';
   const held = live.locator('[data-display="result"] .display-content');
   const action = live.getByRole('button', { name: 'Run action' });
   await expect(live.locator('#session-state')).toHaveText('Idle');
   expect(await isolated('count')).toBe(0);
   await live.locator('#start').click();
   await expect(live.locator('#session-state')).toHaveText('Running');
-  await expect.poll(() => latest.textContent()).toBe(initial);
+  await expect.poll(latest).toBe(initial);
   await expect(held).toHaveText('');
 
   await t.website.bringToFront();
@@ -284,27 +285,28 @@ test('toolbar Selected Text reads the authorized document only while Live runs a
     control.setSelectionRange(0, control.value.length);
   });
   const formText = '  新しい🙂\n notes  ';
-  await expect.poll(() => latest.textContent()).toBe(formText);
+  await expect.poll(latest).toBe(formText);
   await expect(held).toHaveText('');
   await live.bringToFront();
   await action.click();
   await expect.poll(() => held.textContent()).toBe(formText);
-  expect(await latest.textContent()).toBe(formText);
+  expect(await latest()).toBe(formText);
 
   await t.website.bringToFront();
   await t.website.locator('#chosen').evaluate(control => control.setSelectionRange(3, 3));
-  await expect(latest).toHaveText('');
+  await expect.poll(latest).toBe('');
   await action.click();
   await expect(held).toHaveText('');
   await t.website.bringToFront();
   await t.website.locator('#readonly').evaluate(control => { control.value = 'read-only form'; control.focus(); control.select(); });
-  await expect(latest).toHaveText('read-only form');
+  await expect.poll(latest).toBe('read-only form');
   await t.website.locator('#password').evaluate(control => { control.value = 'protected text'; control.focus(); control.select(); });
-  await expect(latest).toHaveText('');
+  await expect.poll(latest).toBe('');
   expect(await t.website.evaluate(() => ({ copies, edits }))).toEqual({ copies: 0, edits: [] });
 
   await live.locator('#stop').click();
   await expect(live.locator('#session-state')).toHaveText('Completed');
+  expect(await floatingDisplays(t.context, live)).toEqual([]);
   const afterStop = await isolated('count');
   await t.website.bringToFront();
   await t.website.evaluate(() => {
@@ -322,12 +324,12 @@ test('toolbar Selected Text reads the authorized document only while Live runs a
   await unauthorized.close();
 
   await live.locator('#start').click();
-  await expect.poll(() => latest.textContent()).toBe(initial);
+  await expect.poll(latest).toBe(initial);
   await action.click();
   await expect.poll(() => held.textContent()).toBe(initial);
   await t.website.reload();
   await expect(live.locator('#selection-status')).toContainText('Selected Text unavailable');
-  await expect(latest).toHaveText('');
+  await expect.poll(latest).toBe('');
   await action.click();
   await expect(held).toHaveText('');
 });

@@ -125,7 +125,7 @@ async function start(id, graph) {
       onTranslationState: (message, node, severity) => status(node, message, severity),
       onHoldState: (state, node) => status(node, state),
       onSpeakerState: (state, node) => status(node, state.message, state.severity, state.needsActivation),
-      onFloatingDisplay: text => { if (active()) host.floatingDisplay(id, text); },
+      onFloatingDisplay: (nodeId, text) => { if (active()) host.floatingDisplay(id, nodeId, text); },
       onSynthesizedAudio: (audio, audioSignal, node) => { if (active() && !audioSignal.aborted) host.audio(id, node, audio); },
       onModelProgress: (node, index, total) => status(node, `Loading local model ${index} of ${total}…`),
     });

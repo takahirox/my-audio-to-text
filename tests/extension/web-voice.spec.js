@@ -1,6 +1,7 @@
 import { moonshineWorkerFixture } from '../fixtures/moonshine-worker.js';
 import { build } from 'esbuild';
 import { toolbarHarness } from './toolbar-harness.js';
+import { floatingDisplays, dragDisplay } from './floating-displays.js';
 import { test as base, expect, chromium } from '@playwright/test';
 import { cp, mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -198,14 +199,12 @@ async function inspectControl(t, focus = false) {
     const { result } = await cdp.send('Runtime.callFunctionOn', { objectId: object.objectId, returnByValue: true, arguments:[{ value:focus }],
       functionDeclaration: `function(focus) {
         const button = this.querySelector('button'), svg = button.querySelector('svg'), status = this.querySelector('span');
-        const preview = this.querySelector('.floating-text');
         if (focus) button.focus();
         const style = getComputedStyle(button), motion = getComputedStyle(svg);
         const rect = element => { const r = element.getBoundingClientRect(); return { x:r.x, y:r.y, width:r.width, height:r.height }; };
         return { icon:svg.dataset.icon, path:svg.firstChild.getAttribute('d'), viewBox:svg.getAttribute('viewBox'),
           ariaHidden:svg.getAttribute('aria-hidden'), focusable:svg.getAttribute('focusable'), text:button.textContent,
           label:button.getAttribute('aria-label'), title:button.title, disabled:button.disabled, status:status.textContent,
-          preview:{ text:preview.textContent, elements:preview.childElementCount, box:rect(preview) },
           button:rect(button), svg:rect(svg), bubble:rect(status), bubbleClip:getComputedStyle(status).clipPath, theme:this.host.dataset.theme,
           circle:style.borderRadius, display:style.display, align:style.alignItems, justify:style.justifyContent,
           padding:style.padding, boxSizing:style.boxSizing, appearance:style.appearance, lineHeight:style.lineHeight,
@@ -244,6 +243,9 @@ function expectIcon(ui, icon) {
 }
 function intersects(a, b) {
   return a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
+}
+function fitsViewport({ visible, box }, { width, height }) {
+  return visible && box.x >= 0 && box.y >= 0 && box.x + box.width <= width && box.y + box.height <= height;
 }
 
 const toolbarWorker = t => t.worker;
@@ -957,59 +959,100 @@ test('already granted input and textarea dictation stays in place, drains exactl
     evidence, remoteRequests: t.remote, errors: t.pageErrors }, null, 2));
 });
 
-test('Floating Display shows the page session’s latest text and clears while final insertion drains', async ({ voice: t }) => {
+test('Floating Display shows two independent page panels and clears them while final insertion drains', async ({ voice: t }) => {
   test.skip(real);
-  await t.library.evaluate(async id => {
+  const other = 'Independent text';
+  await t.library.evaluate(async ({ id, other }) => {
     const { GraphLibrary, readLibrary } = await import('./graph-library.js');
     const { graphNode, edge } = await import('./graph.js');
     const entry = readLibrary(localStorage).graphs.find(entry => entry.id === id);
-    entry.graph.nodes.push(graphNode('FloatingDisplay', 'preview'));
-    entry.graph.edges.push(edge('asr', 'provisional', 'preview', 'text'));
+    const literal = graphNode('Text', 'literal');
+    literal.settings.value = other;
+    entry.graph.nodes.push(graphNode('FloatingDisplay', 'preview'), literal, graphNode('FloatingDisplay', 'other'));
+    entry.graph.edges.push(edge('asr', 'provisional', 'preview', 'text'), edge('literal', 'value', 'other', 'text'));
     await new GraphLibrary(localStorage).save(id, entry.revision, entry.graph);
-  }, t.graphId);
+  }, { id: t.graphId, other });
   await enable(t);
-  await t.website.setViewportSize({ width: 360, height: 190 });
+  await t.website.setViewportSize({ width: 720, height: 420 });
   await start(t); await recording(t);
-  const r = await runtime(t);
+  const r = await runtime(t), panels = () => floatingDisplays(t.context, t.website);
+  const field = t.website.locator('#first');
   try {
     expect(await r.evaluate(() => voiceResources.workers.filter(worker => !worker.released).length)).toBe(1);
     const emit = (type, id, text) => r.evaluate(message => {
       voiceResources.workers.find(worker => !worker.released).postMessage(message);
     }, { type, id, text });
-    const snapshot = async () => (await inspectControl(t)).preview.text;
+    const visibleText = async () => (await panels()).filter(panel => panel.visible).map(panel => panel.text).sort();
+    await expect.poll(visibleText).toEqual([other]);
     await emit('fixture-partial', 0, 'first hypothesis');
-    await expect.poll(snapshot).toBe('first hypothesis');
+    await expect.poll(visibleText).toEqual([other, 'first hypothesis']);
+    const initialIds = (await panels()).map(panel => panel.id);
+    const smaller = { width: 500, height: 280 };
+    await t.website.setViewportSize(smaller);
+    await expect.poll(async () => (await panels()).map(panel => fitsViewport(panel, smaller))).toEqual([true, true]);
+    const [b, a] = await panels();
+    expect([b.id, a.id]).toEqual(initialIds);
+    const micBefore = await inspectControl(t);
+    expect(intersects(a.box, b.box)).toBe(false);
+    expect(intersects(a.box, micBefore.button)).toBe(false);
+    expect(intersects(b.box, micBefore.button)).toBe(false);
+    await dragDisplay(t.website, a.box, 20, -110);
+    const movedA = { ...a.box, x: a.box.x + 20, y: a.box.y - 110 };
+    await expect.poll(async () => (await panels()).map(panel => panel.box)).toEqual([b.box, movedA]);
+    expect((await inspectControl(t)).button).toEqual(micBefore.button);
+    await expect(field).toBeFocused();
+
+    await field.evaluate(field => {
+      const dialog = document.createElement('dialog');
+      dialog.id = 'floating-test-modal';
+      dialog.style.margin = '40px auto auto';
+      field.form.append(dialog);
+      dialog.append(field);
+      dialog.showModal();
+      field.focus();
+      field.setSelectionRange(7, 7);
+    });
+    await expect(t.website.locator('#floating-test-modal [data-local-web-voice]')).toHaveCount(1);
+    await expect.poll(async () => (await panels()).map(panel => panel.box)).toEqual([b.box, movedA]);
+    await dragDisplay(t.website, b.box, -40, -110);
+    const movedB = { ...b.box, x: b.box.x - 40, y: b.box.y - 110 };
+    await expect.poll(async () => (await panels()).map(panel => panel.box)).toEqual([movedB, movedA]);
+    await expect(field).toBeFocused();
+
     const text = '<b>東京🙂</b> '.repeat(55).trim();
     await emit('fixture-partial', 0, text);
-    // The preview text changes before the next animation frame repositions it.
-    await expect(async () => {
-      const ui = await inspectControl(t);
-      expect(ui.preview.text).toBe(text);
-      expect(ui.preview.elements).toBe(0);
-      expect(ui.preview.box.height).toBeGreaterThan(0);
-      expect(ui.preview.box.height).toBeLessThanOrEqual(84);
-      expect(ui.preview.box.x).toBeGreaterThanOrEqual(0);
-      expect(ui.preview.box.y).toBeGreaterThanOrEqual(0);
-      expect(ui.preview.box.x + ui.preview.box.width).toBeLessThanOrEqual(360);
-      expect(ui.preview.box.y + ui.preview.box.height).toBeLessThanOrEqual(190);
-      expect(intersects(ui.preview.box, ui.button)).toBe(false);
-      expect(intersects(ui.preview.box, ui.bubble)).toBe(false);
-    }).toPass({ timeout: 5000 });
-    await expect(t.website.locator('#first')).toBeFocused();
-    await expect(t.website.locator('#first')).toHaveValue('before after');
+    const byId = async id => (await panels()).find(panel => panel.id === id);
+    await expect.poll(() => byId(a.id)).toMatchObject({ text, visible: true, elements: 0, box: movedA });
+    expect(await byId(b.id)).toMatchObject({ text: other, box: movedB });
+    await expect(field).toBeFocused();
+    await expect(field).toHaveValue('before after');
 
     await emit('fixture-final', 0, 'committed ');
-    await expect.poll(snapshot).toBe('');
-    await expect(t.website.locator('#first')).toHaveValue('before committed after');
-    await emit('fixture-partial', 1, 'before Stop');
-    await expect.poll(snapshot).toBe('before Stop');
+    await expect.poll(() => byId(a.id)).toMatchObject({ text: '', visible: false });
+    await expect.poll(visibleText).toEqual([other]);
+    await expect(field).toHaveValue('before committed after');
+    await field.evaluate(field => {
+      const dialog = field.closest('dialog');
+      dialog.before(field);
+      dialog.close();
+      dialog.remove();
+      field.focus();
+    });
+    await expect(t.website.locator('html > [data-local-web-voice]')).toHaveCount(1);
+    await expect.poll(() => byId(b.id)).toMatchObject({ text: other, visible: true, box: movedB });
+    await emit('fixture-partial', 1, other);
+    await expect.poll(visibleText).toEqual([other, other]);
+    expect(await byId(a.id)).toMatchObject({ box: movedA });
+    expect(await byId(b.id)).toMatchObject({ box: movedB });
     await stop(t); await idle(t);
-    expect(await snapshot()).toBe('');
+    expect(await panels()).toEqual([]);
 
     await start(t, '#second'); await recording(t);
-    expect(await snapshot()).toBe('');
+    await expect.poll(visibleText).toEqual([other]);
+    expect((await panels())[0].box).toEqual(b.box);
     await toolbarVoice(t, false); await idle(t);
     await expect(widget(t.website)).toHaveCount(0);
+    expect(await panels()).toEqual([]);
   } finally { await r.detach(); }
 });
 
@@ -1036,7 +1079,8 @@ test('Floating Display text processing rejects an empty preview while final inse
     }, { type, id, text });
     const field = t.website.locator('#first');
     await emit('fixture-partial', 0, 'first hypothesis');
-    await expect.poll(async () => (await inspectControl(t)).preview.text).toBe('processed first hypothesis');
+    await expect.poll(async () => (await floatingDisplays(t.context, t.website)).map(panel => panel.text))
+      .toEqual(['processed first hypothesis']);
     await expect(field).toHaveValue('before after');
 
     // The ASR clears the provisional input as it delivers this final.
@@ -1049,7 +1093,7 @@ test('Floating Display text processing rejects an empty preview while final inse
     await expect(field).toHaveValue('before first second after');
     await expect(field).toBeFocused();
     await stop(t); await idle(t);
-    expect((await inspectControl(t)).preview.text).toBe('');
+    expect(await floatingDisplays(t.context, t.website)).toEqual([]);
   } finally { await r.detach(); }
 });
 
@@ -1109,43 +1153,67 @@ for (const { scenario, shared, preview, warning } of [
   } finally { await r.detach(); }
 });
 
-test('Floating Display keeps Live controls visible with long plain text in a short viewport', async ({ voice: t }) => {
+for (const viewport of [{ width: 320, height: 240 }, { width: 620, height: 800 }]) test(`Floating Display keeps Live Stop reachable at ${viewport.width}×${viewport.height}`, async ({ voice: t }) => {
   test.skip(real);
-  const text = '<b>Live text</b> '.repeat(55).trim();
-  const id = await t.library.evaluate(async text => {
+  const text = '<b>Live text</b> '.repeat(55).trim(), other = 'Second Live display';
+  const id = await t.library.evaluate(async ([text, other]) => {
     const { GraphLibrary, readLibrary } = await import('./graph-library.js');
     const { graphNode, edge, GRAPH_VERSION } = await import('./graph.js');
-    const literal = graphNode('Text', 'literal');
-    literal.settings.value = text;
-    const graph = { version: GRAPH_VERSION, nodes: [literal, graphNode('FloatingDisplay', 'preview')],
-      edges: [edge('literal', 'value', 'preview', 'text')] };
+    const graph = { version: GRAPH_VERSION, nodes: [], edges: [] };
+    for (const [index, value] of [text, other].entries()) {
+      const literal = graphNode('Text', 'literal-' + index);
+      literal.settings.value = value;
+      const display = graphNode('FloatingDisplay', 'display-' + index);
+      graph.nodes.push(literal, display);
+      graph.edges.push(edge(literal.id, 'value', display.id, 'text'));
+    }
     const next = await new GraphLibrary(localStorage).create({ name: 'Floating preview', graph }, readLibrary(localStorage).revision);
     return next.graphs.at(-1).id;
-  }, text);
+  }, [text, other]);
   const live = await t.context.newPage();
-  await live.setViewportSize({ width: 390, height: 240 });
+  await live.setViewportSize(viewport);
   await live.goto(t.url + 'recorder.html?graph=' + id);
   await expect(live.locator('#model-status')).toHaveText('Ready');
-  const preview = live.locator('#floating-text');
+  const panels = () => floatingDisplays(t.context, live);
   const stop = live.getByRole('button', { name: 'Stop' });
   const status = live.locator('#session-state');
-  await expect(preview).toBeHidden();
+  expect(await panels()).toEqual([]);
   await live.locator('#start').click();
-  await expect(preview).toHaveText(text);
-  await expect(preview).toBeVisible();
-  await expect(preview).toBeInViewport();
-  await expect(preview.locator('b')).toHaveCount(0);
+  await expect.poll(async () => (await panels()).map(panel => panel.text).sort()).toEqual([text, other]);
   await expect(status).toHaveText('Running');
-  const [previewBox, stopBox, statusBox] = await Promise.all([preview.boundingBox(), stop.boundingBox(), status.boundingBox()]);
-  expect(previewBox.height).toBeLessThanOrEqual(96);
-  for (const control of [stopBox, statusBox]) {
-    expect(control.y).toBeGreaterThanOrEqual(0);
-    expect(control.y + control.height).toBeLessThanOrEqual(240);
-    expect(intersects(previewBox, control)).toBe(false);
+  const [first, second] = await panels();
+  expect(intersects(first.box, second.box)).toBe(false);
+  const controls = await live.locator('.recording-heading').boundingBox();
+  for (const panel of [first, second]) {
+    expect(panel).toMatchObject({ elements: 0, visible: true });
+    expect(panel.box.x).toBeGreaterThanOrEqual(0);
+    expect(panel.box.y + panel.box.height).toBeLessThanOrEqual(viewport.height);
+    expect(intersects(panel.box, controls)).toBe(false);
   }
-  await stop.click();
-  await expect(preview).toBeEmpty();
-  await expect(preview).toBeHidden();
+  if (viewport.width === 620) {
+    const smaller = { width: 500, height: 620 };
+    await live.setViewportSize(smaller);
+    await expect.poll(async () => (await panels()).map(panel => fitsViewport(panel, smaller))).toEqual([true, true]);
+    const [resizedFirst, resizedSecond] = await panels();
+    expect([resizedFirst.id, resizedSecond.id]).toEqual([first.id, second.id]);
+    expect(intersects(resizedFirst.box, resizedSecond.box)).toBe(false);
+    const resizedControls = await live.locator('.recording-heading').boundingBox();
+    const control = await stop.boundingBox();
+    await dragDisplay(live, resizedFirst.box,
+      control.x + (control.width - resizedFirst.box.width) / 2 - resizedFirst.box.x,
+      control.y + (control.height - resizedFirst.box.height) / 2 - resizedFirst.box.y);
+    const [moved, untouched] = await panels();
+    expect(moved.box).not.toEqual(resizedFirst.box);
+    expect(intersects(moved.box, resizedControls)).toBe(false);
+    expect(untouched).toEqual(resizedSecond);
+
+    await live.setViewportSize({ ...smaller, height: 660 });
+    await expect.poll(async () => (await panels())[1].box.y).toBeGreaterThan(untouched.box.y);
+    expect((await panels())[0]).toEqual(moved);
+  }
+  await stop.click({ timeout: 2000 });
+  await expect(status).toHaveText('Completed');
+  await expect.poll(panels).toEqual([]);
 });
 
 test('first site grant and already granted capture create zero visible pages', async ({ voice: t }) => {

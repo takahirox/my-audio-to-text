@@ -47,10 +47,11 @@ contract](display-items.md). Ordinary ID-less TEXT processors remain supported.
 
 ## Floating Display
 
-Floating Display is a sink with one `text: TEXT` input. Each delivery
-replaces the visible snapshot, including repeated values and the empty string.
-The host renders the string as plain text and clears the snapshot when the
-session ends. The sink uses the same contract for provisional and committed TEXT.
+Floating Display is a sink with one `text: TEXT` input. Each delivery replaces
+that Node's snapshot during the session. The host renders it as plain text in
+the Node's own floating surface, hides the surface on an empty string, and
+removes it on teardown. The sink uses the same contract for provisional and
+committed TEXT.
 
 ## Correlated translation primitives
 
