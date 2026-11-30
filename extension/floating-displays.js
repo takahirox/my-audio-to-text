@@ -2,6 +2,11 @@
 globalThis.LocalFloatingDisplays ??= class {
   panels = new Map();
   parent = document.documentElement;
+  onResize = () => {
+    for (const { text, place } of this.panels.values()) {
+      if (text.textContent) place();
+    }
+  };
 
   constructor({ keepBelow } = {}) {
     this.keepBelow = keepBelow;
@@ -10,15 +15,20 @@ globalThis.LocalFloatingDisplays ??= class {
   update(nodeId, text) {
     const panel = this.panels.get(nodeId);
     if (!panel) {
-      if (text) this.panels.set(nodeId, this.create(this.panels.size, text));
+      if (text) {
+        this.panels.set(nodeId, this.create(this.panels.size, text));
+        if (this.panels.size === 1) window.addEventListener('resize', this.onResize);
+      }
       return;
     }
     if (panel.text.textContent === text) return;
+    const wasEmpty = !panel.text.textContent;
     panel.text.textContent = text;
     panel.text.scrollTop = 0;
     if (!panel.host.popover) panel.host.hidden = !text;
     else if (!text) panel.host.hidePopover();
     else if (!panel.host.matches(':popover-open')) panel.host.showPopover();
+    if (text && wasEmpty) panel.place();
   }
 
   setParent(parent) {
@@ -32,6 +42,7 @@ globalThis.LocalFloatingDisplays ??= class {
   }
 
   clear() {
+    window.removeEventListener('resize', this.onResize);
     for (const { host } of this.panels.values()) host.remove();
     this.panels.clear();
   }
@@ -78,15 +89,25 @@ globalThis.LocalFloatingDisplays ??= class {
     this.parent.append(host);
     if (host.popover) host.showPopover();
     const gap = 12;
-    const place = (x, y) => {
+    let draggedPosition;
+    const place = (position = draggedPosition) => {
+      const { width, height } = host.getBoundingClientRect();
+      if (!position) {
+        const columns = Math.max(1, Math.floor((innerWidth - gap) / (width + gap)));
+        position = {
+          x: innerWidth - (index % columns + 1) * (width + gap),
+          y: innerHeight - (Math.floor(index / columns) + 1) * (height + gap),
+        };
+      }
       const top = (this.keepBelow?.getBoundingClientRect().bottom ?? 0) + gap;
-      const bottom = innerHeight - host.offsetHeight - gap;
-      host.style.setProperty('--local-floating-left', `${Math.max(gap, Math.min(x, innerWidth - host.offsetWidth - gap))}px`);
-      host.style.setProperty('--local-floating-top', `${Math.max(gap, Math.min(Math.max(y, top), bottom))}px`);
+      const left = Math.max(gap, Math.min(position.x, innerWidth - width - gap));
+      const bottom = innerHeight - height - gap;
+      const y = Math.max(gap, Math.min(Math.max(position.y, top), bottom));
+      host.style.setProperty('--local-floating-left', `${left}px`);
+      host.style.setProperty('--local-floating-top', `${y}px`);
+      return { x: left, y };
     };
-    const { width, height } = host.getBoundingClientRect();
-    const columns = Math.max(1, Math.floor((innerWidth - gap) / (width + gap)));
-    place(innerWidth - (index % columns + 1) * (width + gap), innerHeight - (Math.floor(index / columns) + 1) * (height + gap));
+    place();
     let drag;
     handle.addEventListener('pointerdown', event => {
       if (event.button !== 0 || drag) return;
@@ -96,9 +117,11 @@ globalThis.LocalFloatingDisplays ??= class {
       event.preventDefault();
     });
     handle.addEventListener('pointermove', event => {
-      if (drag?.id === event.pointerId) place(event.clientX - drag.x, event.clientY - drag.y);
+      if (drag?.id === event.pointerId) {
+        draggedPosition = place({ x: event.clientX - drag.x, y: event.clientY - drag.y });
+      }
     });
     handle.addEventListener('lostpointercapture', () => { drag = null; });
-    return { host, text };
+    return { host, text, place };
   }
 };

@@ -244,6 +244,9 @@ function expectIcon(ui, icon) {
 function intersects(a, b) {
   return a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
 }
+function fitsViewport({ visible, box }, { width, height }) {
+  return visible && box.x >= 0 && box.y >= 0 && box.x + box.width <= width && box.y + box.height <= height;
+}
 
 const toolbarWorker = t => t.worker;
 async function toolbarVoiceState(t) {
@@ -983,7 +986,12 @@ test('Floating Display shows two independent page panels and clears them while f
     await expect.poll(visibleText).toEqual([other]);
     await emit('fixture-partial', 0, 'first hypothesis');
     await expect.poll(visibleText).toEqual([other, 'first hypothesis']);
+    const initialIds = (await panels()).map(panel => panel.id);
+    const smaller = { width: 500, height: 280 };
+    await t.website.setViewportSize(smaller);
+    await expect.poll(async () => (await panels()).map(panel => fitsViewport(panel, smaller))).toEqual([true, true]);
     const [b, a] = await panels();
+    expect([b.id, a.id]).toEqual(initialIds);
     const micBefore = await inspectControl(t);
     expect(intersects(a.box, b.box)).toBe(false);
     expect(intersects(a.box, micBefore.button)).toBe(false);
@@ -1183,14 +1191,25 @@ for (const viewport of [{ width: 320, height: 240 }, { width: 620, height: 800 }
     expect(intersects(panel.box, controls)).toBe(false);
   }
   if (viewport.width === 620) {
+    const smaller = { width: 500, height: 620 };
+    await live.setViewportSize(smaller);
+    await expect.poll(async () => (await panels()).map(panel => fitsViewport(panel, smaller))).toEqual([true, true]);
+    const [resizedFirst, resizedSecond] = await panels();
+    expect([resizedFirst.id, resizedSecond.id]).toEqual([first.id, second.id]);
+    expect(intersects(resizedFirst.box, resizedSecond.box)).toBe(false);
+    const resizedControls = await live.locator('.recording-heading').boundingBox();
     const control = await stop.boundingBox();
-    await dragDisplay(live, first.box,
-      control.x + (control.width - first.box.width) / 2 - first.box.x,
-      control.y + (control.height - first.box.height) / 2 - first.box.y);
+    await dragDisplay(live, resizedFirst.box,
+      control.x + (control.width - resizedFirst.box.width) / 2 - resizedFirst.box.x,
+      control.y + (control.height - resizedFirst.box.height) / 2 - resizedFirst.box.y);
     const [moved, untouched] = await panels();
-    expect(moved.box).not.toEqual(first.box);
-    expect(intersects(moved.box, controls)).toBe(false);
-    expect(untouched).toEqual(second);
+    expect(moved.box).not.toEqual(resizedFirst.box);
+    expect(intersects(moved.box, resizedControls)).toBe(false);
+    expect(untouched).toEqual(resizedSecond);
+
+    await live.setViewportSize({ ...smaller, height: 660 });
+    await expect.poll(async () => (await panels())[1].box.y).toBeGreaterThan(untouched.box.y);
+    expect((await panels())[0]).toEqual(moved);
   }
   await stop.click({ timeout: 2000 });
   await expect(status).toHaveText('Completed');
