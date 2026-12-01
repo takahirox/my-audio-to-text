@@ -30,12 +30,20 @@ Speech-to-text is the most-developed processing capability today. The Chrome ext
 
 The standalone [desktop app](docs/desktop.md) runs saved graphs locally on
 Apple Silicon macOS and Linux X11. Its Graph Editor and Live runtime support
-28 shared Nodes, including local CPU/WASM and WebGPU models, Graph Actions,
+29 shared Nodes, including local CPU/WASM and WebGPU models, Graph Actions,
 audio playback, and reusable Subgraph bundles. Chrome tab audio requires the
 extension. Each app keeps its own graph library and verified model cache.
 See the [desktop guide](docs/desktop.md#graphs-and-models) for model
 requirements, portable graphs, and translation, text processing, and speech
 synthesis examples.
+
+## Android
+
+The standalone [Android app](docs/android.md) runs saved graphs on Android 13
+and later. It includes Graph Library, Graph Editor, Models and Live, plus a
+voice keyboard that commits Japanese Moonshine transcription to editable
+fields. The development APK uses local inference and downloads verified model
+assets on demand. See the [Android build, install and device test guide](docs/android.md).
 
 ## Node Playground
 

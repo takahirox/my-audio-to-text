@@ -1,0 +1,10 @@
+Android native Moonshine Voice 0.1.6
+Source: https://github.com/moonshine-ai/moonshine/tree/d8d8fa29d05ca67441a7719e70099f9f48917a93
+Maven coordinates: ai.moonshine:moonshine-voice:0.1.6
+
+Moonshine is distributed under the MIT license in web/licenses/moonshine.txt.
+License notices and the source location for the bundled Eigen code are in
+web/licenses/moonshine-third-party.txt. The native library uses ONNX Runtime,
+distributed under the MIT license in web/licenses/onnxruntime-translation.txt.
+The Japanese and English weights have separate terms, available in Models and
+described in docs/android.md. Model weights are downloaded separately.

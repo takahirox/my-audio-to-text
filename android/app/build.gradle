@@ -1,0 +1,46 @@
+plugins {
+    id 'com.android.application' version '8.13.2'
+}
+
+android {
+    namespace 'com.takahirox.myaudiototext'
+    compileSdk 35
+    buildToolsVersion '35.0.0'
+
+    defaultConfig {
+        applicationId 'com.takahirox.myaudiototext'
+        minSdk 33
+        targetSdk 35
+        ndk { abiFilters 'arm64-v8a', 'x86_64' }
+        versionCode 1
+        versionName '0.1.0'
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    sourceSets.main.assets.srcDir layout.buildDirectory.dir('generated/graphAssets')
+
+    buildFeatures { buildConfig = true }
+    // Keep the published native binaries byte-for-byte across build hosts.
+    packaging.jniLibs.keepDebugSymbols += ['**/*.so']
+}
+
+def stageGraphAssets = tasks.register('stageGraphAssets', Exec) {
+    def repository = rootProject.projectDir.parentFile
+    def assetsDir = layout.buildDirectory.dir('generated/graphAssets')
+    workingDir repository
+    commandLine 'python3', 'scripts/build-android-assets.py', assetsDir.get().asFile
+    inputs.files(fileTree("${repository}/web"), fileTree("${repository}/extension"),
+        fileTree("${repository}/desktop") { exclude 'node_modules/**' },
+        fileTree("${repository}/android/web"), fileTree("${repository}/scripts"))
+    outputs.dir(assetsDir)
+}
+
+tasks.named('preBuild').configure { dependsOn stageGraphAssets }
+
+dependencies {
+    implementation('ai.moonshine:moonshine-voice:0.1.6') { transitive = false }
+}
