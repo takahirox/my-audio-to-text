@@ -36,7 +36,7 @@ const VIEWPORT_CONTROL_SPACE = 72;
 const typeLabel = contract => contract.name.split(' {')[0];
 export class GraphEditor {
   constructor(root, graph, { onDraft = () => {}, readOnly = false, onRetry = () => {}, onFlush = async () => {}, invalidSaved = false, definitions = [], kind = 'graph', graphId, onCreateSubgraph, onExport, onEditSubgraph,
-    nodeTypes = NODE_TYPES, makeDefault = defaultGraph, assertHostGraph = value => value, exportFile, subgraphExecutionError }) {
+    touchSelection = false, nodeTypes = NODE_TYPES, makeDefault = defaultGraph, assertHostGraph = value => value, exportFile, subgraphExecutionError }) {
     Object.assign(this, { definitions, kind, graphId, onCreateSubgraph, onExport, onEditSubgraph, nodeTypes, makeDefault, assertHostGraph, exportFile, subgraphExecutionError });
     this.multiSelection = new Set();
     this.isMac = /mac|iphone|ipad|ipod/i.test(navigator.userAgentData?.platform || navigator.platform || navigator.userAgent);
@@ -108,7 +108,17 @@ export class GraphEditor {
     this.actions.append(commands);
     this.paletteButton = button('Add Node', 'graph-palette-toggle', () => this.togglePalette()); this.paletteButton.setAttribute('aria-haspopup', 'dialog'); this.paletteButton.setAttribute('aria-expanded', 'false'); this.paletteButton.setAttribute('aria-controls', 'graph-palette');
     toolbar.append(status, this.paletteButton);
-    if (this.kind !== 'subgraph' && this.onCreateSubgraph) toolbar.append(this.createButton);
+    if (this.kind !== 'subgraph' && this.onCreateSubgraph) {
+      if (touchSelection) {
+        const selectMultiple = button('Select multiple', 'graph-select-multiple', () => {
+          this.extendSelection = !this.extendSelection;
+          selectMultiple.setAttribute('aria-pressed', String(this.extendSelection));
+        });
+        selectMultiple.setAttribute('aria-pressed', 'false');
+        toolbar.append(selectMultiple);
+      }
+      toolbar.append(this.createButton);
+    }
     toolbar.append(this.undoButton, this.redoButton, this.actions);
     // Exceptional states go to Graph notices; routine activity stays in the toolbar.
     this.stateNotice = el('p', undefined, 'graph-state-notice'); this.stateNotice.setAttribute('role', 'status'); this.stateNotice.setAttribute('aria-atomic', 'true'); this.stateNotice.hidden = true;
@@ -893,7 +903,7 @@ export class GraphEditor {
       const heading = el('button', undefined, 'graph-heading'); renderNodeName(heading, definition); heading.type = 'button';
       heading.setAttribute('aria-label', definition.ai ? `Select ${node.id}: ${nodeName(definition)}` : `Select ${node.id}`); heading.setAttribute('aria-pressed', String(this.multiSelection.has(node.id)));
       heading.title = `${nodeName(definition)}. Select to inspect settings; Shift+click, ${this.isMac ? 'Command' : 'Ctrl'}+click or Shift+Enter toggles selection. Escape clears. Drag to move; arrow keys move by 10 pixels.`;
-      const toggleModifier = event => event.shiftKey || (this.isMac ? event.metaKey : event.ctrlKey);
+      const toggleModifier = event => this.extendSelection || event.shiftKey || (this.isMac ? event.metaKey : event.ctrlKey);
       let pointerExtend = null;
       const selectHeading = event => {
         if (this.isMac && event.ctrlKey) return;

@@ -1,0 +1,14 @@
+.app-page .page-header { align-items: flex-start; }
+.page-header nav { display: flex; flex-wrap: wrap; gap: .25rem; }
+.page-header nav button, .graph-entry button, .live-controls button { min-height: 44px; }
+#add-graph input, #live-graph { min-width: 0; max-width: 100%; }
+#android-selection { display: block; box-sizing: border-box; width: 100%; margin-top: .4rem; }
+.graph-heading { touch-action: none; }
+
+@media (max-width: 600px) {
+  .graph-entry { align-items: flex-start; flex-direction: column; }
+  .graph-entry .actions { justify-content: flex-start; }
+  .graph-scroll { min-height: 320px; }
+  .graph-ports button { min-height: 36px; }
+}
+.graph-select-multiple[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }

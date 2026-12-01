@@ -7,7 +7,10 @@ import { resolveSubgraphs } from '../extension/subgraphs.js';
 import { desktopModels } from './models.js';
 import { assertDesktopGraph, defaultDesktopGraph, desktopNodeTypes, planGraph } from './graph.js';
 
-const host = window.desktop;
+const android = window.AndroidHost && await import('../android/management-host.js');
+const host = android?.host || window.desktop;
+const nodeTypes = android?.nodeTypes || desktopNodeTypes;
+const models = android?.models || desktopModels;
 const element = id => document.getElementById(id);
 const sections = [...document.querySelectorAll('main > section')];
 const nav = [...document.querySelectorAll('nav [data-page]')];
@@ -68,7 +71,7 @@ async function edit(entry) {
     const mount = document.createElement('div');
     element('graph-editor').replaceChildren(mount);
     editor = new GraphEditor(mount, graph, {
-      nodeTypes: desktopNodeTypes, makeDefault: defaultDesktopGraph,
+      nodeTypes, touchSelection: !!android, makeDefault: defaultDesktopGraph,
       definitions: current.library.graphs, kind: entry.kind, graphId: entry.id, subgraphExecutionError: null,
       assertHostGraph: graph => assertDesktopGraph(graph, current.library.graphs, entry.kind),
       onDraft: graph => draft.changed(graph), onRetry: run(flush), onFlush: flush,
@@ -119,11 +122,11 @@ function renderLibrary(library) {
     actions.className = 'actions';
     if (entry.id === library.selected) {
       const selected = document.createElement('span');
-      selected.textContent = 'Shortcut graph';
+      selected.textContent = android ? 'Keyboard graph' : 'Shortcut graph';
       selected.className = 'current-graph';
       actions.append(selected);
     } else if (entry.kind !== 'subgraph') {
-      const select = button('Use for shortcut', () => host.select(entry.id));
+      const select = button(android ? 'Use for keyboard' : 'Use for shortcut', () => host.select(entry.id));
       select.dataset.graphId = entry.id; select.dataset.action = 'select';
       actions.append(select);
     }
@@ -155,9 +158,9 @@ function renderLibrary(library) {
 }
 
 const modelPicker = element('model-picker');
-for (const model of desktopModels) modelPicker.add(new Option(model.title, model.key));
+for (const model of models) modelPicker.add(new Option(model.title, model.key));
 modelPicker.value = 'moonshine-small-ja';
-const selectedModel = () => desktopModels.find(model => model.key === modelPicker.value);
+const selectedModel = () => models.find(model => model.key === modelPicker.value);
 
 function progressBar(id, view) {
   const progress = element(id);
@@ -234,7 +237,7 @@ function renderGraphModels() {
     container.dataset.models = signature;
     container.hidden = !keys.length;
     container.replaceChildren(...keys.map(key => {
-      const label = desktopModels.find(model => model.key === key)?.title || key;
+      const label = models.find(model => model.key === key)?.title || key;
       const state = modelViews.get(key)?.state;
       return button(state ? `${label} · ${state}` : label, () => {
         modelPicker.value = key;
@@ -376,13 +379,15 @@ function update(value) {
   renderActions(value.session);
   renderPreparation(value.session.phase === 'preparing' ? value.preparation : undefined);
   renderGraphModels();
-  element('library-shortcut').textContent = value.shortcutError ? 'See Settings' : value.library.shortcut;
-  element('accessibility-help').textContent = value.platform === 'darwin'
-    ? 'Enable My Audio to Text in System Settings → Privacy & Security → Device Control and Data Access (Accessibility). Use a supported text field for dictation.'
-    : 'Enable assistive technology in your X11 desktop session and reopen the target application. Use a supported text field for dictation.';
-  const shortcut = element('shortcut');
-  if (!shortcut.value || (!value.shortcutError && document.activeElement !== shortcut)) shortcut.value = value.library.shortcut;
-  element('shortcut-error').textContent = value.shortcutError;
+  if (!android) {
+    element('library-shortcut').textContent = value.shortcutError ? 'See Settings' : value.library.shortcut;
+    element('accessibility-help').textContent = value.platform === 'darwin'
+      ? 'Enable My Audio to Text in System Settings → Privacy & Security → Device Control and Data Access (Accessibility). Use a supported text field for dictation.'
+      : 'Enable assistive technology in your X11 desktop session and reopen the target application. Use a supported text field for dictation.';
+    const shortcut = element('shortcut');
+    if (!shortcut.value || (!value.shortcutError && document.activeElement !== shortcut)) shortcut.value = value.library.shortcut;
+    element('shortcut-error').textContent = value.shortcutError;
+  }
   const { phase, microphone } = value.session;
   const active = phase !== 'idle';
   element('start-live').disabled = active || !element('live-graph').value;
@@ -418,7 +423,7 @@ element('import-file').onchange = run(async ({ target }) => {
     await edit(await host.importGraph(file.name.replace(/\.json$/i, '').slice(0, 120) || 'Imported graph', JSON.parse(await file.text())));
   } finally { target.value = ''; }
 });
-element('shortcut-form').onsubmit = run(async event => { event.preventDefault(); await host.shortcut(element('shortcut').value); });
+if (!android) element('shortcut-form').onsubmit = run(async event => { event.preventDefault(); await host.shortcut(element('shortcut').value); });
 element('cancel-download').onclick = () => modelAction('modelCancel');
 element('delete-model').onclick = () => modelAction('modelDelete');
 modelPicker.onchange = () => { renderModel(); void inspectModel(); };

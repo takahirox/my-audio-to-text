@@ -122,8 +122,12 @@ tray, shortcut, storage and model cache. The macOS helper implements
 streaming clipboard paste with Command+V and checks the available target
 identity before dispatch. The X11 helper uses AT-SPI and was verified in
 Mousepad on Debian 12. The Chrome extension and standalone Web
-pages continue to run with their own resources.
-Future hosts can choose different runtimes, including native ONNX.
+pages continue to run with their own resources. The [Android host](android.md)
+shares graph composition, execution and model requirements with desktop and the
+extension. Android uses AudioRecord, an InputMethodService and native Moonshine
+for its own PCM, focused text, selection and streaming recognition. Other
+compatible AI nodes run in local WebView Workers, subject to the device's WASM
+and WebGPU capabilities.
 
 ## Next architectural step
 

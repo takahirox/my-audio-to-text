@@ -1,5 +1,6 @@
 // Packaged Workers consume verified graph assets. The Playground prepares on Run.
-export const packagedGraphHost = () => ['chrome-extension:', 'local-voice:'].includes(globalThis.location?.protocol);
+export const packagedGraphHost = () => ['chrome-extension:', 'local-voice:'].includes(globalThis.location?.protocol)
+  || globalThis.location?.origin === 'https://local-graph.invalid';
 const assets = cache => import(packagedGraphHost()
   ? `../extension/${cache}-cache.js` : './playground-model-assets.js');
 export async function moonshineJapaneseManifest(...args) { return (await assets('optional-asr')).moonshineJapaneseManifest(...args); }
