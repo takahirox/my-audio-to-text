@@ -1,8 +1,13 @@
 package com.takahirox.myaudiototext;
 
+import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.media.projection.MediaProjectionConfig;
+import android.media.projection.MediaProjectionManager;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.util.Base64;
 import android.view.WindowInsets;
@@ -13,11 +18,12 @@ import java.io.IOException;
 import java.util.Objects;
 
 public final class MainActivity extends Activity {
-    private static final int IMPORT = 1, EXPORT = 2;
+    private static final int IMPORT = 1, EXPORT = 2, PROJECTION = 4, PLAYBACK_AUDIO_PERMISSION = 5;
     private static final int MAX_EXPORT_BYTES = 32 * 1024 * 1024;
     private GraphHost host;
     private ValueCallback<Uri[]> importResult;
     private Export export;
+    private String playbackSession;
     FrameLayout root;
     boolean visible;
 
@@ -25,6 +31,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        if (state != null) playbackSession = state.getString("playbackSession");
         root = new FrameLayout(this);
         root.setOnApplyWindowInsetsListener((view, insets) -> {
             var sides = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout()
@@ -57,6 +64,44 @@ public final class MainActivity extends Activity {
         super.onDestroy();
     }
 
+    @Override protected void onSaveInstanceState(Bundle state) {
+        state.putString("playbackSession", playbackSession);
+        super.onSaveInstanceState(state);
+    }
+
+    void requestPlayback(String id) {
+        if (playbackSession != null) throw new IllegalStateException("A playback capture prompt is already open.");
+        playbackSession = id;
+        try {
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[] { Manifest.permission.RECORD_AUDIO }, PLAYBACK_AUDIO_PERMISSION);
+            } else openPlaybackConsent();
+        } catch (RuntimeException error) {
+            playbackSession = null;
+            throw error;
+        }
+    }
+
+    private void openPlaybackConsent() {
+        var projection = getSystemService(MediaProjectionManager.class);
+        Intent consent = Build.VERSION.SDK_INT >= 34
+            ? projection.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+            : projection.createScreenCaptureIntent();
+        startActivityForResult(consent, PROJECTION);
+    }
+
+    @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(request, permissions, results);
+        if (request != PLAYBACK_AUDIO_PERMISSION || playbackSession == null) return;
+        if (host.wantsPlayback(playbackSession) && results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
+            try { openPlaybackConsent(); return; }
+            catch (RuntimeException error) { /* Report and clear this request below. */ }
+        }
+        String id = playbackSession;
+        playbackSession = null;
+        host.playbackFailed(id, "Playback capture needs Android audio permission and capture consent. Allow access and try again.");
+    }
+
     void importGraph(ValueCallback<Uri[]> result) {
         if (importResult != null) importResult.onReceiveValue(null);
         importResult = result;
@@ -82,6 +127,12 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == PROJECTION && playbackSession != null) {
+            String id = playbackSession;
+            playbackSession = null;
+            host.playbackPermission(id, resultCode == RESULT_OK ? data : null);
+            return;
+        }
         Uri uri = resultCode == RESULT_OK && data != null ? data.getData() : null;
         if (requestCode == IMPORT && importResult != null) {
             var result = importResult;

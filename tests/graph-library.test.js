@@ -32,6 +32,25 @@ test('migration is lossless, idempotent and serialized across simultaneous opens
   assert.deepEqual(readLiveGraph(s).graph, graph);
 });
 
+test('saved and imported Chrome tab playback graphs canonicalize on read, export and save', async () => {
+  const canonical = defaultGraph();
+  canonical.nodes[0].position.x = 117.25;
+  const old = structuredClone(canonical);
+  old.nodes[0].type = 'ChromeTabAudio';
+  const raw = JSON.stringify(old);
+  const { s, store, library } = await fixture(raw);
+  const saved = entry(library);
+  assert.deepEqual(readGraph(storage(raw)), canonical);
+  assert.deepEqual(readLiveGraph(s).graph, canonical);
+  assert.deepEqual(JSON.parse(exportEntry(saved, library)), canonical);
+  assert.deepEqual(entry(library).graph, old);
+  await store.save(saved.id, saved.revision, old);
+  assert.deepEqual(entry(readLibrary(s)).graph, canonical);
+  assert.equal(s.getItem(GRAPH_KEY), raw);
+  const imported = await store.create({ name: 'Old playback import', graph: old });
+  assert.deepEqual(imported.graphs.at(-1).graph, canonical);
+});
+
 test('fresh installation creates only a named Live default; no Web voice assignment', async () => {
   const { library, s } = await fixture();
   assert.equal(entry(library).name, 'Live transcription'); assert.deepEqual(entry(library).graph, defaultGraph());

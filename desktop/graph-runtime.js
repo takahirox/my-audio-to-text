@@ -1,11 +1,12 @@
 import { displayInputs } from '../web/display-node.js';
 import { snapshotItem } from '../web/paired-text.js';
-import { executableGraph } from '../extension/graph.js';
+import { executableGraph, PLAYBACK_AUDIO } from '../extension/graph.js';
 import { buildGraph } from '../extension/graph-runtime.js';
 import { graphActions, pressGraphButton } from '../extension/graph-actions.js';
 import { prepareGraphModelAssets } from '../extension/graph-model-preparation.js';
 import { FOCUSED_OUTPUT, MICROPHONE } from './graph.js';
 import { desktopAssetCache, desktopModels } from './models.js';
+import { createPlaybackNodes } from './playback-source.js';
 import { FocusedApplicationTextOutputNode } from './focused-output.js';
 
 export function createGraphRuntime(host, {
@@ -54,6 +55,7 @@ export function createGraphRuntime(host, {
     const status = (node, message, severity, needsActivation) => {
       if (active()) host.status(id, node, message, severity, needsActivation);
     };
+    const playbackNode = createPlaybackNodes(host, id);
     const onEvent = (event, node) => {
       if (event.message) status(node, event.message, event.severity || (event.type === 'error' ? 'error' : undefined));
     };
@@ -76,6 +78,7 @@ export function createGraphRuntime(host, {
         onSelectionUnavailable: (node, message) => status(node, `Selected Text unavailable. ${message}`, 'warning'),
         formatterOptions: { separatePreviews: true },
         hostNodes: {
+          [PLAYBACK_AUDIO]: ({ id: node }) => playbackNode(capturing => onCaptureChange(node, capturing)),
           [MICROPHONE]: ({ id: node }) => createMicrophone(id, fail, capturing => onCaptureChange(node, capturing)),
           [FOCUSED_OUTPUT]: () => new FocusedApplicationTextOutputNode(text => host.insert(id, text)),
           Display: ({ id: node, settings }) => new DesktopDisplayNode(settings, (port, item, provisional) => {
@@ -130,7 +133,7 @@ export function createGraphRuntime(host, {
       });
       await runtime.prepareModels();
       signal.throwIfAborted();
-      if (runtime.audioSources.size) await host.microphone(id);
+      if (runtime.description.nodes.some(node => node.type === MICROPHONE)) await host.microphone(id);
       signal.throwIfAborted();
       if (runtime.description.nodes.some(node => node.type === 'SpeakerOutput')) await host.speaker?.(id);
       signal.throwIfAborted();

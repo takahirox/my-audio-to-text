@@ -32,19 +32,21 @@ notarization and public installation are outside this issue.
 
 ### Debian X11
 
-Use an X11 session with AT-SPI, an XEmbed tray and PulseAudio. Install the
-build and runtime dependencies and start the app:
+Use an X11 session with AT-SPI, an XEmbed tray, and either PulseAudio or
+PipeWire with its PulseAudio service. This Debian example installs PulseAudio,
+libpulse headers for the build, and the desktop runtime dependencies.
 
 ```sh
 sudo apt-get install at-spi2-core dbus-x11 gir1.2-atspi-2.0 libgtk-3-0 \
-  libgbm1 libnss3 libasound2 pulseaudio python3-gi python3-xlib
+  libgbm1 libnss3 libasound2 libpulse-dev pkg-config build-essential \
+  pulseaudio python3-gi python3-xlib
 npm ci --prefix desktop
 npm exec --prefix desktop -- install-electron
 npm run build:desktop
 ./dist/desktop/my-audio-to-text
 ```
 
-On another Debian 12 machine with the runtime dependencies, extract
+On another Debian 12 machine with the runtime dependencies (including `libpulse0`), extract
 `dist/my-audio-to-text-linux-arm64.tar.gz` and keep the companion runtime files
 alongside the executable.
 
@@ -52,6 +54,31 @@ Use an EWMH-compatible X11 window manager such as Openbox. Install `trayer`
 and run `trayer --edge top --align right` before launching the app. Disable
 any StatusNotifierItem tray hosts or plugins in that session so Electron uses
 its GTK/XEmbed fallback. [Electron Linux tray behavior](https://www.electronjs.org/docs/latest/api/tray#linux).
+
+## Transcribe playback audio
+
+1. Prepare the Japanese or English Moonshine model in **Models**. In Graph
+   Editor connect **Playback Audio** `audio` to Moonshine `audio`. Connect
+   Moonshine `final` → Text accumulator `append` → Display `input1`.
+2. Open **Live**, select the graph, and press **Start**. On macOS, allow
+   **Screen & System Audio Recording** for My Audio to Text in System Settings
+   → Privacy & Security. Older macOS versions call it **Screen Recording**. Reopen the app and start again if macOS requires it.
+3. Play a video in your browser or media player. Playback stays audible. Read
+   the transcript in Live and press **Stop** to finish accepted audio or
+   **Cancel** to discard pending work.
+
+On Apple Silicon macOS 13 and later, ScreenCaptureKit uses the primary
+display's session to capture playback. The app consumes only audio samples.
+A graphical session and a display must be available. Protected or otherwise
+restricted app audio can be silent. Meeting playback depends on the OS and app.
+[Apple ScreenCaptureKit documentation](https://developer.apple.com/documentation/screencapturekit).
+
+On Linux X11, Playback Audio uses the monitor of the default output when
+Start is pressed. Route the player to that output. PulseAudio and
+PipeWire's `pipewire-pulse` service both expose monitor sources through
+libpulse. Restart the graph after changing the output. If the selected
+monitor disappears, capture stops. Direct ALSA or JACK streams that bypass
+the selected output are outside this capture path.
 
 ## Voice typing
 
@@ -124,8 +151,8 @@ caret offset and can apply the field's native constraints. It skips chunks
 while the focus is unavailable, protected, or unsupported. A browser or
 custom editor may expose text for reading without an editing interface. In
 the Debian X11 fixture, Chromium 156 exposes its tested web fields that way.
-The shortcut starts or stops on key release. Wayland, Windows, mobile and
-system audio capture are outside v1.
+The shortcut starts or stops on key release. The desktop app supports macOS
+and Linux X11. Use Live to [transcribe playback audio](#transcribe-playback-audio).
 
 ## Manual test on macOS
 
@@ -205,7 +232,7 @@ then press **Stop** to close both windows.
 
 | Category | Desktop Nodes |
 | --- | --- |
-| Sources and controls | Microphone audio, Selected Text, Text, Number, Button |
+| Sources and controls | Playback Audio, Microphone audio, Selected Text, Text, Number, Button |
 | Speech recognition | Moonshine Small Streaming Japanese, Moonshine Medium Streaming English |
 | Translation | TranslateGemma 4B, experimental PLaMo 3 Translate 2B |
 | AI text and conditions | LFM2.5 1.2B JP, Qwen3.5 2B, IfCondition (XtremeDistil) |
@@ -219,10 +246,9 @@ Import compatible extension graphs directly. For a parent with dependencies,
 use **Export JSON** and import the resulting Subgraph bundle from Graph Library.
 Select connected processing Nodes and choose **Create Subgraph** to make a
 reusable definition. Keep audio capture Nodes and output destinations in the parent graph.
-Nested Subgraphs are outside the shared format. **Chrome tab audio** depends
-on the toolbar-invoked browser tab and Chrome's tab-capture APIs. Desktop
-identifies that Node when rejecting an incompatible import and preserves the
-source file. Focused text output uses the current native caret on desktop.
+Nested Subgraphs are outside the shared format. Existing version 15 graphs
+with `ChromeTabAudio` open as Playback Audio. Focused text output uses the
+current native caret on desktop.
 
 **Live** runs graphs with a connected Display, Floating Display, Speaker, or
 Audio player / WAV. Button Nodes with executable paths appear under **Graph
@@ -447,6 +473,9 @@ editing is unavailable, confirms that field values, caret, focus, and form
 submission state are preserved, and verifies the next chunk reaches an
 eligible editor in another app. Put
 `chromium` on `PATH` or set `DESKTOP_TEST_CHROMIUM` to its executable path.
+The Playback Audio smoke plays a fixture into a separate default output,
+checks its 16 kHz mono monitor stream and Live transcript with fixture ASR,
+then checks cleanup on Stop and monitor removal.
 The model smoke additionally downloads the pinned
 weights, plays a licensed speech fixture into a virtual microphone, and tests
 the prepared cache with HTTP blocked. Run the Desktop suite in an isolated

@@ -1,6 +1,6 @@
 import { translationGraph } from './translation-graph.js';
 
-export function livePreviewGraph(audioType = 'ChromeTabAudio') {
+export function livePreviewGraph(audioType = 'PlaybackAudio') {
   const graph = translationGraph({ enabled: true, direction: 'en-ja' });
   graph.nodes[0].type = audioType;
   graph.nodes[1].type = 'SpeechToTextMoonshineMediumEn';

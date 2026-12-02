@@ -29,7 +29,7 @@ test('layout Auto Saves preserve cached Gemma/Moonshine, Ready and running Live 
   await editor.evaluate(async () => {
     const { graphNode, edge, GRAPH_VERSION } = await import('./graph.js');
     const graph = { version: GRAPH_VERSION,
-      nodes: [graphNode('ChromeTabAudio', 'audio', 20, 20), graphNode('SpeechToTextMoonshineMediumEn', 'speech', 320, 20),
+      nodes: [graphNode('PlaybackAudio', 'audio', 20, 20), graphNode('SpeechToTextMoonshineMediumEn', 'speech', 320, 20),
         graphNode('TranslateGemma4B', 'translation', 620, 20), graphNode('Display', 'display', 920, 20)],
       edges: [edge('audio', 'audio', 'speech', 'audio'), edge('speech', 'final', 'translation', 'text'), edge('translation', 'text', 'display', 'input1')] };
     await (await import('./graph-library.js')).saveLiveGraphData(localStorage, graph);

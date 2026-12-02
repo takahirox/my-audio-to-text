@@ -17,7 +17,8 @@ import { processingPrompt, processingInputs, DEFAULT_PROCESSING_PROMPT, MAX_INST
 
 export const GRAPH_VERSION = 15;
 export const ASR_TYPES = ['SpeechToTextMoonshineMediumEn', 'SpeechToTextMoonshineSmallJa'];
-export const INPUT_TYPES = ['ChromeTabAudio', 'MicrophoneAudio'];
+export const PLAYBACK_AUDIO = 'PlaybackAudio';
+export const INPUT_TYPES = [PLAYBACK_AUDIO, 'MicrophoneAudio'];
 export const SELECTED_TEXT = 'SelectedText';
 export const FIELD_TYPES = ['FocusedInputTextOutputNode'];
 export const GRAPH_KEY = 'processing-graph-v1';
@@ -35,7 +36,8 @@ const aiPresentation = (label, model, languages, runtime = 'CPU / WASM') => ({
 
 // Fixed concrete production types and their public ports, not a model registry.
 export const NODE_TYPES = Object.freeze({
-  ChromeTabAudio: { label: 'Chrome tab audio', inputs: {}, outputs: { audio: MONO_16KHZ_PCM } },
+  [PLAYBACK_AUDIO]: { label: 'Playback Audio', inputs: {}, outputs: { audio: MONO_16KHZ_PCM },
+    help: 'Captures audio from the Chrome tab you authorize when starting the graph.' },
   [SELECTED_TEXT]: { label: 'Selected Text', inputs: {}, outputs: { text: TEXT }, help: 'Publishes the current selected text when available, then emits changes, including empty text when the selection clears. Connect directly to process updates or use Hold and Button to process on demand.' },
   MicrophoneAudio: { label: 'Microphone audio', inputs: {}, outputs: { audio: MONO_16KHZ_PCM }, help: 'Press Start in Live to request microphone permission.' },
   FocusedInputTextOutputNode: { label: 'Focused input text output', inputs: { text: TEXT }, outputs: {}, help: 'Append plain text to the user-focused editable field on the toolbar-invoked tab. Connect ASR.final or a processor’s completed text output; no separate authorization or field picker.' },
@@ -113,7 +115,7 @@ export function graphNode(type, id, x = 20, y = 20) {
 }
 // New/reset graphs explicitly recognize Japanese; translation is explicit.
 export function defaultGraph() {
-  const nodes = [graphNode('ChromeTabAudio', 'audio', 20, 30),
+  const nodes = [graphNode(PLAYBACK_AUDIO, 'audio', 20, 30),
     graphNode('SpeechToTextMoonshineSmallJa', 'speech', 270, 30),
     graphNode('KeyedTextCoalesce', 'coalesce', 620, 30),
     graphNode('KeyedTextPair', 'pair', 960, 30),
@@ -128,11 +130,12 @@ export function defaultGraph() {
 }
 export const edge = (source, output, target, input) => ({ from: [source, output], to: [target, input] });
 const record = value => value && typeof value === 'object' && !Array.isArray(value);
-// Version 15 graphs remain readable. Canonicalize legacy Display and Speaker
-// inputs without mutating the caller or rewriting unrelated data.
+// Version 15 graphs remain readable. Apply legacy renames without mutating
+// the caller or rewriting unrelated data.
 export function upgradeGraph(graph) {
   if (graph?.version !== GRAPH_VERSION || !Array.isArray(graph.nodes) || !Array.isArray(graph.edges)) return graph;
   const upgraded = structuredClone(graph), ids = new Set(), speakers = new Set();
+  for (const node of upgraded.nodes) if (node?.type === 'ChromeTabAudio') node.type = PLAYBACK_AUDIO;
   for (const node of upgraded.nodes) if (node?.type === 'StreamingSpeakerOutput') {
     speakers.add(node.id); node.type = 'SpeakerOutput';
   }

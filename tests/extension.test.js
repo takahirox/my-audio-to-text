@@ -424,7 +424,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
 function concurrentGraph({ fanout = false } = {}) {
   const graph = defaultGraph();
-  graph.nodes.push(graphNode('ChromeTabAudio', 'second-audio'), graphNode('SpeechToTextMoonshineSmallJa', 'second-speech'), graphNode('Display', 'second-display'));
+  graph.nodes.push(graphNode('PlaybackAudio', 'second-audio'), graphNode('SpeechToTextMoonshineSmallJa', 'second-speech'), graphNode('Display', 'second-display'));
   graph.edges.push(edge(fanout ? 'audio' : 'second-audio', 'audio', 'second-speech', 'audio'), edge('second-speech', 'final', 'second-display', 'append'));
   return accumulateDisplay(graph, 'second-display');
 }

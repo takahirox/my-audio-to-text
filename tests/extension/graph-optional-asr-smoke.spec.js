@@ -68,7 +68,7 @@ for (const [key, type, module, className, partials] of [
         constructor(...args) { super(...args); window.workers.push(this); }
         terminate() { this.released = true; super.terminate(); }
       };
-      const graph = assertGraph({ version: 15, nodes: [graphNode('ChromeTabAudio', 'audio'), graphNode(type, 'speech'), graphNode('TextAccumulator','acc'), graphNode('Display', 'out')],
+      const graph = assertGraph({ version: 15, nodes: [graphNode('PlaybackAudio', 'audio'), graphNode(type, 'speech'), graphNode('TextAccumulator','acc'), graphNode('Display', 'out')],
         edges: [edge('audio', 'audio', 'speech', 'audio'), edge('speech', 'final', 'acc', 'append'), edge('acc', 'text', 'out', 'input1')] });
       window.session = new TabSession(view => { window.view = view; }, { graph,
         sourceFactory: (tabId, onAudio) => ({ start() { window.feed = onAudio; }, stop() {} }) });

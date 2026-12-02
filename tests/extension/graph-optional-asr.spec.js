@@ -38,7 +38,7 @@ test('both optional ASRs are searchable independent current Nodes; Save prepares
 test('parallel production Nodes fan out finals, preserve repeats, clear failed preview, drain/release and Start fresh', async ({ graphExtension: f }) => {
   const page = await openGraph(f);
   const graph = { version: GRAPH_VERSION,
-    nodes: [graphNode('ChromeTabAudio', 'audio'), graphNode('SpeechToTextMoonshineSmallJa', 'japanese'), graphNode('SpeechToTextMoonshineMediumEn', 'moonshine'), graphNode('Display', 'p'), graphNode('Display', 'm'), graphNode('Display', 'formatted'), graphNode('TextFormatter', 'format')],
+    nodes: [graphNode('PlaybackAudio', 'audio'), graphNode('SpeechToTextMoonshineSmallJa', 'japanese'), graphNode('SpeechToTextMoonshineMediumEn', 'moonshine'), graphNode('Display', 'p'), graphNode('Display', 'm'), graphNode('Display', 'formatted'), graphNode('TextFormatter', 'format')],
     edges: [edge('audio', 'audio', 'japanese', 'audio'), edge('audio', 'audio', 'moonshine', 'audio'), edge('japanese', 'final', 'p', 'append'), edge('japanese', 'final', 'format', 'input1'), edge('format', 'text', 'formatted', 'append'), edge('moonshine', 'provisional', 'm', 'input1')] };
   for (const id of ['p', 'formatted']) accumulateDisplay(graph, id);
   graph.nodes.find(n => n.id === 'format').settings.template = '{1}';

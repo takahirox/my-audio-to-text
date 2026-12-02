@@ -400,7 +400,7 @@ test('an unavailable next assignment never prepares the previous saved graph aft
 });
 
 function isolatedSpeechGraph() {
-  return { version: GRAPH_VERSION, nodes: [graphNode('ChromeTabAudio', 'audio'), graphNode('SpeechToTextMoonshineSmallJa', 'speech'), graphNode('Display', 'display')],
+  return { version: GRAPH_VERSION, nodes: [graphNode('PlaybackAudio', 'audio'), graphNode('SpeechToTextMoonshineSmallJa', 'speech'), graphNode('Display', 'display')],
     edges: [edge('audio', 'audio', 'speech', 'audio'), edge('speech', 'final', 'display', 'input1')] };
 }
 

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { defaultDesktopGraph, desktopNodeTypes, planGraph } from '../desktop/graph.js';
+import { GraphLibraryState } from '../desktop/library-state.js';
 import { DesktopLibrary } from '../desktop/library.js';
 import { DesktopSession } from '../desktop/session.js';
 import { FocusedApplicationTextOutputNode } from '../desktop/focused-output.js';
@@ -19,7 +20,7 @@ import { TextFormatterNode } from '../web/text-nodes.js';
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const plan = () => planGraph(defaultDesktopGraph(), 'dictation');
 
-test('desktop JSON rejects browser-only endpoints and preserves saved revisions and selection', t => {
+test('desktop JSON preserves saved revisions and selection', t => {
   const dir = mkdtempSync(join(tmpdir(), 'desktop-library-'));
   t.after(() => rmSync(dir, { recursive: true }));
   const path = join(dir, 'library.json');
@@ -29,8 +30,6 @@ test('desktop JSON rejects browser-only endpoints and preserves saved revisions 
   insertionOnly.edges.pop();
   const savedWithoutDisplay = library.add('Insertion only', insertionOnly);
   const graph = defaultDesktopGraph();
-  graph.nodes.push(graphNode('ChromeTabAudio', 'tab'));
-  assert.throws(() => library.add('Unsupported', graph), /ChromeTabAudio, tab\) requires the Chrome extension/);
   const entry = library.add('Second', defaultDesktopGraph());
   library.select(entry.id);
   const snapshot = planGraph(entry.graph, 'dictation');
@@ -241,7 +240,7 @@ test('authorization and microphone denial fail visibly, then a new Start succeed
 });
 
 test('desktop palette follows the built-in catalog and Live accepts audio and action destinations', () => {
-  assert.deepEqual(Object.keys(desktopNodeTypes), Object.keys(NODE_TYPES).filter(type => type !== 'ChromeTabAudio'));
+  assert.deepEqual(Object.keys(desktopNodeTypes), Object.keys(NODE_TYPES));
   for (const [type, sink, port] of [['Kokoro', 'AudioOutput', 'audio'], ['Qwen3TtsStreaming', 'SpeakerOutput', 'stream']]) {
     const graph = { version: GRAPH_VERSION, nodes: [
       graphNode('Button', 'action'), graphNode('Text', 'text'), graphNode('Hold', 'hold'),
@@ -285,10 +284,41 @@ test('desktop saves atomic extraction and imports shared Subgraph bundles with i
   library.save(definition.id, definition.revision, changed);
   assert.notDeepEqual(planGraph(saved.graph, 'live', library.value.graphs).graph, firstRun.graph);
   assert.deepEqual(planGraph(imported.graph, 'live', library.value.graphs).graph, firstRun.graph);
-  bundle.graphs.find(entry => entry.id === bundle.root).graph.nodes.push(graphNode('ChromeTabAudio', 'tab'));
+  bundle.graphs.find(entry => entry.id === bundle.root).graph.nodes.find(node => node.id === 'text').type = 'Unsupported';
   const before = library.value;
-  assert.throws(() => library.import('Incompatible', bundle), /requires the Chrome extension/);
+  assert.throws(() => library.import('Incompatible', bundle), /Unknown Node type/);
   assert.equal(library.value, before);
+});
+
+test('a legacy playback bundle retains its ASR Subgraph and plans an independent microphone', () => {
+  const input = graphNode('PlaybackAudio', 'video', 25, 50);
+  const graph = { version: GRAPH_VERSION, nodes: [input,
+    graphNode('MicrophoneAudio', 'mic'), graphNode('SpeechToTextMoonshineSmallJa', 'asr'),
+    graphNode('SpeechToTextMoonshineMediumEn', 'mic-asr'), graphNode('TextAccumulator', 'history'),
+    graphNode('Display', 'output'), graphNode('FloatingDisplay', 'mic-output')],
+  edges: [
+    edge('video', 'audio', 'asr', 'audio'), edge('asr', 'final', 'history', 'append'),
+    edge('history', 'text', 'output', 'input1'), edge('mic', 'audio', 'mic-asr', 'audio'),
+    edge('mic-asr', 'provisional', 'mic-output', 'text'),
+  ] };
+  const { shared, parent } = extractSubgraph(graph, ['asr', 'history'], 'speech');
+  const root = { id: 'video', name: 'Video', description: '', kind: 'graph', graph: parent };
+  const definitions = [{ id: 'speech', name: 'Speech processor', description: '', kind: 'subgraph', graph: shared }];
+  const bundle = JSON.parse(exportEntry(root, { graphs: [root, ...definitions] }));
+  bundle.graphs[0].graph.nodes.find(node => node.id === 'video').type = 'ChromeTabAudio';
+  const library = new GraphLibraryState(() => null, () => {});
+  const saved = library.import('Legacy video', bundle);
+  assert.deepEqual(saved.graph.nodes.find(node => node.id === 'video'), input);
+  const plan = planGraph(saved.graph, 'live', library.value.graphs);
+  assert.ok(plan.playback && plan.microphone);
+  assert.deepEqual(plan.modelKeys.sort(), ['moonshine-medium-en', 'moonshine-small-ja']);
+  const exported = JSON.parse(exportEntry(saved, library.value));
+  assert.deepEqual(exported.graphs.find(node => node.kind === 'subgraph').graph, shared);
+  assert.ok(!JSON.stringify(exported).includes('ChromeTabAudio'));
+  const withoutMic = { ...graph, edges: graph.edges.slice(0, 3) };
+  assert.equal(planGraph(withoutMic, 'live').microphone, false);
+  assert.throws(() => planGraph(withoutMic, 'keyboard'), /Start a Playback Audio graph from Live/);
+  assert.throws(() => extractSubgraph(graph, ['video', 'asr'], 'invalid'), /Keep concrete audio inputs/);
 });
 
 test('desktop model transport only fetches pinned sources and permits signed delivery redirects', async () => {

@@ -24,7 +24,7 @@ test('eight flat sorted categories combine search/filter and refresh dynamic Jap
     'AI Models / Text', 'AI Models / Speech Synthesis', 'Processors', 'Outputs', 'Subgraphs',
   ]);
   await expect(page.getByRole('group', { name: 'Sources / inputs', exact: true }).getByRole('option')).toHaveText([
-    'Button', 'Chrome tab audio', 'Microphone audio', 'Number', 'Text',
+    'Button', 'Microphone audio', 'Number', 'Playback Audio', 'Selected Text', 'Text',
   ]);
   for (const [name, types] of [
     ['AI Models / Speech Recognition', ['SpeechToTextMoonshineMediumEn', 'SpeechToTextMoonshineSmallJa']],
@@ -45,7 +45,7 @@ test('eight flat sorted categories combine search/filter and refresh dynamic Jap
     'Text accumulator', 'Text formatter', 'Text sliding window', 'Text window',
   ]);
   await expect(page.getByRole('group', { name: 'Outputs', exact: true }).getByRole('option')).toHaveText([
-    'Audio player / WAV', 'Display', 'Focused input text output', 'Speaker',
+    'Audio player / WAV', 'Display', 'Floating Display', 'Focused input text output', 'Speaker',
   ]);
 
   // Write real library definitions in another tab while the picker stays open.

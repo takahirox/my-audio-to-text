@@ -100,7 +100,7 @@ the notification shade.
 
 ## Node and model support
 
-Android exposes the 29 non-Chrome-tab nodes in the common catalog.
+Android exposes the common graph catalog, including Playback Audio through Live.
 
 | Nodes | Android runtime and coverage |
 | --- | --- |
@@ -111,7 +111,7 @@ Android exposes the 29 non-Chrome-tab nodes in the common catalog.
 | IfCondition, Supertonic 3, Kokoro | Shared CPU/WASM Workers. IfCondition ran with real weights and was verified offline. The tested WebView exposes secure module Workers, WASM and Cache Storage. Supertonic 3 and Kokoro inference were untested on Android. Model/voice memory varies by device. |
 | PLaMo 3 Translate 2B | Shared single-thread CPU Worker. Requires WebAssembly JSPI and sufficient memory for the 1.81 GB model and runtime. The tested WebView lacked JSPI. Real inference was not run. |
 | TranslateGemma, Qwen3-TTS, CosyVoice 3, LFM2.5, Qwen3.5 | Shared WebGPU Workers. The tested emulators did not expose a Worker WebGPU adapter. LFM2.5 and Qwen3.5 also require `shader-f16`. Start checks capabilities before downloading. Real GPU inference remains unverified on Android. |
-| ChromeTabAudio | Requires the Chrome extension. Android rejects imports containing this source. System/playback capture is future work. |
+| Playback Audio | Eligible app playback through Android MediaProjection. Start from the app’s Live view. |
 
 **Settings → Check model capabilities** runs a probe inside an Android WebView
 Worker. COOP and COEP response headers by themselves did not yield cross-origin
@@ -128,6 +128,31 @@ transport permits only the pinned HTTPS files for the selected preparation, and
 allows the reviewed asset-host CDN redirects. There is no remote processing
 fallback. See the [pinned model asset policy](model-assets.md) and [Moonshine's
 native source and notices](https://github.com/moonshine-ai/moonshine/tree/d8d8fa29d05ca67441a7719e70099f9f48917a93).
+
+## Transcribe playback audio
+
+1. Prepare the Japanese or English Moonshine model in **Models**. In Graph
+   Editor connect **Playback Audio** `audio` to Moonshine `audio`. Connect
+   Moonshine `final` → Text accumulator `append` → Display `input1`.
+2. Select the graph in **Live** and press **Start**. Grant Android's audio
+   permission if asked. Android also asks for screen-sharing or recording
+   consent on each Start. The app uses that consent for audio and records no
+   screen pixels. On versions that offer a choice, choose the entire screen
+   to capture eligible audio across apps.
+3. Switch to a video or music app and start playback. The foreground capture
+   service keeps the graph running when Live is in the background. Return to
+   Live to view text and press **Stop** to finish, or **Cancel** to discard
+   pending work. You can also cancel from the recording notification if
+   notifications are enabled. Android can also revoke capture during the session.
+
+Android 13 and later are supported. Playback capture can receive eligible
+media, game and unknown-usage audio from apps in the same user profile.
+Voice communication and calls, protected media, capture opt-outs and other
+system restrictions can produce silence. The Android audio permission applies
+even to playback capture. Add a separate Microphone audio Node to explicitly
+capture microphone input. Use the Android app's Live view to authorize playback
+capture. Voice keyboard starts are for graphs that run without playback consent.
+[Android playback capture and eligibility](https://developer.android.com/media/platform/av-capture).
 
 ## Validation
 
@@ -155,6 +180,17 @@ and deletes its cache. Omit both flags for the model-free checks.
 ```sh
 ANDROID_SERIAL=emulator-5554 ANDROID_MOONSHINE_REAL=1 ANDROID_WASM_REAL=1 \
   node --test tests/android/emulator.test.mjs
+```
+
+To check Playback Audio on the emulator, use the SDK and JDK from the APK
+build. The test installs a small fixture app in the emulator, plays a known
+48 kHz stereo signal while My Audio to Text is in the background, and checks
+mono 16 kHz PCM, denial, Stop, and projection revocation. It uses fixture ASR
+so this check needs no model download.
+
+```sh
+ANDROID_SERIAL=emulator-5554 ANDROID_PLAYBACK=1 \
+  node --test --test-name-pattern='eligible stereo playback' tests/android/emulator.test.mjs
 ```
 
 The emulator checks exercised Subgraph extraction and bundle round-trip,

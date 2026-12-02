@@ -1,9 +1,11 @@
+import { PLAYBACK_AUDIO } from './graph.js';
+
 // Add Node presentation only. Register every new built-in type here, including
 // AI inference types regardless of how their model assets are shared or loaded.
 // The exhaustive registry test prevents new types from silently falling into a
 // port-count heuristic. Object order is the picker category order.
 const categoryTypes = {
-  'Sources / inputs': ['ChromeTabAudio', 'MicrophoneAudio', 'SelectedText', 'Button', 'Text', 'Number'],
+  'Sources / inputs': [PLAYBACK_AUDIO, 'MicrophoneAudio', 'SelectedText', 'Button', 'Text', 'Number'],
   'AI Models / Speech Recognition': [
     'SpeechToTextMoonshineMediumEn', 'SpeechToTextMoonshineSmallJa',
   ],

@@ -8,7 +8,7 @@ const saved = page => page.evaluate(() => (() => { const library = JSON.parse(lo
 
 test('fresh install and Reset use current transcription; saved model requirements apply next session', async ({ graphExtension: f }) => {
   const page = await openGraph(f), minimal = await saved(page);
-  expect(minimal.nodes.map(n => n.type)).toEqual(['ChromeTabAudio', 'SpeechToTextMoonshineSmallJa', 'KeyedTextCoalesce', 'KeyedTextPair', 'KeyedPairedTextAccumulator', 'Display']);
+  expect(minimal.nodes.map(n => n.type)).toEqual(['PlaybackAudio', 'SpeechToTextMoonshineSmallJa', 'KeyedTextCoalesce', 'KeyedTextPair', 'KeyedPairedTextAccumulator', 'Display']);
   expect(minimal.edges).toContainEqual({ from: ['pair', 'pair'], to: ['history', 'pair'] });
   expect(f.requests).toEqual([]); await startGraph(page);
   await emitFinal(page, 'fresh default'); await expect(page.locator('.display-content')).toHaveText('fresh default');
@@ -122,7 +122,7 @@ test('wide editor has a palette, typed keyboard/drag ports, inspector, zoom and 
   await openPalette(editor); await expect(editor.getByRole('dialog', { name: 'Add Node' })).toBeVisible();
   await editor.getByLabel('Node category', { exact: true }).selectOption('Sources / inputs');
   await editor.getByLabel('Search nodes', { exact: true }).fill('audio');
-  await expect(editor.getByRole('listbox', { name: 'Node types', exact: true }).getByRole('option')).toHaveText(['Chrome tab audio', 'Microphone audio']);
+  await expect(editor.getByRole('listbox', { name: 'Node types', exact: true }).getByRole('option')).toHaveText(['Microphone audio', 'Playback Audio']);
   await editor.getByLabel('Node category', { exact: true }).selectOption('All categories');
   await editor.getByLabel('Search nodes', { exact: true }).fill('media');
   await expect(editor.getByRole('listbox', { name: 'Node types', exact: true }).getByRole('option')).toHaveCount(0);

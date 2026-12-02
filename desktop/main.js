@@ -9,6 +9,7 @@ import { audioToWav } from '../web/synthesized-audio.js';
 import { desktopModels } from './models.js';
 import { fetchPinnedModelAsset } from './model-transport.js';
 import { DesktopSession } from './session.js';
+import { PlaybackCapture } from './playback-capture.js';
 import { FocusedTarget } from './focused-target.js';
 
 const root = resolve(import.meta.dirname, '..');
@@ -37,6 +38,9 @@ let shortcutError = '', registeredShortcut, quitting = false, shutDown = false;
 let modelOperation, graphDownload, shortcutChanging = false, runtimeSequence = 0, audioSequence = 0;
 let shortcutSession, shortcutContext = 0;
 let trayMenu;
+const playback = new PlaybackCapture(join(dirname(process.execPath), 'playback-audio'),
+  (id, pcm) => send(runtime, 'runtime:playback-audio', id, pcm),
+  (id, message) => { void controller.cancel(message, id); });
 const pendingCommands = new Map(), displayItems = new Map(), audioItems = new Map(), modelViews = new Map();
 const floatingDisplays = new Map();
 
@@ -45,8 +49,8 @@ function isFrom(event, window, page) {
     && event.senderFrame === window.webContents.mainFrame && event.senderFrame.url === appURL(page);
 }
 
-function send(window, channel, value) {
-  if (window && !window.isDestroyed()) window.webContents.send(channel, value);
+function send(window, channel, ...values) {
+  if (window && !window.isDestroyed()) window.webContents.send(channel, ...values);
 }
 
 function view() {
@@ -198,6 +202,7 @@ function trayToggle() {
 
 function updateSession() {
   const { id, preparation } = controller.current || {};
+  if (controller.state.phase === 'canceling' || controller.state.phase === 'idle') void playback.stop();
   if (['stopping', 'canceling'].includes(controller.state.phase)) closeFloatingDisplays(id);
   if (controller.state.phase === 'canceling' && ['Checking', 'Downloading'].includes(preparation?.state)) {
     modelViews.set(preparation.key, { ...modelViews.get(preparation.key), state: 'Canceled', error: 'Model preparation canceled. Retry to finish downloading.' });
@@ -359,6 +364,7 @@ function resetRuntime(error) {
   const old = runtime;
   graphDownload?.controller.abort();
   modelOperation?.download?.controller.abort();
+  void playback.stop();
   old.destroy();
   for (const complete of pendingCommands.values()) complete({ error });
   if (!quitting) {
@@ -470,6 +476,14 @@ function bindIPC() {
     }
     if (!authorized()) throw Error('Microphone start was canceled.');
   });
+  handle('runtime', () => runtime, 'runtime:playback-start', id => {
+    if (controller.current?.id !== id || !controller.current.plan.playback || controller.state.phase !== 'preparing') {
+      throw Error('The graph is no longer authorized to start playback capture.');
+    }
+    return playback.start(id);
+  });
+  handle('runtime', () => runtime, 'runtime:playback-stop', id => typeof id === 'string' && playback.stop(id));
+  fromRuntime('playback-ack', id => playback.acknowledge(id));
   handle('runtime', () => runtime, 'runtime:insert', (id, text) => controller.insert(id, text));
   handle('runtime', () => runtime, 'runtime:observe-selection', id => controller.observeSelection(id));
   fromRuntime('response', result => pendingCommands.get(result.request)?.(result));

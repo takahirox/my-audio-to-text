@@ -1,10 +1,10 @@
-import { assertGraph, executableGraph, ASR_TYPES } from './graph.js';
+import { PLAYBACK_AUDIO, assertGraph, executableGraph, ASR_TYPES } from './graph.js';
 import { resolveSubgraphs } from './subgraphs.js';
 
 // Run the field and floating displays with their complete ancestors.
 export function webVoicePaths(value) {
   const graph = executableGraph(assertGraph(value));
-  if (graph.nodes.some(n => n.type === 'ChromeTabAudio')) throw Error('Web voice typing cannot run tab capture. Use a microphone-only graph.');
+  if (graph.nodes.some(n => n.type === PLAYBACK_AUDIO)) throw Error('Web voice typing cannot run tab capture. Use a microphone-only graph.');
   const sinks = graph.nodes.filter(n => n.type === 'FocusedInputTextOutputNode');
   if (sinks.length !== 1) throw Error('Connect one executable MicrophoneAudio → ASR final → FocusedInputTextOutputNode path in Graph Editor.');
   const ancestors = (pending, routes = graph.edges) => {

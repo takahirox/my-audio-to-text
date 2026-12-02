@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { execFile, execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -113,6 +115,58 @@ test('packaged desktop extracts a Subgraph and runs Button, Hold and structured 
   await expect(panel).not.toContainText('After');
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
   await phase(page, 'idle');
+});
+
+test('packaged X11 Playback Audio transcribes a PulseAudio monitor fixture and releases it', {
+  skip: process.platform !== 'linux', timeout: 45000,
+}, async t => {
+  const { app, page, runtime } = await launch(t);
+  const tap = (...args) => execFileSync('pactl', args, { encoding: 'utf8' }).trim();
+  const previous = tap('get-default-sink');
+  const sink = 'playback_fixture';
+  const module = tap('load-module', 'module-null-sink', 'sink_name=' + sink, 'rate=48000', 'channels=2');
+  tap('set-default-sink', sink);
+  let removed = false;
+  t.after(() => {
+    tap('set-default-sink', previous);
+    if (!removed) tap('unload-module', module);
+  });
+  const source = graph([
+    spec('PlaybackAudio', 'playback'), spec('SpeechToTextMoonshineMediumEn', 'speech'),
+    spec('TextAccumulator', 'history'), spec('Display', 'output'),
+  ], [
+    edge('playback', 'audio', 'speech', 'audio'), edge('speech', 'final', 'history', 'append'),
+    edge('history', 'text', 'output', 'input1'),
+  ]);
+  await prepareInferenceFixtures(app, runtime, [{
+    graph: source, key: 'moonshine-medium-en', manifest: 'moonshine-medium-en',
+    worker: 'moonshine-medium', script: moonshineWorkerFixture({ final: 'Fixture from the output monitor' }),
+  }]);
+  await addLive(page, 'Playback fixture', source);
+  const start = () => page.getByRole('button', { name: 'Start', exact: true }).click();
+  const sources = () => tap('list', 'short', 'source-outputs');
+  const idleSources = sources();
+  await start();
+  await phase(page, 'running');
+  const monitorIndex = tap('list', 'short', 'sources').split('\n')
+    .find(line => line.split('\t')[1] === sink + '.monitor').split('\t')[0];
+  assert.ok(sources().split('\n').some(line => {
+    const [, source, , , format] = line.split('\t');
+    return source === monitorIndex && format === 'float32le 1ch 16000Hz';
+  }));
+  await promisify(execFile)('paplay', ['--device=' + sink, 'tests/desktop/fixtures/konnichiwa.wav']);
+  await page.getByRole('button', { name: 'Stop', exact: true }).click();
+  await phase(page, 'idle');
+  await expect(page.getByRole('tabpanel')).toHaveText('Fixture from the output monitor');
+  await expect.poll(sources).toBe(idleSources);
+
+  await start();
+  await phase(page, 'running');
+  tap('unload-module', module);
+  removed = true;
+  await phase(page, 'idle');
+  await expect.poll(async () => (await get(page)).session.error).toMatch(/playback|output monitor/i);
+  await expect.poll(sources).toBe(idleSources);
 });
 
 test('packaged desktop exports a Subgraph draft after Auto Save rejects it', { timeout: 30000 }, async t => {

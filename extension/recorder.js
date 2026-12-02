@@ -1,6 +1,6 @@
 import { TabSession } from './session.js';
 import { renderTextRegions } from './live-text-regions.js';
-import { GRAPH_VERSION, GRAPH_KEY, INPUT_TYPES, executableGraph, graphExecutionFingerprint } from './graph.js';
+import { PLAYBACK_AUDIO, GRAPH_VERSION, GRAPH_KEY, INPUT_TYPES, executableGraph, graphExecutionFingerprint } from './graph.js';
 import { openLibrary, readLiveGraph, readSelectedGraph, readLibrary, resolvedEntryGraph, LIBRARY_KEY } from './graph-library.js';
 import { audioToWav } from '../web/synthesized-audio.js';
 import { liveTabGrantKey } from './tab-capture-background.js';
@@ -110,7 +110,7 @@ const session = new TabSession(view => {
   element('enable-speaker').hidden = !view.speakerNeedsActivation;
   element('tts-output').hidden = !audioURLs.size && !hasSpeaker;
   element('model-recovery').hidden = !view.modelRecovery;
-  const needsTab = nextGraph.nodes.some(node => node.type === 'ChromeTabAudio');
+  const needsTab = nextGraph.nodes.some(node => node.type === PLAYBACK_AUDIO);
   element('start').disabled = !!graphError || running || view.modelState !== 'ready' || preparingPage || view.preparingOutput || (needsTab && !Number.isInteger(view.tabId));
   element('stop').disabled = view.modelState !== 'preparing' && !['loading', 'starting', 'running'].includes(view.state);
   const nextState = JSON.stringify(graphState(view));

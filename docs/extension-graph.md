@@ -5,6 +5,22 @@ Nodes and named-port connections to the selected library entry. Start executes c
 remain saveable and do not allocate capture, model Workers or output permissions.
 The active graph is an immutable snapshot; edits take effect at the next Start.
 
+## Playback Audio
+
+**Playback Audio** (`PlaybackAudio`) has no inputs and streams mono 16 kHz
+PCM on `audio`, the same contract used by Microphone audio. Connect a
+playback source to the same ASR and downstream nodes you use for microphone
+input. Each host chooses and authorizes the playback target at Start,
+without storing tab IDs, device identifiers or consent tokens in the graph.
+See the [Chrome](chrome-extension.md#capture-one-playing-video),
+[desktop](desktop.md#transcribe-playback-audio) and
+[Android](android.md#transcribe-playback-audio) instructions.
+
+Version 15 graphs and dependency bundles with `ChromeTabAudio` open as
+Playback Audio and save or export with the current type. Node IDs, wires,
+settings and layout survive the rename. Audio sources belong in the parent
+graph, including when ASR and other processing live inside a Subgraph.
+
 ## Graph Library (#243)
 
 Open **Library** from Live, Graph or Models. **Import JSON** sits beside
@@ -432,7 +448,7 @@ Checks executed for #265 (2026-11-10):
 Fresh setup and Reset create:
 
 ```text
-ChromeTabAudio.audio → SpeechToTextMoonshineSmallJa.audio
+PlaybackAudio.audio → SpeechToTextMoonshineSmallJa.audio
 ASR.final/finalId → KeyedTextCoalesce.input1/id1
 ASR.provisional/provisionalId → KeyedTextCoalesce.input2/id2
 KeyedTextCoalesce.text/id → KeyedTextPair.input1/id1
