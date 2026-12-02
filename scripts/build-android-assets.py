@@ -27,7 +27,7 @@ def stage(target):
             shutil.copy2(source, target / 'extension' / source.name)
     (target / 'desktop').mkdir()
     for name in ('management.html', 'management.js', 'management.css', 'graph.js',
-                 'graph-runtime.js', 'focused-output.js', 'models.js', 'session.js', 'library-state.js'):
+                 'graph-runtime.js', 'playback-source.js', 'focused-output.js', 'models.js', 'session.js', 'library-state.js'):
         shutil.copy2(ROOT / 'desktop' / name, target / 'desktop' / name)
     shutil.copytree(ROOT / 'android/web', target / 'android')
     sources = subprocess.check_output(['node', 'scripts/desktop-model-sources.mjs'], cwd=ROOT)

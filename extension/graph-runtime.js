@@ -16,7 +16,7 @@ import { TranslationSchedulerNode } from './translation-scheduler.js';
 import { FocusedInputTextOutputNode } from './page-output-node.js';
 import { ExtensionMicrophoneAudioNode } from './media-source.js';
 import { TextAccumulatorNode, TextFormatterNode } from '../web/text-nodes.js';
-import { executableGraph, INPUT_TYPES, ASR_TYPES, SELECTED_TEXT } from './graph.js';
+import { PLAYBACK_AUDIO, executableGraph, INPUT_TYPES, ASR_TYPES, SELECTED_TEXT } from './graph.js';
 import { SelectedTextNode } from '../web/selected-text-node.js';
 import { verifiedTtsCache } from './tts-cache.js';
 import { TextNode } from '../web/text-constant-node.js';
@@ -129,7 +129,7 @@ export function buildGraph(graph, options) {
   };
   let pipeline;
   const nodes = {}, resources = { translations: [], audioSources: new Map(), speechNodes: new Map() };
-  const tabSources = description.nodes.filter(spec => spec.type === 'ChromeTabAudio');
+  const tabSources = description.nodes.filter(spec => spec.type === PLAYBACK_AUDIO);
   // Toolbar-tab navigation ends every tab subscriber even while a microphone
   // keeps the Pipeline running. Flush before detaching any of those subscribers.
   // Repeated Nodes share one subscription inside this execution. The offscreen
@@ -154,7 +154,7 @@ export function buildGraph(graph, options) {
         node = new IfConditionNode({ ...spec.settings, workerFactory: options.ifConditionWorkerFactory,
           onEvent: event => options.onIfConditionEvent?.(event, spec.id) }); break;
       case 'Number': node = new NumberNode(spec.settings); break;
-      case 'ChromeTabAudio':
+      case PLAYBACK_AUDIO:
         node = new ExtensionTabAudioNode(options.tabId, { sourceFactory: tabSourceFactory, onAudio: pcm => options.onCapturedAudio?.(pcm, spec.id), onEnded: () => options.onEnded?.(spec.id) }); break;
       case 'MicrophoneAudio':
         node = new ExtensionMicrophoneAudioNode(options.microphoneStreams?.get(spec.id), { microphoneSourceFactory: options.microphoneSourceFactory, onAudio: pcm => options.onCapturedAudio?.(pcm, spec.id), onEnded: () => options.onEnded?.(spec.id) }); break;

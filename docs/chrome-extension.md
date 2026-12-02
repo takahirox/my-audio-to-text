@@ -145,6 +145,15 @@ invoke the toolbar action again on that tab. Chrome-internal pages and other
 restricted tabs cannot be captured. A silent or muted tab may still expose a
 valid audio track; the UI shows **No audio signal yet** until nonzero PCM arrives.
 
+### Capture one playing video
+
+Open the video tab and invoke the extension from that tab. In **Live**,
+select a graph with **Playback Audio** → Moonshine and Moonshine
+`final` → Text accumulator → Display. Start the graph and authorize the
+video tab when prompted. Play the video and read the transcript in Live.
+Use **Stop** to finish or **Cancel** to discard pending work. Existing
+version 15 graphs with `ChromeTabAudio` open using the Playback Audio node.
+
 Chrome normally suppresses a captured tab's local playback. The extension
 connects the captured source to the audio destination once to restore audible
 playback; the separate ASR processor output remains muted. Only the captured
@@ -167,7 +176,7 @@ The extension's existing offscreen document owns one native capture, one mono
 It also hosts Web dictation and graph-library operations under the same serialized
 creation/idle-cleanup lifecycle. Concurrent first starts share the same pending
 capture acquisition. Different tabs have separate native streams; repeated
-ChromeTabAudio Nodes within a graph share one graph subscription and receive
+`PlaybackAudio` Nodes within a graph share one graph subscription and receive
 separate PCM buffers. Microphone capture is unchanged.
 
 A Live window holds a private toolbar capability in session storage, bound to its
@@ -435,7 +444,7 @@ The assigned graph is snapshotted at session start. Web voice typing runs one
 executable **Focused input text output**, any connected **Floating Display**
 nodes, and their complete typed ancestors in the same Pipeline. Unrelated
 Live Display, speaker and other output branches are skipped. Any executable
-ChromeTabAudio path makes a graph incompatible. The eligible field path starts
+`PlaybackAudio` path makes a graph incompatible. The eligible field path starts
 at MicrophoneAudio, passes through an existing ASR's
 `final`, and may use TextFormatter, TextWindow, TranslateGemma, PLaMo or
 IfCondition or the existing text-summary Nodes. Number configuration and Text→ASR language / translation context configuration are allowed.
@@ -614,7 +623,7 @@ cross-browser extension support. No post-merge verification is required by #61.
 
 ### Simplified Live checks (#227)
 
-1. Start a graph with ChromeTabAudio, then a microphone graph. Verify the toolbar
+1. Start a graph with `PlaybackAudio`, then a microphone graph. Verify the toolbar
    tab is used automatically and microphone permission still requires Start.
    No target panel, discovery button or media selector should exist.
 2. Connect a summary, translation, condition, Hold or speech path. Waiting,
@@ -632,7 +641,7 @@ cross-browser extension support. No post-merge verification is required by #61.
 ## Translation / TranslateGemma 4B
 
 Add **Translation**, subtitle **TranslateGemma 4B**, in Graph Editor. Defaults are ja → en; for English → Japanese connect Text constants `en` → `source_lang` and `ja` → `target_lang`. Connect
-`ChromeTabAudio → English ASR.final → TranslateGemma.text`; connect its completed
+`PlaybackAudio → English ASR.final → TranslateGemma.text`; connect its completed
 `text` to `TextAccumulator.append`, a focused field or Japanese TTS. For a
 controlled text test, connect `Text.value → TranslateGemma.text → TextAccumulator.append`.
 For bilingual display, connect `source/text/error` directly to a `TextFormatter`

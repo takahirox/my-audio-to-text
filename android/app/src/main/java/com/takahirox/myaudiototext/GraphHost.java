@@ -52,7 +52,9 @@ final class GraphHost {
     private boolean keyboardSession, focused, selecting, ready;
     private String status = "";
     private PendingMic pendingMic;
-    private RecordingService recording;
+    private RecordingService recording, playback;
+    private record PendingPlayback(String session, int request) {}
+    private PendingPlayback pendingPlayback;
 
     GraphHost(Context app) {
         this.app = app;
@@ -138,6 +140,7 @@ final class GraphHost {
         releaseInference();
         assets.clear();
         stopMic();
+        stopPlayback();
         releaseAudioFocus();
         panels.clear();
         session = "";
@@ -193,6 +196,7 @@ final class GraphHost {
         // Revoke native resources immediately, even if the renderer is busy.
         focused = selecting = false;
         stopMic();
+        stopPlayback();
         panels.clear();
         event("cancel", message);
     }
@@ -293,14 +297,75 @@ final class GraphHost {
     }
 
     void audioFrame(RecordingService service, String id, String pcm, Runnable consumed) {
-        if (service != recording || !id.equals(session) || "canceling".equals(phase)) { consumed.run(); return; }
-        event("pcm", array(id, pcm), consumed);
+        if ((service != recording && service != playback) || !id.equals(session) || "canceling".equals(phase)) {
+            consumed.run();
+            return;
+        }
+        event(service == playback ? "playbackPcm" : "pcm", array(id, pcm), consumed);
     }
 
     private void stopMic() {
         if (pendingMic != null) microphoneFailed("Microphone start canceled.");
         RecordingService service = recording;
         recording = null;
+        if (service != null) service.close();
+    }
+
+    private void requestPlayback(int request, String id) {
+        requireSession(id);
+        if (!"preparing".equals(phase) || keyboardSession || pendingPlayback != null || playback != null) {
+            throw new IllegalStateException("Start Playback Audio from Live in the Android app.");
+        }
+        var owner = requireActivity();
+        pendingPlayback = new PendingPlayback(id, request);
+        try { owner.requestPlayback(id); }
+        catch (RuntimeException error) { playbackFailed(id, "Could not open Android playback capture consent. Start again from Live."); }
+    }
+
+    boolean wantsPlayback(String id) {
+        return pendingPlayback != null && pendingPlayback.session().equals(id);
+    }
+
+    void playbackPermission(String id, Intent consent) {
+        if (!wantsPlayback(id)) return;
+        if (consent == null) {
+            playbackFailed(id, "Playback capture was denied or canceled. Start again and allow Android playback capture.");
+            return;
+        }
+        try {
+            app.startForegroundService(new Intent(app, PlaybackRecordingService.class)
+                .putExtra("session", id).putExtra("consent", consent));
+            main.postDelayed(() -> playbackFailed(id, "Android did not start the playback capture service. Try again from Live."), 7000);
+        } catch (RuntimeException error) {
+            playbackFailed(id, "Android denied foreground playback capture. Start again from Live.");
+        }
+    }
+
+    void playbackFailed(String id, String message) {
+        if (!wantsPlayback(id)) return;
+        var pending = pendingPlayback;
+        pendingPlayback = null;
+        reply(pending.request(), null, message);
+    }
+
+    void playbackReady(String id, RecordingService service) {
+        if (!wantsPlayback(id)) { service.close(); return; }
+        playback = service;
+        var pending = pendingPlayback;
+        pendingPlayback = null;
+        reply(pending.request(), true, null);
+    }
+
+    void playbackEnded(RecordingService service, String message) {
+        if (playback != service) return;
+        playback = null;
+        cancel(message);
+    }
+
+    private void stopPlayback() {
+        if (pendingPlayback != null) playbackFailed(pendingPlayback.session(), "Playback capture start canceled.");
+        var service = playback;
+        playback = null;
         if (service != null) service.close();
     }
 
@@ -315,6 +380,7 @@ final class GraphHost {
         if ("idle".equals(nextPhase) || "canceling".equals(nextPhase)) {
             focused = selecting = false;
             stopMic();
+            stopPlayback();
             panels.clear();
             releaseInference();
             assets.clear();
@@ -381,6 +447,8 @@ final class GraphHost {
                 case "keyboardError" -> { status = args.getString(0); keyboardSession = false; refreshKeyboard(); }
                 case "micStart" -> { requestMic(request, args.getString(0)); return; }
                 case "micStop" -> { if (args.getString(0).equals(session)) stopMic(); }
+                case "playbackStart" -> { requestPlayback(request, args.getString(0)); return; }
+                case "playbackStop" -> { if (args.getString(0).equals(session)) stopPlayback(); }
                 case "insert" -> {
                     requireSession(args.getString(0));
                     result = focused && keyboard != null && keyboard.commit(args.getString(1));

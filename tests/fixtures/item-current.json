@@ -3,7 +3,7 @@
   "nodes": [
     {
       "id": "audio",
-      "type": "ChromeTabAudio",
+      "type": "PlaybackAudio",
       "settings": {},
       "position": {
         "x": 20,

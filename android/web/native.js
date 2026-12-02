@@ -11,7 +11,10 @@ export function native(action, ...args) {
   });
 }
 
-export function onNative(name, callback) { listeners.set(name, callback); }
+export function onNative(name, callback) {
+  listeners.set(name, callback);
+  return () => { if (listeners.get(name) === callback) listeners.delete(name); };
+}
 
 window.androidEvent = (name, json) => {
   const [value] = JSON.parse(json);

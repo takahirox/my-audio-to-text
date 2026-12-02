@@ -3,11 +3,12 @@ import { desktopNodeTypes, planGraph } from '../desktop/graph.js';
 import { DesktopSession } from '../desktop/session.js';
 import { createGraphRuntime } from '../desktop/graph-runtime.js';
 import { desktopModels, desktopAssetCache } from '../desktop/models.js';
+import { PLAYBACK_AUDIO } from '../extension/graph.js';
 import { exportDraft } from '../extension/graph-library.js';
 import { graphModelRequirements } from '../extension/graph-model-preparation.js';
 import { audioToWav } from '../web/synthesized-audio.js';
 import { capabilities, checkCapabilities } from './capabilities.js';
-import { androidMicrophone } from './microphone.js';
+import { androidMicrophone, decodePcm16 } from './microphone.js';
 import { native, onNative } from './native.js';
 import { isNativeModel, nativeCache, nativeWorker } from './moonshine.js';
 
@@ -28,6 +29,8 @@ export const nodeTypes = {
     label: 'Focused input text output',
     help: 'Commit each connected nonempty TEXT delivery to the current editable field using the Android voice keyboard. Start the graph from the keyboard.',
   },
+  [PLAYBACK_AUDIO]: { ...desktopNodeTypes[PLAYBACK_AUDIO],
+    help: 'Captures eligible playback from other Android apps. Start from Live and grant Android capture consent.' },
   SelectedText: { ...desktopNodeTypes.SelectedText,
     help: 'Observe text selected in the Live test field or the current editable field when the voice keyboard is active.',
   },
@@ -65,6 +68,11 @@ const runtime = createGraphRuntime({
   display: (...args) => session.display(...args),
   floatingDisplay: (...args) => session.floatingDisplay(...args),
   microphone: id => native('micStart', id),
+  playbackStart: id => native('playbackStart', id),
+  playbackStop: id => native('playbackStop', id),
+  onPlaybackAudio(callback) {
+    return onNative('playbackPcm', ([id, bytes]) => callback(id, decodePcm16(bytes)));
+  },
   speaker: id => native('audioFocus', id),
   observeSelection: id => session.observeSelection(id),
   onSelection(callback) {

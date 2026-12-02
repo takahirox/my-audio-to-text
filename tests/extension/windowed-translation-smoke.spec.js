@@ -100,7 +100,7 @@ test('real packaged TranslateGemma: direct translation, bounded batches and ASR 
           Object.assign(graph.nodes.find(n => n.id === 'input'), { type: 'SpeechToTextMoonshineSmallJa', settings: {} });
           graph.nodes.push({ id: 'preview-display', type: 'Display', settings: {}, position: { x: 0, y: 0 } });
           graph.edges.push({ from: ['translator', 'provisionalText'], to: ['preview-display', 'input'] });
-          graph.nodes.push({ id: 'audio', type: 'ChromeTabAudio', settings: {}, position: { x: 0, y: 0 } });
+          graph.nodes.push({ id: 'audio', type: 'PlaybackAudio', settings: {}, position: { x: 0, y: 0 } });
           graph.edges = graph.edges.filter(e => e.to[0] !== 'window');
           for (const e of graph.edges) if (e.from[0] === 'window') e.from = ['input', e.from[1] === 'text' ? 'final' : 'provisional'];
           graph.edges.push({ from: ['audio', 'audio'], to: ['input', 'audio'] }, { from: ['input', 'provisional'], to: ['translator', 'provisional'] });

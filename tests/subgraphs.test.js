@@ -18,7 +18,7 @@ async function fixture() {
   await openLibrary(storage, locks);
   return { storage, store, current: () => readLibrary(storage) };
 }
-function parent(source = 'ChromeTabAudio', sink = 'Display') {
+function parent(source = 'PlaybackAudio', sink = 'Display') {
   return { version: 15, nodes: [graphNode(source, 'audio'), graphNode('TextFormatter', 'language'), graphNode('SpeechToTextMoonshineSmallJa', 'asr'), graphNode(sink, 'output')],
     edges: [edge('audio', 'audio', 'asr', 'audio'), edge('asr', 'final', 'language', 'input1'), edge('language', 'text', 'output', sink === 'Display' ? 'input1' : 'text')] };
 }

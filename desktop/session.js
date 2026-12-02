@@ -131,7 +131,7 @@ export class DesktopSession {
 
   captureState(id, microphone, error) {
     const session = this.current;
-    if (!session || session.id !== id || !session.plan.microphone) return;
+    if (!session || session.id !== id || !(session.plan.microphone || session.plan.playback)) return;
     const patch = { microphone, ...(session.admitted && error && { error }) };
     if (microphone !== this.state.microphone || patch.error) this.update(patch);
   }

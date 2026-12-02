@@ -1,4 +1,4 @@
-import { assertDesktopGraph, assertDesktopNodes, defaultDesktopGraph } from './graph.js';
+import { assertDesktopGraph, defaultDesktopGraph } from './graph.js';
 import { assertSubgraphUpdate, importGraphBundle } from '../extension/graph-library.js';
 
 // Synchronous storage adapters let each host commit a library update atomically.
@@ -44,7 +44,7 @@ export class GraphLibraryState {
 
   import(name, value) {
     if (value?.format !== 'graph-bundle') return this.add(name, value);
-    const { root, entries } = importGraphBundle(value, this.value.graphs, assertDesktopNodes);
+    const { root, entries } = importGraphBundle(value, this.value.graphs);
     this.write({ ...this.value, graphs: [...this.value.graphs, ...entries] });
     return root;
   }

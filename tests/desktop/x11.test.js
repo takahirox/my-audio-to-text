@@ -232,7 +232,7 @@ test('packaged app uses the real tray, editor, shortcut and focused desktop cont
   const live = page.getByRole('article', { name: 'Live fixture', exact: true });
   await live.getByRole('button', { name: 'Edit' }).click();
   await page.getByRole('button', { name: 'Add Node', exact: true }).click();
-  await expect(page.locator('#graph-palette')).not.toContainText('Chrome tab audio');
+  await expect(page.locator('#graph-palette')).toContainText('Playback Audio');
   await page.keyboard.press('Escape');
   await page.locator('[data-node="format"] .graph-heading').click();
   const template = page.locator('.graph-inspector textarea');
@@ -267,9 +267,11 @@ test('packaged app uses the real tray, editor, shortcut and focused desktop cont
   await phase('idle');
 
   await page.getByRole('button', { name: 'Graph Library' }).click();
-  await page.locator('#import-file').setInputFiles({ name: 'unsupported.json', mimeType: 'application/json',
-    buffer: Buffer.from(JSON.stringify({ version: GRAPH_VERSION, nodes: [graphNode('ChromeTabAudio', 'tab')], edges: [] })) });
-  await expect(page.locator('#errors')).toContainText('requires the Chrome extension');
+  await page.locator('#import-file').setInputFiles({ name: 'legacy-playback.json', mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify({ version: GRAPH_VERSION, nodes: [{ ...graphNode('PlaybackAudio', 'tab'), type: 'ChromeTabAudio' }], edges: [] })) });
+  await expect(page.locator('#editor-title')).toHaveText('legacy-playback');
+  await expect(page.locator('[data-node="tab"] .graph-heading')).toContainText('Playback Audio');
+  await page.getByRole('button', { name: 'Back to graphs' }).click();
   await selectGraph(page, 'GTK fixture');
   const exportedPath = join(dir, 'processing-graph.json');
   await app.evaluate(({ dialog }, path) => {

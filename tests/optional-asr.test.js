@@ -26,7 +26,7 @@ class Worker {
   terminate() { this.released = true; }
 }
 const graph = () => {
-  const g = { version: 15, nodes: [graphNode('ChromeTabAudio', 'audio'), ...types.flatMap(([type], i) => [graphNode(type, `asr${i}`), graphNode('Display', `out${i}`)])],
+  const g = { version: 15, nodes: [graphNode('PlaybackAudio', 'audio'), ...types.flatMap(([type], i) => [graphNode(type, `asr${i}`), graphNode('Display', `out${i}`)])],
     edges: types.flatMap(([, , , , partial], i) => [edge('audio', 'audio', `asr${i}`, 'audio'), edge(`asr${i}`, 'final', `out${i}`, 'append')]) };
   for (let i = 0; i < types.length; i++) accumulateDisplay(g, `out${i}`);
   return g;

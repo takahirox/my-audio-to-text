@@ -62,6 +62,12 @@ def mac_bundle(executable):
         "-framework", "ApplicationServices", "-framework", "Carbon",
         "desktop/mac-target.m", "-o", str(helper),
     ], cwd=ROOT, check=True)
+    subprocess.run([
+        "xcrun", "clang", "-fobjc-arc", "-O2", "-Wall", "-Wextra", "-Werror",
+        "-mmacosx-version-min=13.0", "-framework", "Foundation",
+        "-framework", "CoreGraphics", "-framework", "CoreMedia", "-framework", "ScreenCaptureKit",
+        "desktop/mac-playback.m", "-o", str(binary.with_name("playback-audio")),
+    ], cwd=ROOT, check=True)
     return bundle, binary, contents / "Resources"
 
 
@@ -94,10 +100,15 @@ def main():
         binary = bundle / APP
         (bundle / "electron").rename(binary)
         resources = bundle / "resources"
+        pulse = subprocess.check_output(["pkg-config", "--cflags", "--libs", "libpulse"], text=True).split()
+        subprocess.run([
+            "cc", "-O2", "-Wall", "-Wextra", "-Werror", "desktop/linux-playback.c",
+            "-o", str(binary.with_name("playback-audio")), *pulse,
+        ], cwd=ROOT, check=True)
     (resources / "default_app.asar").unlink(missing_ok=True)
     app_root = resources / "app"
     for file in sorted(SOURCE.iterdir()):
-        if (file.is_file() and file.name not in {"package.json", "package-lock.json", "mac-target.m"}
+        if (file.is_file() and file.name not in {"package.json", "package-lock.json", "mac-target.m", "mac-playback.m", "linux-playback.c"}
                 and not (system == "Darwin" and file.suffix == ".py")):
             copy(file, app_root / "desktop" / file.name)
     copy_graph_resources(app_root)
@@ -116,7 +127,7 @@ def main():
     if system == "Darwin":
         frameworks = bundle / "Contents" / "Frameworks"
         nested = sorted(path for path in frameworks.iterdir() if path.suffix in (".app", ".framework"))
-        for path in [*nested, binary.with_name("focused-text"), bundle]:
+        for path in [*nested, binary.with_name("focused-text"), binary.with_name("playback-audio"), bundle]:
             subprocess.run(["codesign", "--force", "--sign", "-", "--timestamp=none", str(path)], check=True)
         subprocess.run(["codesign", "--verify", "--deep", "--strict", str(bundle)], check=True)
     output = TARGET.with_name(f"{APP}-{target_name}.tar.gz")

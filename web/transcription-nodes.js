@@ -9,7 +9,7 @@ export const asrOutputs = () => ({ provisional: TEXT, provisionalId: NUMBER, fin
 export const ASR_OUTPUT_GROUPS = [['provisional', 'provisionalId'], ['final', 'finalId']];
 
 // Capture and diagnostics remain source policy, outside the generic runtime.
-class BrowserAudioNode {
+export class BrowserAudioNode {
   inputs = {};
   outputs = { audio: MONO_16KHZ_PCM };
   constructor({ onEnded, onAudio = () => {}, sourceFactory }) {

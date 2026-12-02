@@ -318,3 +318,127 @@ test('shared IfCondition CPU Worker verifies, runs and deletes its pinned Androi
   await page.locator('#delete-model').click();
   await expect(page.locator('#model-status')).toHaveText('Not downloaded');
 });
+
+test('Android authorizes, captures eligible stereo playback in the background, stops and handles revocation', {
+  skip: !serial || process.env.ANDROID_PLAYBACK !== '1', timeout: 120000,
+}, async t => {
+  const { mkdtemp, rm, writeFile } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = await mkdtemp(join(tmpdir(), 'android-playback-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const sdk = process.env.ANDROID_HOME;
+  const androidJar = join(sdk, 'platforms/android-35/android.jar');
+  const build = (tool, ...args) => execFileSync(join(sdk, 'build-tools/35.0.0', tool), args);
+  const manifest = join(dir, 'AndroidManifest.xml');
+  const apk = join(dir, 'fixture.apk');
+  await writeFile(manifest, `<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="fixture.playback">
+    <uses-sdk android:minSdkVersion="34" android:targetSdkVersion="35"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"/>
+    <application android:label="Stereo playback fixture" android:allowAudioPlaybackCapture="true">
+      <activity android:name=".PlaybackFixture" android:exported="true"/>
+      <service android:name=".PlaybackFixture$ReplacementProjection" android:exported="false" android:foregroundServiceType="mediaProjection"/>
+    </application>
+  </manifest>`);
+  execFileSync('javac', ['--release', '17', '-cp', androidJar, '-d', dir, 'tests/android/playback-fixture/PlaybackFixture.java']);
+  build('d8', '--lib', androidJar, '--min-api', '34', '--output', dir,
+    join(dir, 'fixture/playback/PlaybackFixture.class'), join(dir, 'fixture/playback/PlaybackFixture$ReplacementProjection.class'));
+  build('aapt2', 'link', '-I', androidJar, '--manifest', manifest, '-o', apk);
+  execFileSync('zip', ['-q', apk, 'classes.dex'], { cwd: dir });
+  build('apksigner', 'sign', '--ks', join(process.env.HOME, '.android/debug.keystore'),
+    '--ks-pass', 'pass:android', apk);
+  command('install', '-r', apk);
+  t.after(() => command('uninstall', 'fixture.playback'));
+
+  const page = await launch(t);
+  shell('pm', 'grant', app, 'android.permission.RECORD_AUDIO');
+  const entry = await add(page, 'Stereo playback test', graph([
+    node('PlaybackAudio', 'source', 20, 50), node('SpeechToTextMoonshineSmallJa', 'asr', 300, 50),
+    node('TextAccumulator', 'history', 620, 50), node('Display', 'display', 900, 50),
+  ], [edge('source', 'audio', 'asr', 'audio'), edge('asr', 'final', 'history', 'append'),
+    edge('history', 'text', 'display', 'input1')]));
+  // Keep the device capture real and substitute ASR at the model bridge.
+  await page.evaluate(() => {
+    const original = window.AndroidHost;
+    const emit = (name, values) => window.androidEvent(name, JSON.stringify([values]));
+    window.testCapture = { frames: 0, mono: false, stereoSignal: false, microphone: false };
+    const dispatch = window.androidEvent;
+    window.androidEvent = (name, values) => {
+      if (name === 'pcm') window.testCapture.microphone = true;
+      if (name === 'playbackPcm') {
+        const [[, pcm]] = JSON.parse(values);
+        window.testCapture.frames++;
+        window.testCapture.mono ||= atob(pcm).length === 3200;
+      }
+      dispatch(name, values);
+    };
+    Object.defineProperty(window, 'AndroidHost', { configurable: true, value: {
+      request(payload) {
+        const [request, action, args] = JSON.parse(payload);
+        if (action === 'moonshineModel') {
+          emit('reply', [request, { state: 'Ready' }, null]);
+          return;
+        }
+        if (action !== 'moonshine') return original.request(payload);
+        emit('reply', [request, null, null]);
+        const [, worker, , message] = args;
+        const { type, session, sequence } = message;
+        if (type === 'load') emit('moonshine', [worker, { type: 'ready' }]);
+        if (type === 'audio') {
+          const pcm = new Float32Array(Uint8Array.from(atob(message.audio), c => c.charCodeAt(0)).buffer);
+          const power = hz => {
+            let sine = 0, cosine = 0;
+            for (let i = 0; i < pcm.length; i++) {
+              const phase = 2 * Math.PI * hz * i / 16000;
+              sine += pcm[i] * Math.sin(phase);
+              cosine += pcm[i] * Math.cos(phase);
+            }
+            return Math.hypot(sine, cosine) / pcm.length;
+          };
+          window.testCapture.stereoSignal ||= power(440) > .025 && power(880) > .025;
+          emit('moonshine', [worker, { type: 'consumed', session, sequence }]);
+        }
+        if (type === 'stop') {
+          if (window.testCapture.stereoSignal) emit('moonshine', [worker, { type: 'final', session, id: 0, text: 'Stereo fixture heard' }]);
+          emit('moonshine', [worker, { type: 'stopped', session }]);
+        }
+      },
+    } });
+  });
+  await chooseLive(page, entry.id);
+  const start = () => page.locator('#start-live').click();
+  const projectionButton = async pattern => {
+    await expect.poll(() => Boolean(nativeNode(pattern)), { timeout: 15000 }).toBe(true);
+    tapNative(nativeNode(pattern));
+  };
+  const share = /resource-id="android:id\/button1"|text="(?:Start now|Start recording|Share screen)"/i;
+  const activeProjection = () => shell('dumpsys', 'media_projection').includes(app);
+  await start();
+  await projectionButton(/resource-id="android:id\/button2"|text="Cancel"/);
+  await expect.poll(async () => (await view(page)).session.error).toContain('denied or canceled');
+  assert.equal(activeProjection(), false);
+  await start();
+  await projectionButton(share);
+  await phase(page, 'running');
+  assert.match(shell('dumpsys', 'activity', 'services', app), /PlaybackRecordingService/);
+  assert.equal(activeProjection(), true);
+  shell('am', 'start', '-W', '-n', 'fixture.playback/.PlaybackFixture');
+  await expect.poll(() => page.evaluate(() => window.testCapture.stereoSignal), { timeout: 12000 }).toBe(true);
+  assert.deepEqual(await page.evaluate(() => ({ ...window.testCapture, frames: window.testCapture.frames > 0 })),
+    { frames: true, mono: true, stereoSignal: true, microphone: false });
+  shell('am', 'start', '-W', '-n', `${app}/.MainActivity`);
+  await page.locator('#stop-live').click();
+  await phase(page, 'idle');
+  await expect(page.getByRole('tabpanel')).toContainText('Stereo fixture heard');
+  assert.equal(activeProjection(), false);
+
+  await start();
+  await projectionButton(share);
+  await phase(page, 'running');
+  shell('am', 'start', '-W', '-n', 'fixture.playback/.PlaybackFixture', '--ez', 'replaceProjection', 'true', '--activity-clear-top');
+  await projectionButton(share);
+  await phase(page, 'idle');
+  await expect.poll(async () => (await view(page)).session.error).toMatch(/revoked playback capture|stopped capturing playback audio/);
+  await expect.poll(activeProjection).toBe(false);
+});

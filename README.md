@@ -24,15 +24,15 @@ A local-first composable processing system that connects reusable input and proc
 
 ## Current implemented capabilities
 
-Speech-to-text is the most-developed processing capability today. The Chrome extension composes tab/microphone capture → Moonshine streaming recognition → formatting, translation, display or focused text insertion. The standalone pages accept audio files to test each model independently.
+Speech-to-text is the most-developed processing capability today. The Chrome extension composes playback or microphone capture → Moonshine streaming recognition → formatting, translation, display or focused text insertion. The standalone pages accept audio files to test each model independently.
 
 ## Desktop
 
 The standalone [desktop app](docs/desktop.md) runs saved graphs locally on
 Apple Silicon macOS and Linux X11. Its Graph Editor and Live runtime support
-29 shared Nodes, including local CPU/WASM and WebGPU models, Graph Actions,
-audio playback, and reusable Subgraph bundles. Chrome tab audio requires the
-extension. Each app keeps its own graph library and verified model cache.
+the shared Node catalog, including local CPU/WASM and WebGPU models, Graph
+Actions, audio playback, and reusable Subgraph bundles. Each app keeps its own
+graph library and verified model cache.
 See the [desktop guide](docs/desktop.md#graphs-and-models) for model
 requirements, portable graphs, and translation, text processing, and speech
 synthesis examples.
@@ -44,6 +44,17 @@ and later. It includes Graph Library, Graph Editor, Models and Live, plus a
 voice keyboard that commits Japanese Moonshine transcription to editable
 fields. The development APK uses local inference and downloads verified model
 assets on demand. See the [Android build, install and device test guide](docs/android.md).
+
+## Transcribe playback audio
+
+Add **Playback Audio** and connect its `audio` output to Japanese or English
+Moonshine. Connect `final` to `TextAccumulator.append`, then
+`TextAccumulator.text` to `Display.input1`. Start the graph, play a video, and
+read the transcript in **Live**. The same graph captures the authorized tab in
+[Chrome](docs/chrome-extension.md#capture-one-playing-video), system playback on
+[macOS or Linux X11](docs/desktop.md#transcribe-playback-audio), and eligible app
+playback on [Android](docs/android.md#transcribe-playback-audio). Android's
+[build and install guide](docs/android.md#build-and-install) includes the APK commands.
 
 ## Node Playground
 
@@ -156,7 +167,7 @@ composable pipelines
 outputs / derived information
 ```
 
-Future inputs may include files, Web/article text and platform-specific sources alongside today's microphone and tab audio. Configurable text processing already supports summary and extraction prompts. Future processing capabilities may include storage and visualization; these remain architectural examples.
+Future inputs may include files, Web/article text and platform-specific sources alongside today's microphone and playback audio. Configurable text processing already supports summary and extraction prompts. Future processing capabilities may include storage and visualization; these remain architectural examples.
 
 See the [architecture guide](docs/processing-pipeline.md) for conceptual nodes, typed ports and examples that distinguish existing behavior from future composition.
 

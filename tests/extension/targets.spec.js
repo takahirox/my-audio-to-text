@@ -89,7 +89,7 @@ const test = base.extend({
           }
         }
       };
-      const graph = async ({ source = 'ChromeTabAudio', outputs = [], translation = false, live = true } = {}) => {
+      const graph = async ({ source = 'PlaybackAudio', outputs = [], translation = false, live = true } = {}) => {
         await page.evaluate(async ({ source, outputs, translation, live }) => {
           const { defaultGraph, graphNode, edge, GRAPH_KEY } = await import('./graph.js'); const { saveLiveGraphData } = await import('./graph-library.js');
           const graph = defaultGraph(); graph.nodes[0].type = source;
@@ -465,7 +465,7 @@ test('native tab capture and permitted microphone run together; tab navigation d
     const { defaultGraph, graphNode, edge, GRAPH_KEY } = await import('./graph.js'); const { saveLiveGraphData } = await import('./graph-library.js');
     const graph = defaultGraph();
     graph.nodes.push(graphNode('MicrophoneAudio','mic'),graphNode('SpeechToTextMoonshineSmallJa','local-asr'),graphNode('Display','local'),
-      graphNode('ChromeTabAudio','tab-copy'),graphNode('SpeechToTextMoonshineSmallJa','copy-asr'),graphNode('Display','copy-display'),graphNode('TextAccumulator','local-accumulator'),graphNode('TextAccumulator','copy-accumulator'));
+      graphNode('PlaybackAudio','tab-copy'),graphNode('SpeechToTextMoonshineSmallJa','copy-asr'),graphNode('Display','copy-display'),graphNode('TextAccumulator','local-accumulator'),graphNode('TextAccumulator','copy-accumulator'));
     graph.edges.push(edge('mic','audio','local-asr','audio'),edge('local-asr','final','local-accumulator','append'),edge('local-accumulator','text','local','input1'),
       edge('tab-copy','audio','copy-asr','audio'),edge('copy-asr','final','copy-accumulator','append'),edge('copy-accumulator','text','copy-display','input1'));
     await saveLiveGraphData(localStorage, (graph));window.dispatchEvent(new StorageEvent('storage',{key:GRAPH_KEY}));

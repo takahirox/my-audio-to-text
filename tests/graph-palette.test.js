@@ -6,7 +6,7 @@ import { PALETTE_CATEGORIES, NODE_PALETTE_CATEGORIES, groupPaletteEntries } from
 test('every built-in has an explicit Add Node category; new types must be classified', () => {
   assert.deepEqual(Object.keys(NODE_PALETTE_CATEGORIES).sort(), Object.keys(NODE_TYPES).sort());
   const expected = {
-    'Sources / inputs': ['Button', 'ChromeTabAudio', 'MicrophoneAudio', 'Number', 'SelectedText', 'Text'],
+    'Sources / inputs': ['Button', 'MicrophoneAudio', 'Number', 'PlaybackAudio', 'SelectedText', 'Text'],
     'AI Models / Speech Recognition': [
       'SpeechToTextMoonshineMediumEn', 'SpeechToTextMoonshineSmallJa',
     ],
@@ -37,7 +37,7 @@ test('category and label order are independent of registration order and port co
   ];
   assert.deepEqual([...groupPaletteEntries(misleading).keys()], ['AI Models / Text', 'Processors', 'Subgraphs']);
   assert.deepEqual(expected.get('Sources / inputs').map(([, definition]) => definition.label),
-    ['Button', 'Chrome tab audio', 'Microphone audio', 'Number', 'Selected Text', 'Text']);
+    ['Button', 'Microphone audio', 'Number', 'Playback Audio', 'Selected Text', 'Text']);
   assert.deepEqual(expected.get('Processors').map(([, definition]) => definition.label),
     ['Hold', 'Keyed paired text accumulator', 'Keyed text coalesce', 'Keyed text pair', 'Text accumulator', 'Text formatter', 'Text sliding window', 'Text window']);
 });

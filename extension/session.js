@@ -2,7 +2,7 @@ import { graphModelRequirements, prepareGraphModelAssets } from './graph-model-p
 import { microphoneCaptureError } from './media-source.js';
 import { authorizePage, observePageSelection } from './page-target.js';
 import { graphActions, pressGraphButton } from './graph-actions.js';
-import { assertGraph, executableGraph, graphExecutionFingerprint, defaultGraph, hasTranslation, INPUT_TYPES, FIELD_TYPES, ASR_TYPES, NODE_TYPES, SELECTED_TEXT } from './graph.js';
+import { PLAYBACK_AUDIO, assertGraph, executableGraph, graphExecutionFingerprint, defaultGraph, hasTranslation, INPUT_TYPES, FIELD_TYPES, ASR_TYPES, NODE_TYPES, SELECTED_TEXT } from './graph.js';
 import { buildGraph } from './graph-runtime.js';
 import { SpeakerOutputNode } from '../web/speaker-output.js';
 
@@ -161,7 +161,7 @@ export class TabSession {
     const speakers = graph.nodes.filter(node => node.type === 'SpeakerOutput');
     const sources = graph.nodes.filter(n => INPUT_TYPES.includes(n.type));
     const microphones = sources.filter(n => n.type === 'MicrophoneAudio');
-    if (sources.some(node => node.type === 'ChromeTabAudio') && !Number.isInteger(tabId)) {
+    if (sources.some(node => node.type === PLAYBACK_AUDIO) && !Number.isInteger(tabId)) {
       this.update({ error: 'Invoke the toolbar action on the target tab before starting tab capture.' }); return;
     }
     if (microphones.length && !microphoneGesture) { this.update({ tabId, status: 'Microphone selected. Press Start to request browser permission.', prompt: 'Press Start to request microphone permission.' }); return; }
@@ -335,7 +335,7 @@ export class TabSession {
     // resources only after admission to Start; model Nodes remain untouched.
     for (const spec of session.description.nodes) {
       const node = session.pipeline.entries.get(spec.id).node;
-      if (spec.type === 'ChromeTabAudio') node.tabId = session.tabId;
+      if (spec.type === PLAYBACK_AUDIO) node.tabId = session.tabId;
       if (spec.type === 'MicrophoneAudio') node.stream = session.microphoneStreams.get(spec.id);
       if (FIELD_TYPES.includes(spec.type)) node.target = session.outputTarget && { ...session.outputTarget };
     }

@@ -10,6 +10,16 @@ contextBridge.exposeInMainWorld('runtimeHost', {
   display: (id, node, port, item, provisional) => ipcRenderer.send('runtime:display', id, node, port, item, provisional),
   floatingDisplay: (id, nodeId, text) => ipcRenderer.send('runtime:floating-display', id, nodeId, text),
   microphone: id => ipcRenderer.invoke('runtime:microphone', id),
+  playbackStart: id => ipcRenderer.invoke('runtime:playback-start', id),
+  playbackStop: id => ipcRenderer.invoke('runtime:playback-stop', id),
+  onPlaybackAudio: callback => {
+    const listener = (_event, id, pcm) => {
+      try { callback(id, pcm); }
+      finally { ipcRenderer.send('runtime:playback-ack', id); }
+    };
+    ipcRenderer.on('runtime:playback-audio', listener);
+    return () => ipcRenderer.removeListener('runtime:playback-audio', listener);
+  },
   observeSelection: id => ipcRenderer.invoke('runtime:observe-selection', id),
   onSelection: callback => {
     const listener = (_event, update) => callback(update);
