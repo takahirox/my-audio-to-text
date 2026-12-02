@@ -151,8 +151,8 @@ caret offset and can apply the field's native constraints. It skips chunks
 while the focus is unavailable, protected, or unsupported. A browser or
 custom editor may expose text for reading without an editing interface. In
 the Debian X11 fixture, Chromium 156 exposes its tested web fields that way.
-The shortcut starts or stops on key release. Wayland, Windows, mobile and
-system audio capture are outside v1.
+The shortcut starts or stops on key release. The desktop app supports macOS
+and Linux X11. Use Live to [transcribe playback audio](#transcribe-playback-audio).
 
 ## Manual test on macOS
 

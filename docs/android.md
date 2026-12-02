@@ -100,7 +100,7 @@ the notification shade.
 
 ## Node and model support
 
-Android exposes the 29 non-Chrome-tab nodes in the common catalog.
+Android exposes the common graph catalog, including Playback Audio through Live.
 
 | Nodes | Android runtime and coverage |
 | --- | --- |

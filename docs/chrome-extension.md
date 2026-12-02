@@ -147,12 +147,18 @@ valid audio track; the UI shows **No audio signal yet** until nonzero PCM arrive
 
 ### Capture one playing video
 
-Open the video tab and invoke the extension from that tab. In **Live**,
-select a graph with **Playback Audio** → Moonshine and Moonshine
-`final` → Text accumulator → Display. Start the graph and authorize the
-video tab when prompted. Play the video and read the transcript in Live.
-Use **Stop** to finish or **Cancel** to discard pending work. Existing
-version 15 graphs with `ChromeTabAudio` open using the Playback Audio node.
+1. Save a graph that connects **Playback Audio** `audio` to Moonshine
+   `audio`, Moonshine `final` to Text accumulator `append`, and
+   Text accumulator `text` to Display `input1`.
+2. With the video tab active, right-click the extension's toolbar icon and
+   choose the saved graph under **Graphs → Launch**. This toolbar invocation
+   authorizes playback capture for that tab and opens **Live**.
+3. When the models are ready in Live, press **Start** and play the video.
+   Read the transcript in Live. Use **Stop** to finish processing accepted
+   audio and copy any text you want to keep. Close Live to discard pending
+   work and release capture.
+
+Existing version 15 graphs with `ChromeTabAudio` open using the Playback Audio node.
 
 Chrome normally suppresses a captured tab's local playback. The extension
 connects the captured source to the audio destination once to restore audible
