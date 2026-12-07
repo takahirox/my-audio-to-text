@@ -382,8 +382,8 @@ function update(value) {
   if (!android) {
     element('library-shortcut').textContent = value.shortcutError ? 'See Settings' : value.library.shortcut;
     element('accessibility-help').textContent = value.platform === 'darwin'
-      ? 'Enable My Audio to Text in System Settings → Privacy & Security → Device Control and Data Access (Accessibility). Use a supported text field for dictation.'
-      : 'Enable assistive technology in your X11 desktop session and reopen the target application. Use a supported text field for dictation.';
+      ? 'Enable My Audio to Text in System Settings → Privacy & Security → Device Control and Data Access (Accessibility). Dictation pastes at the current focus and skips text when a destination is unavailable.'
+      : 'Enable assistive technology in your X11 desktop session and reopen the target application. Dictation holds text while it waits for a supported input field.';
     const shortcut = element('shortcut');
     if (!shortcut.value || (!value.shortcutError && document.activeElement !== shortcut)) shortcut.value = value.library.shortcut;
     element('shortcut-error').textContent = value.shortcutError;

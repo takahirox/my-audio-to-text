@@ -572,7 +572,8 @@ else {
       },
     });
     target.connect();
-    controller = new DesktopSession({ target, run, focusPollMs: 350, onChange: updateSession, onFloatingDisplay: showFloatingDisplay,
+    controller = new DesktopSession({ platform: process.platform, target, run, focusPollMs: mac ? 0 : 350,
+      onChange: updateSession, onFloatingDisplay: showFloatingDisplay,
       onSelection: update => send(runtime, 'runtime:selection', update), onDisplay: item => {
       displayItems.set(JSON.stringify([item.node, item.port]), item);
       send(management, 'management:display', item);

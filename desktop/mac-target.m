@@ -17,23 +17,18 @@ static NSString *const clipboardChangedError = @"The clipboard changed before Pa
 static NSString *const restoreError = @"Could not restore the clipboard. Voice typing stopped.";
 static const int64_t pasteSettleTime = 250 * NSEC_PER_MSEC;
 
-static id attributeWithStatus(AXUIElementRef element, CFStringRef key, BOOL *queryFailed, AXError *readStatus) {
+static id attribute(AXUIElementRef element, CFStringRef key, BOOL *queryFailed) {
     if (!element || *queryFailed) return nil;
     CFTypeRef value = NULL;
     AXError status = AXUIElementCopyAttributeValue(element, key, &value);
-    if (readStatus) *readStatus = status;
     if (status == kAXErrorSuccess) return CFBridgingRelease(value);
     *queryFailed = status != kAXErrorAttributeUnsupported && status != kAXErrorNoValue &&
         status != kAXErrorNotImplemented;
     return nil;
 }
 
-static id attribute(AXUIElementRef element, CFStringRef key, BOOL *queryFailed) {
-    return attributeWithStatus(element, key, queryFailed, NULL);
-}
-
-static id elementAttribute(AXUIElementRef element, CFStringRef key, BOOL *queryFailed, AXError *status) {
-    id value = attributeWithStatus(element, key, queryFailed, status);
+static id elementAttribute(AXUIElementRef element, CFStringRef key, BOOL *queryFailed) {
+    id value = attribute(element, key, queryFailed);
     if (value && CFGetTypeID((__bridge CFTypeRef)value) != AXUIElementGetTypeID()) {
         *queryFailed = YES;
         return nil;
@@ -44,8 +39,7 @@ static id elementAttribute(AXUIElementRef element, CFStringRef key, BOOL *queryF
 static BOOL allowsPaste(AXUIElementRef field, BOOL *queryFailed) {
     id role = attribute(field, kAXRoleAttribute, queryFailed);
     id subrole = attribute(field, kAXSubroleAttribute, queryFailed);
-    id editable = attribute(field, CFSTR("AXEditable"), queryFailed);
-    BOOL allowed = ![attribute(field, kAXFocusedAttribute, queryFailed) isEqual:@NO] &&
+    return ![attribute(field, kAXFocusedAttribute, queryFailed) isEqual:@NO] &&
         ![role isEqual:(__bridge NSString *)kAXSecureTextFieldSubrole] &&
         ![subrole isEqual:(__bridge NSString *)kAXSecureTextFieldSubrole] &&
         ![role isEqual:(__bridge NSString *)kAXMenuRole] &&
@@ -54,15 +48,7 @@ static BOOL allowsPaste(AXUIElementRef field, BOOL *queryFailed) {
         ![role isEqual:(__bridge NSString *)kAXMenuBarItemRole] &&
         ![attribute(field, kAXEnabledAttribute, queryFailed) isEqual:@NO] &&
         ![attribute(field, CFSTR("AXReadOnly"), queryFailed) isEqual:@YES] &&
-        ![attribute(field, CFSTR("AXProtectedContent"), queryFailed) isEqual:@YES] &&
-        ![editable isEqual:@NO];
-    if (!allowed || [editable isEqual:@YES]) return allowed;
-    // The foreground app can handle Paste without exposing editable AX attributes.
-    return ![role isEqual:(__bridge NSString *)kAXButtonRole] &&
-        ![role isEqual:(__bridge NSString *)kAXStaticTextRole] &&
-        ![role isEqual:@"AXLink"] &&
-        ![role isEqual:(__bridge NSString *)kAXCheckBoxRole] &&
-        ![role isEqual:(__bridge NSString *)kAXRadioButtonRole];
+        ![attribute(field, CFSTR("AXEditable"), queryFailed) isEqual:@NO];
 }
 
 static NSString *token;
@@ -75,7 +61,6 @@ static NSNumber *heldContext;
 static BOOL waitingForRelease;
 static NSString *pendingText;
 static NSNumber *pendingRequest;
-static BOOL pendingRetained;
 static BOOL pasteInFlight;
 static CFAbsoluteTime writeAfter;
 static CFAbsoluteTime nextWaitingNotice;
@@ -96,7 +81,7 @@ static void respond(NSNumber *request, NSString *error) {
     else emitMessage(@{@"request": request});
 }
 
-static void finishWriteWithOutcome(NSString *error, NSString *outcome) {
+static void finishWrite(NSString *error) {
     // Cancellation revokes dispatch immediately. Keep the clipboard available
     // to an already posted Paste, and keep the queue blocked through cleanup.
     if (pasteInFlight) return;
@@ -104,31 +89,22 @@ static void finishWriteWithOutcome(NSString *error, NSString *outcome) {
     pendingRequest = nil;
     pendingText = nil;
     waitingForRelease = NO;
-    if (request && !error && outcome) emitMessage(@{@"request": request, @"outcome": outcome});
-    else if (request) respond(request, error);
+    if (request) respond(request, error);
 }
-
-static void finishWrite(NSString *error) { finishWriteWithOutcome(error, nil); }
 
 static pid_t foregroundPID(void) {
     return NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
 }
 
-static id focusedField(AXUIElementRef application, pid_t pid, BOOL *unverifiedOwner, BOOL *queryFailed, BOOL *missingField) {
+static id focusedField(AXUIElementRef application, pid_t pid, BOOL *unverifiedOwner, BOOL *queryFailed) {
     *unverifiedOwner = NO;
-    if (missingField) *missingField = NO;
-    AXError appStatus = kAXErrorAttributeUnsupported, systemStatus = kAXErrorAttributeUnsupported;
-    id field = elementAttribute(application, kAXFocusedUIElementAttribute, queryFailed, &appStatus);
+    id field = elementAttribute(application, kAXFocusedUIElementAttribute, queryFailed);
     if (field || *queryFailed) return field;
 
     AXUIElementRef system = AXUIElementCreateSystemWide();
-    field = elementAttribute(system, kAXFocusedUIElementAttribute, queryFailed, &systemStatus);
+    field = elementAttribute(system, kAXFocusedUIElementAttribute, queryFailed);
     CFRelease(system);
-    if (!field) {
-        // Treat focus as absent when both AX lookups report no focused element.
-        if (missingField) *missingField = appStatus == kAXErrorNoValue && systemStatus == kAXErrorNoValue;
-        return nil;
-    }
+    if (!field) return nil;
     pid_t owner = 0;
     if (AXUIElementGetPid((__bridge AXUIElementRef)field, &owner) != kAXErrorSuccess) {
         *queryFailed = YES;
@@ -223,7 +199,7 @@ static void pollSelection(void) {
     } else {
         id application = CFBridgingRelease(AXUIElementCreateApplication(pid));
         BOOL unverifiedOwner, queryFailed = NO;
-        id field = focusedField((__bridge AXUIElementRef)application, pid, &unverifiedOwner, &queryFailed, NULL);
+        id field = focusedField((__bridge AXUIElementRef)application, pid, &unverifiedOwner, &queryFailed);
         if (unverifiedOwner || queryFailed) return;
         id element = field;
         // Some read-only document views expose the selection on a container.
@@ -234,7 +210,7 @@ static void pollSelection(void) {
             if (depth == 0) focus = field;
             text = readSelectedText(candidate, &queryFailed);
             if (text || queryFailed) break;
-            element = elementAttribute(candidate, kAXParentAttribute, &queryFailed, NULL);
+            element = elementAttribute(candidate, kAXParentAttribute, &queryFailed);
         }
         if (pid != foregroundPID()) return;
         watchSelection(text ? element : field, pid);
@@ -267,17 +243,17 @@ static pid_t pasteTarget(void) {
         if (pid <= 0) return 0;
         id application = CFBridgingRelease(AXUIElementCreateApplication(pid));
         BOOL queryFailed = NO;
-        BOOL unverifiedOwner, latestUnverifiedOwner, missingField, latestMissingField;
-        id field = focusedField((__bridge AXUIElementRef)application, pid, &unverifiedOwner, &queryFailed, &missingField);
+        BOOL unverifiedOwner, latestUnverifiedOwner;
+        id field = focusedField((__bridge AXUIElementRef)application, pid, &unverifiedOwner, &queryFailed);
         if (queryFailed) return 0;
         if (unverifiedOwner) continue;
-        BOOL allowed = !missingField && allowsPaste((__bridge AXUIElementRef)field, &queryFailed);
+        BOOL allowed = allowsPaste((__bridge AXUIElementRef)field, &queryFailed);
         if (queryFailed) return 0;
-        id latest = focusedField((__bridge AXUIElementRef)application, pid, &latestUnverifiedOwner, &queryFailed, &latestMissingField);
+        id latest = focusedField((__bridge AXUIElementRef)application, pid, &latestUnverifiedOwner, &queryFailed);
         if (queryFailed) return 0;
         // Unsupported metadata still lets the foreground app handle Paste.
         if (!latestUnverifiedOwner &&
-            foregroundPID() == pid && (field == latest || [field isEqual:latest])) return allowed && !latestMissingField ? pid : 0;
+            foregroundPID() == pid && (field == latest || [field isEqual:latest])) return allowed ? pid : 0;
     }
     return 0;
 }
@@ -363,9 +339,8 @@ static NSString *restoreClipboard(NSPasteboard *board, NSInteger generation, NSA
 
 static void pasteText(void) {
     NSString *error = permissionFailure();
-    // Probe queued retries before they stage the clipboard while focus is unavailable.
-    if (error || IsSecureEventInputEnabled() || foregroundPID() <= 0 || (pendingRetained && !pasteTarget())) {
-        finishWriteWithOutcome(error, @"unavailable");
+    if (error || IsSecureEventInputEnabled() || foregroundPID() <= 0) {
+        finishWrite(error);
         return;
     }
 
@@ -426,7 +401,7 @@ static void pasteText(void) {
     if (!posted) {
         NSString *cleanupError = restoreClipboard(board, generation, snapshot);
         if (!error && !cleanupError && waitForModifiers) writeAfter = CFAbsoluteTimeGetCurrent() + 0.08;
-        else finishWriteWithOutcome(cleanupError ?: error, @"unavailable");
+        else finishWrite(cleanupError ?: error);
         return;
     }
 
@@ -570,7 +545,6 @@ static void handle(NSDictionary *message) {
     } else if ([action isEqualToString:@"insert"] && [id isEqual:token] && !pendingRequest) {
         pendingRequest = request;
         pendingText = message[@"text"];
-        pendingRetained = [message[@"retained"] isEqual:@YES];
         waitingForRelease = YES;
         insertWhenReleased();
     } else {

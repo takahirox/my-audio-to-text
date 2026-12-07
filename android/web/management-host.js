@@ -109,6 +109,7 @@ const runtime = createGraphRuntime({
 });
 
 const session = new DesktopSession({
+  platform: 'android',
   target: {
     async request(action, id, text) {
       if (action === 'insert') {

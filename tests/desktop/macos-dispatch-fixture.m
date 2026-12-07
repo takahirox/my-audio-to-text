@@ -15,7 +15,8 @@ static pid_t systemFieldPID;
 static BOOL trusted = YES, canPost = YES;
 static BOOL secureInput, protectedField, disabledField, readOnly, notEditable;
 static BOOL modifiers, noField, systemField, noRole, menu, button, missingField;
-static BOOL appFieldNoValue, selectionRange, valueNotSettable;
+static BOOL appFieldNoValue, protectedContent, valueNotSettable;
+static NSString *fieldRole;
 static CGEventFlags postedModifiers;
 static BOOL failSnapshot, failStage, failRestore, copyAfterStage, pauseAfterStage;
 static BOOL switchDuringProtection, switchLayoutAfterStage;
@@ -101,7 +102,7 @@ static AXError copyAttribute(AXUIElementRef element, CFStringRef attribute, CFTy
         if (object == systemElement ? systemField : !noField) result = fields[focused];
     } else if ([key isEqual:@"AXRole"] && !noRole) {
         if (button) result = @"AXButton";
-        else result = menu ? @"AXMenuItem" : @"AXTextArea";
+        else result = menu ? @"AXMenuItem" : fieldRole ?: @"AXTextArea";
     }
     else if ([key isEqual:@"AXSubrole"]) {
         // Move focus after the post-staging identity and AXFocused reads.
@@ -115,12 +116,7 @@ static AXError copyAttribute(AXUIElementRef element, CFStringRef attribute, CFTy
     else if ([key isEqual:@"AXFocused"]) result = @(object == fields[focused]);
     else if ([key isEqual:@"AXReadOnly"] && readOnly) result = @YES;
     else if ([key isEqual:@"AXEditable"] && notEditable) result = @NO;
-    else if ([key isEqual:@"AXSelectedTextRange"] && selectionRange) {
-        NSRange selected = editors[focused].selectedRange;
-        CFRange range = CFRangeMake(selected.location, selected.length);
-        *value = AXValueCreate(kAXValueCFRangeType, &range);
-        return kAXErrorSuccess;
-    }
+    else if ([key isEqual:@"AXProtectedContent"] && protectedContent) result = @YES;
     else if ([key isEqual:@"AXSelectedText"]) {
         selectionReads++;
         if (!button) result = fixtureSelection;
@@ -321,7 +317,8 @@ static void handleFixture(NSDictionary *message) {
     if (options[@"axFailure"]) axFailure = options[@"axFailure"];
     if (options[@"selection"]) fixtureSelection = options[@"selection"];
     if (options[@"editorEditable"]) editors[0].editable = [options[@"editorEditable"] boolValue];
-    if (options[@"selectionRange"]) selectionRange = [options[@"selectionRange"] boolValue];
+    if (options[@"fieldRole"]) fieldRole = options[@"fieldRole"];
+    if (options[@"protectedContent"]) protectedContent = [options[@"protectedContent"] boolValue];
     if (options[@"valueNotSettable"]) valueNotSettable = [options[@"valueNotSettable"] boolValue];
     if (options[@"failSnapshot"]) failSnapshot = [options[@"failSnapshot"] boolValue];
     if (options[@"failStage"]) failStage = [options[@"failStage"] boolValue];
