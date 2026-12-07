@@ -133,10 +133,10 @@
           }
           owner.discard = discard;
           owner.delivery = new Delivery(null, () => !disposed && output === owner, delivery => {
-            const pending = !!delivery.pending.length;
+            const pendingDelivery = !!delivery.nextPending;
             // A field can become writable while staying focused. Sample only
             // with retryable text pending; wake still enforces target authorization.
-            if (owner.listeners.signal.aborted || delivery.pending[0]?.outcome !== 'not-inserted') stopEligibilityCheck();
+            if (owner.listeners.signal.aborted || !pendingDelivery) stopEligibilityCheck();
             else if (eligibilityTimer === undefined) {
               let previous = eligibleFocus();
               eligibilityTimer = setInterval(() => {
@@ -146,11 +146,11 @@
                 if (becameEligible) void delivery.wake();
               }, 250);
             }
-            if (pending !== waiting) {
-              waiting = pending;
+            if (pendingDelivery !== waiting) {
+              waiting = pendingDelivery;
               post({ event: 'output-waiting', waiting });
             }
-            if (!pending) { recovery?.remove(); recovery = null; return; }
+            if (!delivery.pending.length) { recovery?.remove(); recovery = null; return; }
             recovery ||= LocalTextInsertion.recoveryView(delivery, () => delivery.owner.element, () => {
               if (delivery.finishing) discard();
             });

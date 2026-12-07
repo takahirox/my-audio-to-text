@@ -56,7 +56,7 @@ async function recovery(page, label) {
         const button = [...this.querySelectorAll('button')].find(button => button.textContent === label);
         const rect = button?.getBoundingClientRect();
         return { text: this.querySelector('textarea').value, status: this.querySelector('[role=status]').textContent,
-          retryHidden: this.querySelector('button').hidden,
+          retryHidden: this.querySelector('button').hidden, retryDisabled: this.querySelector('button').disabled,
           point: rect && { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 } };
       }`, arguments: [{ value: label }],
     });
@@ -437,11 +437,13 @@ test('toolbar focus wakeups never replay ambiguous edits and disconnect discards
       event.target.value = 'reconciled';
     }, { once: true }));
     expect(await append(page, 0, ' uncertain')).toMatchObject({ outcome: 'ambiguous' });
-    await append(page, 1, ' pending');
+    await page.locator('#secret').click();
+    expect(await append(page, 1, ' pending')).toMatchObject({ outcome: 'not-inserted' });
     await page.locator('#second').click();
+    await expect(page.locator('#second')).toHaveValue('notes pending');
+    await expect.poll(async () => (await recovery(page)).retryDisabled).toBe(true);
     await recovery(page, 'Review text');
-    expect((await recovery(page)).text).toBe(' uncertain pending');
-    await expect(page.locator('#second')).toHaveValue('notes');
+    expect((await recovery(page)).text).toBe(' uncertain');
     await page.evaluate(() => disconnectOutput());
     await expect(page.locator('[data-local-text-recovery]')).toHaveCount(0);
     await page.locator('#first').click();
@@ -449,5 +451,44 @@ test('toolbar focus wakeups never replay ambiguous edits and disconnect discards
     await page.evaluate(() => { connectOutput(); return command('output'); });
     await append(page, 0, ' fresh');
     await expect(page.locator('#first')).toHaveValue('reconciled fresh');
+  } finally { await page.close(); }
+});
+
+for (const stop of [false, true]) test(`toolbar ${stop ? 'Stop' : 'focus'} drains known text after an interrupted buffered edit`, async () => {
+  const page = await fixture();
+  const first = page.locator('#first'), second = page.locator('#second'), secret = page.locator('#secret');
+  try {
+    await page.evaluate(() => { window.outputEvent = event => { window.waiting = event.waiting; }; });
+    await first.click();
+    expect(await append(page, 0, ' A')).toMatchObject({ inserted: true });
+    await secret.click();
+    expect(await append(page, 1, ' B')).toMatchObject({ outcome: 'not-inserted' });
+    expect(await append(page, 2, ' C')).toMatchObject({ outcome: 'not-inserted' });
+    expect(await append(page, 3, ' D')).toMatchObject({ outcome: 'not-inserted' });
+    await first.evaluate(element => {
+      element.addEventListener('beforeinput', () => document.querySelector('#secret').focus(), { once: true });
+    });
+    await first.click();
+    await expect.poll(async () => (await recovery(page)).status).toContain('Insertion uncertain');
+    await expect(secret).toBeFocused();
+    await expect(secret).toHaveValue('');
+    await expect(first).toHaveValue('manual A');
+
+    if (stop) await second.evaluate(element => { element.readOnly = true; });
+    await second.click();
+    if (stop) {
+      await second.evaluate(element => {
+        element.readOnly = false;
+        return command('stop');
+      });
+    }
+    await expect(second).toHaveValue('notes C D');
+    await expect.poll(() => page.evaluate(() => waiting)).toBe(false);
+    if (!stop) {
+      expect(await append(page, 4, ' E')).toMatchObject({ inserted: true });
+      await expect(second).toHaveValue('notes C D E');
+    }
+    await recovery(page, 'Review text');
+    expect(await recovery(page)).toMatchObject({ text: ' B', retryHidden: stop, retryDisabled: true });
   } finally { await page.close(); }
 });

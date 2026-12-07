@@ -204,8 +204,8 @@
     } catch (error) { return textDispatched || input || changed || observer.takeRecords().length ? ambiguous('Insertion could not be confirmed.') : notInserted(error.message); }
     finally { observer.disconnect(); element.removeEventListener('input', onInput); }
   }
-  // Queues are owned by a single authorized output session. A failed head blocks
-  // later segments. Ambiguous edits are never retried, including by Retry.
+  // Each authorized session retains ambiguous edits for manual review.
+  // Only known-undelivered segments participate in the delivery FIFO.
   class Delivery {
     constructor(element, authorized, onChange = () => {}, options) {
       this.owner = { element }; this.authorized = authorized; this.onChange = onChange; this.options = options;
@@ -237,15 +237,16 @@
       this.pending.push(item); this.chars += text.length;
       // A drain can outlast the output RPC timeout. Acknowledge retained text
       // immediately while the serialized editor handles the older segments.
-      if (this.pending[0] !== item || this.retrying) {
-        this.onChange(this); return Promise.resolve(notInserted('Text retained; earlier delivery or recovery is pending.'));
+      if (this.nextPending !== item || this.retrying) {
+        this.onChange(this); return Promise.resolve(notInserted('Text retained; earlier delivery is pending.'));
       }
       return this.run(async () => {
-        if (this.pending[0] !== item) { this.onChange(this); return notInserted('Delivery paused; earlier text needs recovery.'); }
+        if (this.nextPending !== item) { this.onChange(this); return notInserted('Delivery paused; earlier text needs recovery.'); }
         this.selectTarget(this.options?.focusedTarget?.());
         return this.deliver(item);
       });
     }
+    get nextPending() { return this.pending.find(item => item.outcome === 'not-inserted'); }
     run(task) { const result = this.chain.then(task); this.chain = result.catch(() => {}); return result; }
     selectTarget(element) {
       if (element && element !== this.owner.element) this.owner = { element };
@@ -260,7 +261,7 @@
       finally { this.delivering = false; }
       if (this.disposed || revision !== this.revision) return result;
       item.outcome = result.outcome; item.reason = result.skipped;
-      if (result.inserted) { this.pending.shift(); this.chars -= item.text.length; }
+      if (result.inserted) { this.pending.splice(this.pending.indexOf(item), 1); this.chars -= item.text.length; }
       this.onChange(this); return result;
     }
     retry(element) {
@@ -277,23 +278,28 @@
     }
     async drain() {
       try { saveCaret(this.owner); } catch (error) { return notInserted(error.message); }
-      while (this.pending[0]?.outcome === 'not-inserted') {
-        const result = await this.deliver(this.pending[0], true);
+      let item;
+      while ((item = this.nextPending)) {
+        const result = await this.deliver(item, true);
         if (!result.inserted) return result;
       }
-      return this.pending.length ? ambiguous('Review the uncertain edit before continuing.') : { inserted: true };
+      return this.pending.length ? ambiguous('Review the uncertain edit.') : { inserted: true };
     }
-    drainFocused() {
-      if (this.disposed || this.pending[0]?.outcome !== 'not-inserted' || !document.hasFocus()) return;
-      const element = active();
-      if (!editable(element) || !this.authorized(element)) return;
-      const target = this.options?.focusedTarget ? this.options.focusedTarget() : this.owner.element;
-      if (element !== target) return;
-      this.selectTarget(element);
-      return this.drain();
+    async drainFocused() {
+      while (!this.disposed && this.nextPending && document.hasFocus()) {
+        const element = active();
+        if (!editable(element) || !this.authorized(element)) return;
+        const target = this.options?.focusedTarget ? this.options.focusedTarget() : this.owner.element;
+        if (element !== target) return;
+        this.selectTarget(element);
+        const result = await this.drain();
+        // Recheck focus and authorization if the editor changed or an
+        // uncertain segment moved out of the delivery FIFO.
+        if (result.outcome !== 'ambiguous' && active() === element) return;
+      }
     }
     wake() {
-      if (this.finishing || this.disposed || this.pending[0]?.outcome !== 'not-inserted' || !document.hasFocus()) return;
+      if (this.finishing || this.disposed || !this.nextPending || !document.hasFocus()) return;
       const element = active();
       if (!editable(element)) return;
       this.wakeTarget = element;
@@ -391,7 +397,7 @@
     host.update = () => {
       const uncertain = delivery.pending.some(item => item.outcome === 'ambiguous');
       retry.hidden = !!delivery.finishing;
-      retry.disabled = uncertain || retry.hidden;
+      retry.disabled = !delivery.nextPending || retry.hidden;
       retry.textContent = delivery.owner.element ? 'Retry in original field' : 'Retry in selected field';
       const message = uncertain ? 'Insertion uncertain. Review text before copying.'
         : delivery.finishing ? 'Stopped. Review or copy retained text.'

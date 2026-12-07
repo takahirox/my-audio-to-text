@@ -530,10 +530,12 @@ public DOM APIs, and a later application rewrite can still invalidate an edit.
 Native setters do not reliably integrate with browser Undo stacks.
 
 Undelivered TEXT stays in a session-local ordered queue with a limit of 128
-segments or 1,000,000 UTF-16 code units. An uncertain edit pauses the queue for
-review. When the queue fills, the output reports that additional text could
-not be retained and recording continues. Both routes keep remaining text for
-manual review and copy after Stop in the authorized document. Navigation, OFF
+segments or 1,000,000 UTF-16 code units. Uncertain edits stay in the recovery
+panel for manual review. The queue continues to deliver definitely uninserted
+text in order when an authorized field is usable. When the queue fills, the
+output reports that additional text could not be retained and recording
+continues. Both routes keep remaining text for manual review and copy after
+Stop in the authorized document. Navigation, OFF
 and security invalidation release the affected session and its recovery data.
 
 A contextual recovery panel appears when text is retained. During the session,

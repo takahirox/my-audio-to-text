@@ -149,7 +149,9 @@
     // before the next layout check.
     if (session?.delivery === delivery) session.fieldUnavailable ||= !editable(session.element);
     recoveryView.update();
-    if (status) status.textContent = session ? 'Waiting for the original input field.' : 'Stopped · text retained for review.';
+    if (status) status.textContent = session
+      ? delivery.nextPending ? 'Waiting for the original input field.' : 'Insertion uncertain. Review retained text.'
+      : 'Stopped · text retained for review.';
   }
   function removeWidget() { closeMenu(); host?.remove(); host = button = status = null; if (!session) target = null; }
   function closeMenu(restore = false) {

@@ -562,6 +562,25 @@ test('macOS clipboard paste', async t => {
     await controller.stop();
   });
 
+  await t.test('keeps buffered text for Stop recovery in a selectable read-only text area', async t => {
+    const { controller, configure, start } = dispatchFixture(t, tool);
+    const id = await start();
+    await configure({ button: true });
+    await controller.insert(id, 'buffered text');
+    assert.equal(controller.state.waitingForInput, true);
+
+    await configure({ button: false, editorEditable: false, editorValueMetadata: true });
+    const stopped = controller.stop();
+    await eventually(async () => !controller.current || (await configure()).keyDowns > 0,
+      'Stop neither finished nor dispatched a Paste');
+    const state = await configure();
+    assert.equal(state.keyDowns, 0);
+    await stopped;
+    assert.equal(state.text, 'left|right');
+    assert.deepEqual(state.clipboard, originalClipboard);
+    assert.equal(controller.state.retainedText, 'buffered text');
+  });
+
   await t.test('polls only pending text and resumes an interrupted drain without a new value', async t => {
     const { controller, configure, dispatched, start } = dispatchFixture(t, tool, 25);
     const id = await start();
@@ -573,7 +592,7 @@ test('macOS clipboard paste', async t => {
     assert.equal(blocked.keyDowns, 0);
     assert.deepEqual(blocked.clipboard, originalClipboard);
 
-    await configure({ button: false, focused: 1 });
+    await configure({ button: false, focused: 1, editorValueMetadata: true });
     await dispatched(1);
     await configure({ advance: 250, menu: true });
     await eventually(() => !controller.current.drain, 'The drain did not pause at the menu');

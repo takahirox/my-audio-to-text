@@ -65,6 +65,17 @@ static BOOL allowsPaste(AXUIElementRef field, BOOL retained, BOOL *queryFailed) 
     // Ordinary native paste also works in apps with incomplete AX metadata.
     // Releasing buffered text needs a field with some evidence of text editing.
     if (!retained) return YES;
+    if (!field || *queryFailed) return NO;
+    // Selectable read-only text views can have both a text role and a selection.
+    Boolean valueSettable = false;
+    AXError status = AXUIElementIsAttributeSettable(field, kAXValueAttribute, &valueSettable);
+    if (status == kAXErrorSuccess) {
+        if (!valueSettable) return NO;
+    } else if (status != kAXErrorAttributeUnsupported && status != kAXErrorNoValue &&
+               status != kAXErrorNotImplemented) {
+        *queryFailed = YES;
+        return NO;
+    }
     return [role isEqual:(__bridge NSString *)kAXTextFieldRole] ||
         [role isEqual:(__bridge NSString *)kAXTextAreaRole] ||
         [role isEqual:(__bridge NSString *)kAXComboBoxRole] ||
