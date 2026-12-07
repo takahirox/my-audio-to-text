@@ -562,6 +562,31 @@ test('macOS clipboard paste', async t => {
     await controller.stop();
   });
 
+  await t.test('buffers the first chunk for Stop recovery in a selectable read-only text area', async t => {
+    const { controller, configure, start } = dispatchFixture(t, tool);
+    await configure({ editorEditable: false, editorValueMetadata: true });
+    const id = await start();
+    assert.ok(id);
+    assert.equal(controller.state.waitingForInput, false);
+
+    const text = '  東京🙂\nfirst chunk  ';
+    const pending = controller.insert(id, text);
+    await eventually(async () => controller.state.waitingForInput || (await configure()).keyDowns > 0,
+      'The helper neither buffered nor dispatched the first chunk');
+    await configure({ advance: 250 });
+    await pending;
+    const waiting = controller.state.waitingForInput;
+    await controller.stop();
+
+    const state = await configure();
+    assert.deepEqual({ pastes: state.keyDowns, editor: state.text, recovery: controller.state.retainedText },
+      { pastes: 0, editor: 'left|right', recovery: text });
+    assert.equal(waiting, true);
+    assert.deepEqual(state.clipboard, originalClipboard);
+    assert.equal(controller.state.phase, 'idle');
+    assert.equal(controller.state.error, '');
+  });
+
   await t.test('keeps buffered text for Stop recovery in a selectable read-only text area', async t => {
     const { controller, configure, start } = dispatchFixture(t, tool);
     const id = await start();
