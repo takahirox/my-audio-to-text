@@ -364,7 +364,7 @@ async function committedText(app) {
   return text => runtime.evaluate(chunk => window.runtimeHost.insert(window.testSession, chunk), text);
 }
 
-test('packaged app skips a stalled GTK target and keeps delivering in the same session', { timeout: 60000 }, async t => {
+test('packaged app retains text while GTK stalls and flushes when a responsive editor gains focus', { timeout: 60000 }, async t => {
   const dir = await mkdtemp(join(tmpdir(), 'desktop-x11-stall-'));
   t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10 }));
   const { app, page, phase, view } = await launch(t);
@@ -380,12 +380,14 @@ test('packaged app skips a stalled GTK target and keeps delivering in the same s
 
   assert.ok(stalled.process.kill('SIGSTOP'));
   try {
-    await commit('skip stalled target');
-    assert.equal((await view()).session.phase, 'running');
+    await commit('waiting ');
+    assert.equal((await view()).session.waitingForInput, true);
+    await commit('text');
     await activate(native.id);
-    await commit('next');
-    await eventually(() => native.get().values[1] === 'left|nextright',
-      'The next chunk did not reach the responsive editor');
+    await eventually(() => native.get().values[1] === 'left|waiting textright',
+      'The retained chunks did not reach the responsive editor');
+    await commit(' next');
+    await eventually(() => native.get().values[1] === 'left|waiting text nextright', 'Normal delivery did not resume');
     assert.equal((await view()).session.phase, 'running');
   } finally {
     stalled.process.kill('SIGCONT');
@@ -396,7 +398,7 @@ test('packaged app skips a stalled GTK target and keeps delivering in the same s
   assert.deepEqual(stalled.get().values, initial);
 });
 
-test('packaged app follows GTK focus and skips protected controls during a session', { timeout: 60000 }, async t => {
+test('packaged app buffers at protected GTK controls and preserves editor constraints', { timeout: 60000 }, async t => {
   const dir = await mkdtemp(join(tmpdir(), 'desktop-gtk-limits-'));
   t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10 }));
   const { app, page, phase, view } = await launch(t);
@@ -415,13 +417,14 @@ test('packaged app follows GTK focus and skips protected controls during a sessi
   await focus('ctrl+Tab', 2);
   await trigger(native.id);
   await phase('running');
-  await commit('skip password');
+  await commit('ab');
+  assert.equal((await view()).session.waitingForInput, true);
   await focus('Tab', 3, 'Home', 'Right');
-  await commit('abcdef');
+  await eventually(() => native.get().values[3] === 'xaby', 'The eligible field did not receive buffered text');
   await focus('Tab', 4);
-  await commit('skip locked text');
-  await focus('ctrl+Tab', 5);
   await commit('abcdef');
+  await focus('ctrl+Tab', 5);
+  await eventually(() => native.get().constrained === 'left|abright', 'The constrained editor did not receive buffered text');
 
   assert.equal((await view()).session.phase, 'running');
   assert.equal(x('getwindowfocus'), native.id);
@@ -487,7 +490,7 @@ test('packaged X11 shortcut observes GTK read-only selection and keeps it for Li
   assert.equal(native.get().values[0], initial);
 });
 
-test('packaged app skips unsupported Chromium targets and follows focus back to an editor', { timeout: 90000 }, async t => {
+test('packaged app buffers at unsupported Chromium targets and follows focus back to an editor', { timeout: 90000 }, async t => {
   const dir = await mkdtemp(join(tmpdir(), 'desktop-browser-focus-'));
   t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10 }));
   const { app, page, phase, view } = await launch(t);
@@ -505,7 +508,7 @@ test('packaged app skips unsupported Chromium targets and follows focus back to 
 
   for (const target of ['notes', 'readonly', 'password']) {
     const before = await chromium.focus(target);
-    await commit('skip unsupported target');
+    await commit('hold ');
     const report = chromium.get().report;
     const { focus, caret, values: currentValues, edits, submits } = await eventually(() => {
       const current = chromium.get();
@@ -519,8 +522,9 @@ test('packaged app skips unsupported Chromium targets and follows focus back to 
 
   await activate(native.id);
   await eventually(() => native.get().focus === 1, 'Mousepad did not regain field focus');
+  await eventually(() => native.get().values[1] === 'left|hold hold hold right', 'The pending text did not reach Mousepad on focus');
   await commit('東京🙂');
-  await eventually(() => native.get().values[1] === 'left|東京🙂right', 'The next chunk did not reach Mousepad');
+  await eventually(() => native.get().values[1] === 'left|hold hold hold 東京🙂right', 'The next chunk did not reach Mousepad');
   assert.equal((await view()).session.phase, 'running');
   await trigger(native.id);
   await phase('idle');

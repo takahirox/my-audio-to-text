@@ -26,6 +26,7 @@ async function fixture() {
       onDisconnect: { addListener(listener) { window.disconnectOutput = listener; } },
       onMessage: { addListener(listener) { receive = listener; } },
       postMessage(message) {
+        if (message.event) { window.outputEvent?.(message); return; }
         const { resolve, reject } = replies.get(message.request); replies.delete(message.request);
         if (message.error) reject(Error(message.error)); else resolve(message.result);
       },
@@ -55,6 +56,7 @@ async function recovery(page, label) {
         const button = [...this.querySelectorAll('button')].find(button => button.textContent === label);
         const rect = button?.getBoundingClientRect();
         return { text: this.querySelector('textarea').value, status: this.querySelector('[role=status]').textContent,
+          retryHidden: this.querySelector('button').hidden,
           point: rect && { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 } };
       }`, arguments: [{ value: label }],
     });
@@ -79,14 +81,9 @@ for (const replace of [true, false]) test(`programmatic focus ${replace ? 'after
     await expect(page.locator('#first')).toHaveValue(replace ? 'replacement' : 'manual one');
     await expect(page.locator('#second')).toHaveValue('notes');
     await recovery(page, 'Review text'); expect((await recovery(page)).text).toBe(' two three');
-    if (replace) {
-      await page.locator('#first').click(); await recovery(page, 'Retry in original field');
-      await expect(page.locator('#first')).toHaveValue('replacement');
-      expect((await recovery(page)).status).toContain('Replacement fields require a new session');
-    } else {
-      await page.locator('#first').click(); await recovery(page, 'Retry in original field');
-      await expect(page.locator('#first')).toHaveValue('manual one two three');
-    }
+    await page.locator(replace ? '#first' : '#second').click();
+    await expect(page.locator(replace ? '#first' : '#second')).toHaveValue((replace ? 'replacement' : 'notes') + ' two three');
+    await expect(page.locator('[data-local-text-recovery]')).toHaveCount(0);
   } finally { await page.close(); }
 });
 
@@ -101,26 +98,21 @@ test('deliberate pointer and keyboard field selections still route later success
   } finally { await page.close(); }
 });
 
-for (const keyboard of [false, true]) test(`initial targetless text is retained in order until explicit ${keyboard ? 'keyboard' : 'pointer'} recovery`, async () => {
+for (const keyboard of [false, true]) test(`initial targetless text drains in order on ${keyboard ? 'keyboard' : 'pointer'} focus`, async () => {
   const page = await fixture();
   try {
     expect(await append(page, 0, ' one')).toMatchObject({ outcome: 'not-inserted' });
     await expect(page.locator('[data-local-text-recovery]')).toBeVisible();
-    await page.locator('#second').click();
     expect(await append(page, 1, ' two')).toMatchObject({ outcome: 'not-inserted' });
     expect(await append(page, 0, ' one')).toEqual({ duplicate: true });
     await expect(page.locator('#second')).toHaveValue('notes');
     await recovery(page, 'Review text'); expect((await recovery(page)).text).toBe(' one two');
     // Unsupported targets cannot authorize recovery or consume the queue.
-    await page.locator('#secret').click(); await recovery(page, 'Retry in selected field');
+    await page.locator('#secret').click();
     expect((await recovery(page)).text).toBe(' one two');
     await expect(page.locator('#secret')).toHaveValue('');
-    await page.locator('#second').click();
-    if (keyboard) {
-      await page.locator('#secret').evaluate(element => { element.tabIndex = -1; });
-      // The revealed review textarea precedes Retry in keyboard order.
-      await page.keyboard.press('Tab'); await page.keyboard.press('Tab'); await page.keyboard.press('Enter');
-    } else await recovery(page, 'Retry in selected field');
+    if (keyboard) await page.keyboard.press('Shift+Tab');
+    else await page.locator('#second').click();
     await expect(page.locator('#second')).toHaveValue('notes one two');
     await expect(page.locator('[data-local-text-recovery]')).toHaveCount(0);
     expect(await append(page, 1, ' two')).toEqual({ duplicate: true });
@@ -129,7 +121,7 @@ for (const keyboard of [false, true]) test(`initial targetless text is retained 
   } finally { await page.close(); }
 });
 
-test('actual toolbar output preserves bounded recovery on overflow until explicit Stop closes the connection', async () => {
+test('actual toolbar Stop keeps bounded text available only for manual recovery', async () => {
   const page = await fixture();
   try {
     await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
@@ -138,7 +130,7 @@ test('actual toolbar output preserves bounded recovery on overflow until explici
       window.states = []; window.outputDisconnects = 0; window.context = { signal: new AbortController().signal };
       window.node = new OutputModule.FocusedInputTextOutputNode({
         target: { tabId: 42, documentId: 'fixture', label: 'Fixture' }, onState: (...state) => states.push(state),
-        connectionFactory: () => ({ request: command, close() { outputDisconnects++; disconnectOutput(); } }),
+        connectionFactory: (_, onEvent) => { window.outputEvent = onEvent; return { request: command, close() { outputDisconnects++; disconnectOutput(); } }; },
       });
       await node.start(context);
       for (let sequence = 0; sequence < 128; sequence++) await node.receive('text', 'x', context);
@@ -152,7 +144,11 @@ test('actual toolbar output preserves bounded recovery on overflow until explici
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('x'.repeat(128));
     await page.evaluate(() => node.stop());
     expect(await page.evaluate(() => outputDisconnects)).toBe(1);
-    await expect(page.locator('[data-local-text-recovery]')).toHaveCount(0);
+    await expect(page.locator('[data-local-text-recovery]')).toBeVisible();
+    await page.locator('#first').click();
+    expect((await recovery(page)).retryHidden).toBe(true);
+    await expect(page.locator('#first')).toHaveValue('manual');
+    expect((await recovery(page)).text).toBe('x'.repeat(128));
     await page.locator('#first').click(); await page.evaluate(() => { connectOutput(); return command('output'); });
     expect(await append(page, 0, ' fresh')).toMatchObject({ inserted: true });
     await expect(page.locator('#first')).toHaveValue('manual fresh');
@@ -161,7 +157,7 @@ test('actual toolbar output preserves bounded recovery on overflow until explici
   } finally { await page.close(); }
 });
 
-test('incoming toolbar output is acknowledged during a Retry longer than the real RPC timeout and remains recoverable', async () => {
+test('incoming toolbar output is acknowledged during a focus drain longer than the real RPC timeout', async () => {
   const page = await fixture();
   const segments = Array.from({ length: 100 }, (_, index) => ` [${index}]`);
   const incoming = ' incoming';
@@ -197,7 +193,7 @@ test('incoming toolbar output is acknowledged during a Retry longer than the rea
       };
       document.querySelector('#first').addEventListener('beforeinput', rejectLast);
     }, segments);
-    await page.locator('#first').click(); await recovery(page, 'Retry in selected field');
+    await page.locator('#first').click();
     await expect.poll(() => page.evaluate(() => retryAttempts)).toBeGreaterThan(0);
     const receipt = await page.evaluate(async text => {
       const started = performance.now();
@@ -207,7 +203,8 @@ test('incoming toolbar output is acknowledged during a Retry longer than the rea
     expect(receipt).toMatchObject({ failed: false, closed: 0 });
     expect(receipt.elapsed).toBeLessThan(2000);
     expect(receipt.attempts).toBeLessThan(100);
-    await expect.poll(async () => (await recovery(page)).status, { timeout: 20000 }).toContain('rejected insertion');
+    await expect.poll(() => page.evaluate(() => retryAttempts), { timeout: 20000 }).toBe(100);
+    await expect.poll(async () => (await recovery(page)).status).toContain('Waiting for an input field');
     expect(await page.evaluate(() => performance.now() - retryStarted)).toBeGreaterThan(10000);
     expect(await page.evaluate(() => ({ failed: !!node.failed, closed: outputDisconnects, attempts: retryAttempts })))
       .toEqual({ failed: false, closed: 0, attempts: 100 });
@@ -235,5 +232,50 @@ test('targetless recovery remains visible and usable on a long page', async () =
     expect(bounds.y + bounds.height).toBeLessThanOrEqual(page.viewportSize().height);
     await recovery(page, 'Review text'); expect((await recovery(page)).text).toBe('retained');
     expect(await page.evaluate(() => scrollY)).toBe(0);
+  } finally { await page.close(); }
+});
+
+test('toolbar focus changes interrupt a drain and send only its remaining text to the next field', async () => {
+  const page = await fixture();
+  try {
+    await page.locator('#first').click();
+    await append(page, 0, ' A');
+    await page.locator('#secret').click();
+    await append(page, 1, ' B');
+    await append(page, 2, ' C');
+    await page.evaluate(() => document.querySelector('#second').addEventListener('input', () => {
+      document.querySelector('#secret').focus();
+    }, { once: true }));
+    await page.locator('#second').click();
+    await expect(page.locator('#second')).toHaveValue('notes B');
+    await expect(page.locator('#secret')).toBeFocused();
+    await page.locator('#first').click();
+    await expect(page.locator('#first')).toHaveValue('manual A C');
+    await expect(page.locator('[data-local-text-recovery]')).toHaveCount(0);
+    expect(await append(page, 3, ' D')).toMatchObject({ inserted: true });
+    await expect(page.locator('#first')).toHaveValue('manual A C D');
+  } finally { await page.close(); }
+});
+
+test('toolbar focus wakeups never replay ambiguous edits and disconnect discards the queue', async () => {
+  const page = await fixture();
+  try {
+    await page.locator('#first').click();
+    await page.evaluate(() => document.querySelector('#first').addEventListener('input', event => {
+      event.target.value = 'reconciled';
+    }, { once: true }));
+    expect(await append(page, 0, ' uncertain')).toMatchObject({ outcome: 'ambiguous' });
+    await append(page, 1, ' pending');
+    await page.locator('#second').click();
+    await recovery(page, 'Review text');
+    expect((await recovery(page)).text).toBe(' uncertain pending');
+    await expect(page.locator('#second')).toHaveValue('notes');
+    await page.evaluate(() => disconnectOutput());
+    await expect(page.locator('[data-local-text-recovery]')).toHaveCount(0);
+    await page.locator('#first').click();
+    await expect(page.locator('#first')).toHaveValue('reconciled');
+    await page.evaluate(() => { connectOutput(); return command('output'); });
+    await append(page, 0, ' fresh');
+    await expect(page.locator('#first')).toHaveValue('reconciled fresh');
   } finally { await page.close(); }
 });

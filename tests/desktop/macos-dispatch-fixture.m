@@ -14,7 +14,7 @@ static pid_t frontPid = 100;
 static pid_t systemFieldPID;
 static BOOL trusted = YES, canPost = YES;
 static BOOL secureInput, protectedField, disabledField, readOnly, notEditable;
-static BOOL modifiers, noField, systemField, noRole, menu, button;
+static BOOL modifiers, noField, systemField, noRole, menu, button, missingField;
 static CGEventFlags postedModifiers;
 static BOOL failSnapshot, failStage, failRestore, copyAfterStage, pauseAfterStage;
 static BOOL switchDuringProtection, switchLayoutAfterStage;
@@ -96,6 +96,7 @@ static AXError copyAttribute(AXUIElementRef element, CFStringRef attribute, CFTy
     }
     id result = nil;
     if ([key isEqual:@"AXFocusedUIElement"]) {
+        if (missingField) return kAXErrorNoValue;
         if (object == systemElement ? systemField : !noField) result = fields[focused];
     } else if ([key isEqual:@"AXRole"] && !noRole) {
         if (button) result = @"AXButton";
@@ -294,6 +295,7 @@ static void handleFixture(NSDictionary *message) {
     if (options[@"focused"]) focused = [options[@"focused"] unsignedIntegerValue];
     if (options[@"frontPid"]) frontPid = [options[@"frontPid"] intValue];
     if (options[@"noField"]) noField = [options[@"noField"] boolValue];
+    if (options[@"missingField"]) missingField = [options[@"missingField"] boolValue];
     if (options[@"systemField"]) systemField = [options[@"systemField"] boolValue];
     if (options[@"systemFieldPID"]) systemFieldPID = [options[@"systemFieldPID"] intValue];
     if (options[@"menu"]) menu = [options[@"menu"] boolValue];

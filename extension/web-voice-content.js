@@ -36,7 +36,7 @@
     if (next === 'stopping' || next === 'error') session?.displays.clear();
     host?.setAttribute('data-voice-state', next);
     if (!button) return;
-    const diagnostic = error || (next === 'recording' ? session?.notice : '');
+    const diagnostic = error || (next === 'recording' ? session?.delivery?.pending.length ? 'Waiting for the original input field.' : session?.notice : '');
     const labels = { idle: recovery?.pending.length ? 'Review retained dictation' : 'Start voice typing', preparing: 'Preparing… Click to cancel', recording: 'Recording · Stop voice typing', stopping: 'Stopping…', error: 'Voice typing error · Retry' };
     const icon = { idle: 'mic', preparing: 'progress_activity', recording: 'stop', stopping: 'progress_activity', error: 'error' }[next];
     // Build SVG in the isolated world; no HTML parsing, font or resource requests.
@@ -56,7 +56,7 @@
     const available = editable(target);
     if (!available) {
       if (session || recovery) {
-        status.textContent = session ? 'Delivery paused. Reselect the original field or copy retained text.' : 'Stopped · text retained for review.';
+        status.textContent = session ? 'Original input field unavailable.' : 'Stopped · text retained for review.';
       }
       else {
         if (state === 'error') host.style.setProperty('visibility', 'hidden', 'important');
@@ -139,7 +139,7 @@
       if (session?.delivery === delivery) stateUI(state);
     });
     recoveryView.update();
-    if (status) status.textContent = session ? 'Delivery paused · text retained. Recording continues until Stop.' : 'Stopped · text retained for review.';
+    if (status) status.textContent = session ? 'Waiting for the original input field.' : 'Stopped · text retained for review.';
   }
   function removeWidget() { closeMenu(); host?.remove(); host = button = status = null; if (!session) target = null; }
   function closeMenu(restore = false) {
@@ -201,6 +201,7 @@
     if (session?.cancelRequested) return;
     if (session) {
       session.cancelRequested = true;
+      session.delivery?.dispose(); recoveryView?.remove(); recoveryView = null;
       void session.capture?.stop(false).catch(() => {});
       send({ type: 'cancel', error });
       try { session.connection?.disconnect(); } catch { /* Context may have been revoked. */ }
@@ -216,6 +217,7 @@
     stateUI('stopping');
     if (cancel) {
       owner.cancelRequested = true;
+      owner.delivery.dispose(); recoveryView?.remove(); recoveryView = null;
       void owner.capture.stop(false).catch(() => {});
       send({ type: 'cancel', error: 'Preparation canceled. Click the mic to retry.' });
       return;
@@ -234,7 +236,8 @@
       if (target !== element || !editable(element)) throw Error('Focus a supported writable field first.');
       const owner = { element, capability: crypto.randomUUID(), displays: new LocalFloatingDisplays() };
       saveCaret(owner); session = owner;
-      owner.delivery = new Delivery(element, () => enabled && (session === owner && !owner.cancelRequested || recovery === owner.delivery), deliveryChanged);
+      owner.delivery = new Delivery(element, () => enabled && session === owner && !owner.cancelRequested && !owner.outputDisconnected, deliveryChanged,
+        { waitingMessage: 'Waiting for the original input field. Return to it to continue, or copy retained text.' });
       // Keyboard activation may focus the control. Restore only the verified
       // original selection captured before starting, never another editor.
       element.focus({ preventScroll: true });
@@ -398,8 +401,8 @@
         void session.capture?.stop(false).catch(() => {});
         const delivery = session.delivery;
         session?.connection?.disconnect(); session = null;
-        if (delivery.pending.length) { recovery = delivery; deliveryChanged(delivery); }
-        else delivery.dispose();
+        if (delivery.finishing && delivery.pending.length) { recovery = delivery; deliveryChanged(delivery); }
+        else { delivery.dispose(); recoveryView?.remove(); recoveryView = null; }
         // Only active sessions stay bound to the original field. Reconcile
         // focus before offering another start, including hiding idle controls
         // when focus moved away from supported editors.
@@ -417,6 +420,10 @@
     document.addEventListener('pointerdown', event => { if (menu && event.target !== host) closeMenu(); }, options);
     document.addEventListener('focusin', focus, options);
     document.addEventListener('focusout', () => queueMicrotask(focus), options);
+    const wake = event => { if (event.isTrusted && session && active() === session.element) void session.delivery.wake(); };
+    document.addEventListener('focusin', wake, options);
+    document.addEventListener('compositionend', wake, options);
+    window.addEventListener('focus', event => { if (event.target === window) wake(event); }, options);
     for (const event of ['scroll', 'resize']) window.addEventListener(event, () => { closeMenu(); schedulePosition(); }, options);
     window.addEventListener('blur', event => { if (event.target === window) closeMenu(); }, options);
     visualViewport?.addEventListener('resize', () => { closeMenu(); schedulePosition(); }, options);
@@ -445,6 +452,7 @@
     if (!enabled || !owner || owner.connection) { port.disconnect(); return; }
     owner.connection = port;
     port.onDisconnect.addListener(() => {
+      owner.outputDisconnected = true;
       if (session === owner && state !== 'stopping') abort('Output connection lost. Click the mic to retry.');
     });
     let outputChain = Promise.resolve();
@@ -458,20 +466,14 @@
         port.disconnect(); return;
       }
       if (message.action === 'output') { reply(true); return; }
-      if (message.action !== 'append' || !Number.isSafeInteger(message.sequence) || message.sequence < 0 || typeof message.text !== 'string' || message.text.length > 100000) {
+      if (message.action !== 'stop' && (message.action !== 'append' || !Number.isSafeInteger(message.sequence) || message.sequence < 0 || typeof message.text !== 'string' || message.text.length > 100000)) {
         abort('Invalid voice output message.'); return;
       }
       outputChain = outputChain.then(async () => {
         if (session !== owner || owner.cancelRequested) return;
         try {
-          const result = await owner.delivery.append(message.sequence, message.text);
-          reply(result);
-          // Bound recovery memory with explicit backpressure, leaving room for
-          // the currently decoding final segment while Stop drains the graph.
-          if (owner.delivery.chars >= 500000 || owner.delivery.pending.length >= 64) {
-            status.textContent = 'Retained text is full. Stopping; copy text before starting again.';
-            void stopCapture(owner);
-          }
+          if (message.action === 'stop') { await owner.delivery.finish(); reply(true); }
+          else reply(await owner.delivery.append(message.sequence, message.text));
         } catch (error) { abort(error.message); }
       });
     });

@@ -152,7 +152,7 @@ async function openSettingsEditor() {
   if (searchBar) tapNative(searchBar);
   await expect.poll(() => !!nativeNode(/class="android\.widget\.EditText"/)).toBe(true);
   tapNative(nativeNode(/class="android\.widget\.EditText"/));
-  await expect.poll(() => /mInputShown=true/.test(shell('dumpsys', 'input_method'))).toBe(true);
+  await expect.poll(() => /mIsInputViewShown=true/.test(shell('dumpsys', 'input_method'))).toBe(true);
 }
 
 function keyboardButton(x) {
@@ -204,6 +204,73 @@ test('voice keyboard observes the current editor selection and owns separate opt
   keyboardButton(130);
   await phase(page, 'idle');
   await expect.poll(overlayCount).toBe(0);
+});
+
+test('voice keyboard flushes buffered generic TEXT on an editor connection without another graph delivery', {
+  skip: !serial, timeout: 120000,
+}, async t => {
+  const page = await launch(t);
+  const nodes = [node('Text', 'initial', 0, 0, { value: 'A' }),
+    node('TextFormatter', 'format', 600, 150, { template: '{1}{2}{3}{4}{5}', inputCount: 5 }),
+    node('FocusedInputTextOutputNode', 'focused', 700, 0), node('Display', 'display', 700, 300)];
+  const edges = [edge('initial', 'value', 'format', 'input1'), edge('format', 'text', 'focused', 'text'), edge('format', 'text', 'display', 'input1')];
+  for (const [index, value] of ['B', 'C', 'D', 'E'].entries()) {
+    const y = 150 + index * 150;
+    nodes.push(node('Text', `source-${value}`, 0, y, { value }), node('Button', `button-${value}`, 200, y), node('Hold', `hold-${value}`, 430, y));
+    edges.push(edge(`source-${value}`, 'value', `hold-${value}`, 'input'), edge(`button-${value}`, 'trigger', `hold-${value}`, 'trigger'),
+      edge(`hold-${value}`, 'value', 'format', `input${index + 2}`));
+  }
+  const entry = await add(page, 'Keyboard buffer fixture', graph(nodes, edges));
+  await page.evaluate(async id => (await import('/android/management-host.js')).host.select(id), entry.id);
+  const oldKeyboard = shell('settings', 'get', 'secure', 'default_input_method');
+  shell('ime', 'enable', keyboard);
+  shell('ime', 'set', keyboard);
+  t.after(() => { if (oldKeyboard !== 'null') shell('ime', 'set', oldKeyboard); });
+
+  const press = value => page.evaluate(async value => {
+    const { host } = await import('/android/management-host.js');
+    await host.press(host.get().session.id, `button-${value}`);
+  }, value);
+  const editorText = () => nativeNode(/class="android\.widget\.EditText"/)?.match(/\btext="([^"]*)"/)?.[1] || '';
+  await openSettingsEditor();
+  shell('input', 'keycombination', '113', '29');
+  shell('input', 'keyevent', 'KEYCODE_DEL');
+  keyboardButton(50);
+  await phase(page, 'running');
+  await expect.poll(editorText).toBe('A');
+
+  shell('input', 'keyevent', 'KEYCODE_HOME');
+  await expect.poll(() => /mInputShown=false/.test(shell('dumpsys', 'input_method'))).toBe(true);
+  await press('B'); await press('C');
+  await expect.poll(async () => (await view(page)).session.waitingForInput).toBe(true);
+  await expect.poll(async () => (await view(page)).items.some(item => item.item === 'ABC')).toBe(true);
+  await openSettingsEditor();
+  await expect.poll(editorText).toMatch(/ABABC/);
+  await expect.poll(async () => (await view(page)).session.waitingForInput).toBe(false);
+  await press('D');
+  await expect.poll(editorText).toMatch(/ABABCABCD/);
+
+  shell('input', 'keyevent', 'KEYCODE_HOME');
+  await expect.poll(() => /mInputShown=false/.test(shell('dumpsys', 'input_method'))).toBe(true);
+  await press('E');
+  await expect.poll(async () => (await view(page)).session.waitingForInput).toBe(true);
+  await page.evaluate(async () => (await import('/android/management-host.js')).host.stop());
+  await phase(page, 'idle');
+  assert.equal((await view(page)).session.retainedText, 'ABCDE');
+  await openSettingsEditor();
+  assert.doesNotMatch(editorText(), /E/);
+
+  keyboardButton(50);
+  await phase(page, 'running');
+  shell('input', 'keyevent', 'KEYCODE_HOME');
+  await expect.poll(() => /mInputShown=false/.test(shell('dumpsys', 'input_method'))).toBe(true);
+  await press('B');
+  await expect.poll(async () => (await view(page)).session.waitingForInput).toBe(true);
+  await page.evaluate(async () => (await import('/android/management-host.js')).host.cancel());
+  await phase(page, 'idle');
+  assert.equal((await view(page)).session.retainedText, '');
+  await openSettingsEditor();
+  assert.doesNotMatch(editorText(), /AB$/);
 });
 
 test('native microphone foreground service and Japanese inference commit twice to an external IME field while offline', {

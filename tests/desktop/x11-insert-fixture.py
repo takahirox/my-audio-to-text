@@ -64,10 +64,10 @@ class InsertTest(unittest.TestCase):
         if field is not self.field:
             raise helper["TargetError"]()
 
-    def request(self, action, **fields):
+    def request(self, action, outcome=None, **fields):
         with redirect_stdout(io.StringIO()) as output:
             self.focus.handle({"request": 1, "action": action, "token": "dictation", **fields})
-        self.assertEqual(json.loads(output.getvalue()), {"request": 1})
+        self.assertEqual(json.loads(output.getvalue()), {"request": 1, **({"outcome": outcome} if outcome else {})})
 
     def test_focus_changes_during_final_caret_query(self):
         previous, current = self.field, Field()
@@ -78,23 +78,35 @@ class InsertTest(unittest.TestCase):
             return 0
 
         previous.get_n_selections = query_selections
-        self.request("insert", text="skip")
+        self.request("insert", outcome="unavailable", text="skip")
         self.assertEqual((previous.text, current.text), ("", ""))
         self.request("insert", text="next")
         self.assertEqual((previous.text, current.text), ("", "next"))
+
+    def test_shortcut_grab_during_target_lookup_keeps_the_request_pending(self):
+        settling = [False, True, False, False]
+        self.focus.focus_is_settling = lambda: settling.pop(0)
+        with patch.object(helper["GLib"], "timeout_add") as schedule, redirect_stdout(io.StringIO()) as output:
+            self.focus.handle({"request": 1, "action": "insert", "token": "dictation", "text": "text"})
+            self.assertEqual(json.loads(output.getvalue()), {"request": 1, "waiting": True})
+            self.assertEqual(self.field.text, "")
+            _, after_release = schedule.call_args.args
+            self.assertFalse(after_release())
+        self.assertEqual(self.field.text, "text")
+        self.assertEqual(json.loads(output.getvalue().splitlines()[-1]), {"request": 1})
 
     def test_rejected_caret_advance_skips_until_caret_moves(self):
         blocked = self.field = Field(can_advance=False)
         self.request("insert", text="A")
         self.assertEqual((blocked.text, blocked.offset), ("A", 0))
-        self.request("insert", text="B")
+        self.request("insert", outcome="unavailable", text="B")
         self.assertEqual(blocked.text, "A")
 
         other = self.field = Field()
         self.request("insert", text="C")
         self.assertEqual(other.text, "C")
         self.field = blocked
-        self.request("insert", text="D")
+        self.request("insert", outcome="unavailable", text="D")
         self.assertEqual(blocked.text, "A")
 
         blocked.offset = 1
@@ -109,9 +121,9 @@ class InsertTest(unittest.TestCase):
             raise helper["GLib"].Error("Lost reply after insertion")
 
         self.field.insert_text = Mock(side_effect=lose_reply)
-        self.request("insert", text="A")
+        self.request("insert", outcome="ambiguous", text="A")
         self.assertEqual((self.field.text, self.field.offset), ("A", 0))
-        self.request("insert", text="B")
+        self.request("insert", outcome="unavailable", text="B")
         self.field.insert_text.assert_called_once_with(0, "A", 1)
         self.assertEqual(self.field.text, "A")
 
@@ -124,7 +136,7 @@ class InsertTest(unittest.TestCase):
         recovered = self.field
         failure = helper["GLib"].Error("Insert failed before editing")
         with patch.object(recovered, "insert_text", side_effect=failure) as insert:
-            self.request("insert", text="skip")
+            self.request("insert", outcome="ambiguous", text="skip")
             insert.assert_called_once_with(0, "skip", 4)
         self.assertEqual((recovered.text, recovered.offset), ("", 0))
 

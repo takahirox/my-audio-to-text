@@ -77,9 +77,11 @@ test('plain strings need no IDs; equal text is valid, no replay on Stop, cancell
   assert.deepEqual(f.node.inputs, { text: TEXT });
   for (const text of ['one', 'one', 'two', '']) await f.node.receive('text', text, ctx);
   await f.node.receive('final', { id: 1, text: 'invalid' }, ctx);
-  f.node.stop(); await f.node.receive('text', 'late', ctx);
+  const stopping = f.node.stop(); await f.node.receive('text', 'late', ctx);
+  await stopping;
   assert.deepEqual(f.sent.filter(([action]) => action === 'append').map(([, value]) => [value.text, value.sequence]), [['one', 0], ['one', 1], ['two', 2]]);
   assert.equal(f.closed(), 1);
+  assert.deepEqual(f.sent.at(-1), ['stop']);
   const controller = new AbortController(), other = output(); await other.node.start({ signal: controller.signal }); controller.abort();
   await other.node.receive('text', 'late', { signal: controller.signal }); assert.equal(other.sent.length, 1);
 });

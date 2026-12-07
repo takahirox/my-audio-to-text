@@ -22,7 +22,9 @@ export class PageConnection {
     if (this.closed) return Promise.reject(Error('Page target detached. Stop and invoke its toolbar action again.'));
     const request = ++this.nextRequest;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { this.pending.delete(request); reject(Error('Page operation expired. Stop and invoke its toolbar action again.')); }, 10000);
+      // Stop can drain the bounded queue of browser edits, each with a short
+      // preflight and reconciliation wait. Other RPCs keep the usual timeout.
+      const timer = setTimeout(() => { this.pending.delete(request); reject(Error('Page operation expired. Stop and invoke its toolbar action again.')); }, action === 'stop' ? 40000 : 10000);
       this.pending.set(request, { resolve, reject, timer });
       try { this.port.postMessage({ ...values, capability: this.target.capability, action, request }); }
       catch (error) { clearTimeout(timer); this.pending.delete(request); reject(error); }

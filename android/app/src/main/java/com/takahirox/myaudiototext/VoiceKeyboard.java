@@ -2,6 +2,7 @@ package com.takahirox.myaudiototext;
 
 import android.content.Intent;
 import android.inputmethodservice.InputMethodService;
+import android.text.InputType;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.inputmethod.EditorInfo;
@@ -14,6 +15,7 @@ import android.widget.TextView;
 public final class VoiceKeyboard extends InputMethodService {
     private GraphHost host;
     private boolean editing;
+    private boolean acceptsVoiceText;
     private Button start, stop, cancel;
     private TextView message;
 
@@ -83,7 +85,14 @@ public final class VoiceKeyboard extends InputMethodService {
     @Override public void onStartInput(EditorInfo info, boolean restarting) {
         super.onStartInput(info, restarting);
         editing = info != null;
+        acceptsVoiceText = acceptsVoiceText(info);
         host.selectionChanged(this);
+        host.connectionChanged(this);
+    }
+
+    @Override public void onStartInputView(EditorInfo info, boolean restarting) {
+        super.onStartInputView(info, restarting);
+        host.connectionChanged(this);
     }
 
     @Override public void onFinishInput() {
@@ -105,6 +114,21 @@ public final class VoiceKeyboard extends InputMethodService {
 
     private InputConnection editor() { return editing ? getCurrentInputConnection() : null; }
 
+    private static boolean acceptsVoiceText(EditorInfo info) {
+        if (info == null) return false;
+        int type = info.inputType & InputType.TYPE_MASK_CLASS;
+        int variation = info.inputType & InputType.TYPE_MASK_VARIATION;
+        if (type == InputType.TYPE_CLASS_TEXT) {
+            return variation != InputType.TYPE_TEXT_VARIATION_PASSWORD
+                && variation != InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                && variation != InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD;
+        }
+        return type != InputType.TYPE_NULL && !(type == InputType.TYPE_CLASS_NUMBER
+            && variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+    }
+
+    boolean hasVoiceConnection() { return acceptsVoiceText && editor() != null; }
+
     String selectedText() {
         InputConnection connection = editor();
         if (connection == null) return "";
@@ -114,11 +138,11 @@ public final class VoiceKeyboard extends InputMethodService {
         } catch (RuntimeException unavailable) { return ""; }
     }
 
-    boolean commit(String text) {
-        InputConnection connection = editor();
-        if (connection == null || text.isEmpty()) return false;
-        try { return connection.commitText(text, 1); }
-        catch (RuntimeException unavailable) { return false; }
+    String commit(String text) {
+        InputConnection connection = acceptsVoiceText ? editor() : null;
+        if (connection == null) return "unavailable";
+        try { return connection.commitText(text, 1) ? "dispatched" : "ambiguous"; }
+        catch (RuntimeException failure) { return "ambiguous"; }
     }
 
     @Override public void onDestroy() {

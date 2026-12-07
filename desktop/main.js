@@ -61,7 +61,9 @@ function view() {
 }
 
 function statusText() {
-  const { phase, microphone } = controller.state;
+  const { phase, microphone, waitingForInput, retainedText } = controller.state;
+  if (waitingForInput) return 'Waiting for an input field';
+  if (retainedText) return 'Text retained for review';
   return ({ preparing: 'Preparing…', running: microphone ? 'Recording' : 'Running',
     stopping: 'Finishing…', canceling: 'Canceling…' })[phase] || (controller.state.error ? 'Voice typing stopped' : 'Ready');
 }
@@ -74,14 +76,16 @@ function publish() {
 }
 
 function showIndicator() {
+  const { phase, error, microphone, waitingForInput, outputWarning } = controller.state;
+  send(indicator, 'indicator:update', { phase, error, microphone, waitingForInput, outputWarning });
   const state = controller.state;
-  send(indicator, 'indicator:update', state);
   if ((state.phase === 'canceling' && !state.microphone) || (state.phase === 'idle' && !state.error)) {
     indicator?.hide();
     return;
   }
   const { workArea } = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
-  const width = state.error ? 430 : 226, height = state.error ? 120 : 52;
+  const wide = state.error || outputWarning || waitingForInput;
+  const width = wide ? 430 : 226, height = wide ? 120 : 52;
   const bounds = { width, height, x: workArea.x + workArea.width - width - 16, y: workArea.y + workArea.height - height - 16 };
   const previous = indicator.getBounds();
   if (Object.keys(bounds).some(key => bounds[key] !== previous[key])) indicator.setBounds(bounds);
@@ -158,6 +162,7 @@ function updateTray() {
     })) },
     { type: 'separator' },
     { label: 'Graph Library', click: () => showManagement('library') },
+    ...(state.retainedText || state.outputWarning ? [{ label: 'Review focused output', click: () => showManagement('live') }] : []),
     { label: 'Models', click: () => showManagement('models') },
     { label: 'Settings', click: () => showManagement('settings') },
     { type: 'separator' },
@@ -567,7 +572,7 @@ else {
       },
     });
     target.connect();
-    controller = new DesktopSession({ target, run, onChange: updateSession, onFloatingDisplay: showFloatingDisplay,
+    controller = new DesktopSession({ target, run, focusPollMs: 350, onChange: updateSession, onFloatingDisplay: showFloatingDisplay,
       onSelection: update => send(runtime, 'runtime:selection', update), onDisplay: item => {
       displayItems.set(JSON.stringify([item.node, item.port]), item);
       send(management, 'management:display', item);

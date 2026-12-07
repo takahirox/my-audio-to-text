@@ -272,10 +272,14 @@ newlines or other delimiters are added and no forms are submitted. Empty strings
 are ignored; formatting and spacing belong upstream. Upstream final adapters
 suppress repeated/stale IDs within the session and emit only confirmed
 original/completed translations. The string input itself
-needs no IDs. Sensitive/hidden/disabled fields and authentication/payment forms
-are skipped, as are canceled `beforeinput` edits; an actionable error explains the
-skip while other branches continue. Routine insertion counts and successful
-connections appear only in Session details. Page navigation, closure or permission loss
+needs no IDs. Sensitive, hidden and disabled fields and authentication/payment
+forms are ineligible. When the page has no usable field, the output holds text
+in order in memory while other branches continue. Select a usable field in the
+authorized document to flush the queue automatically, even if no new TEXT
+arrives. For an established target, use a pointer or Tab to select a different
+field. Routine insertion counts and waiting status appear in Session details.
+Stop finishes the current drain and offers remaining text in the page's recovery
+panel for manual review or copy. Cancel discards pending text. Page navigation, closure or permission loss
 detaches the sink. Stop and invoke the page toolbar again to recover; a running
 session never retargets when another tab's action is invoked. Page targets are
 not persisted. Unsupported saved field/display ports require Reset or Import of a current graph and automatic persistence of a repaired graph copy.
@@ -377,8 +381,9 @@ field/selection and does not change the host control's layout. Focus alone never
 records. Idle, Preparing, Recording, Stopping and Error have accessible labels;
 click again to Stop, or cancel while Preparing. An active control remains visible
 when focus changes. Delivery pauses when the original field loses focus, is
-removed or rejects insertion; the microphone and ASR continue. Stop drains
-accepted final TEXT once, in order. Cancel, OFF, navigation and permission/device
+removed or rejects insertion. The microphone and graph keep running. Returning
+to that same field automatically resumes definitely uninserted text. Stop drains
+pending text while the field is usable. Cancel, OFF, navigation and permission/device
 loss abort and suppress late replies. Send/Submit and browser
 editing remain manual. No audio or transcript is persisted or transmitted.
 
@@ -524,21 +529,19 @@ asynchronous reconciliation. Private application state cannot be proved through
 public DOM APIs, and a later application rewrite can still invalidate an edit.
 Native setters do not reliably integrate with browser Undo stacks.
 
-Failed final segments stay in a session-local ordered queue (128 segments or
-1,000,000 UTF-16 units maximum). A failed head blocks later text. Web recording
-stops gracefully at 64 retained segments or 500,000 units to leave drain capacity;
-hard overflow is an explicit output/backpressure error. Ordinary insertion failures
-are recoverable notices, separate from microphone, audio transport and permission
-failures. The website mic retains recovery text after Stop; toolbar output recovery
-is available while its output connection remains active. Navigation, OFF and
-security invalidation release the session and its recovery data.
+Undelivered TEXT stays in a session-local ordered queue with a limit of 128
+segments or 1,000,000 UTF-16 code units. An uncertain edit pauses the queue for
+review. When the queue fills, the output reports that additional text could
+not be retained and recording continues. Both routes keep remaining text for
+manual review and copy after Stop in the authorized document. Navigation, OFF
+and security invalidation release the affected session and its recovery data.
 
-A contextual recovery panel appears only when text is retained. Reselect the
-**same original field** and use **Retry in original field** for definitely uninserted
-text. Replaced elements never inherit a session, even with identical attributes;
-copy retained text and start a new session after selecting the replacement.
-Ambiguous edits disable Retry: **Review text** and **Copy for review** let the user
-check for duplicates before pasting. Clipboard writes require that explicit Copy
+A contextual recovery panel appears when text is retained. During the session,
+**Retry in original field** is available for definitely uninserted text if the
+editor needs its caret reselected. The website mic binds to the original element,
+so a replacement field requires a fresh session. Use **Review text** and
+**Copy for review** to check ambiguous edits for duplicates before pasting.
+Clipboard writes require that explicit Copy
 action; **Discard retained text** clears the queue. An active mic always remains
 Stop/Cancel. Connect an ASR provisional output to a Floating Display to
 show interim text during Web microphone capture.

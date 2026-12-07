@@ -334,20 +334,25 @@ test('toolbar Selected Text reads the authorized document only while Live runs a
   await expect(held).toHaveText('');
 });
 
-test('no focus skips without guessing; dynamic YouTube-style comment activation and focus changes route later values', async ({ targets: t }) => {
+test('targetless toolbar output automatically drains into a dynamic YouTube-style comment field', async ({ targets: t }) => {
   await t.graph({ outputs: [['out', 'FocusedInputTextOutputNode']] }); await t.invoke();
   await expect(t.page.locator('#status')).toHaveText('Transcription active');
-  await emit(t, 1, 'no target'); await expect(t.page.locator('#output-status')).toContainText('Insertion skipped: Focus');
+  await emit(t, 1, 'no target'); await expect(t.page.locator('#output-status')).toContainText('Text retained');
   await expect(t.website.locator('#focused')).toHaveValue('manual'); await expect(t.page.locator('[data-display="transcript"] .display-content')).toContainText('no target');
   await t.website.bringToFront(); await t.website.locator('#activate-comment').click();
-  await t.page.bringToFront(); await emit(t, 2, '<b>plain</b>');
-  await expect(t.website.locator('#comment')).toHaveText('<b>plain</b>'); expect(await t.website.locator('#comment b').count()).toBe(0);
-  await t.website.bringToFront(); await t.website.locator('#editable').click(); await t.page.bringToFront();
+  await expect(t.website.locator('#comment')).toHaveText('no target');
+  await expect(t.page.locator('#output-status')).toContainText('no text pending');
+  await emit(t, 2, '<b>plain</b>');
+  await expect(t.website.locator('#comment')).toHaveText('no target<b>plain</b>'); expect(await t.website.locator('#comment b').count()).toBe(0);
+  await t.website.locator('#editable').click();
   await emit(t, 3, 'next'); await expect(t.website.locator('#editable')).toHaveText('draftnext');
   // Explicit blur in the page invalidates the previous focus; Live cannot revive it.
   await t.website.bringToFront(); await t.website.locator('#editable').evaluate(e => e.blur()); await t.page.bringToFront();
-  await emit(t, 4, 'never'); await expect(t.page.locator('#output-status')).toContainText('Insertion skipped');
+  await emit(t, 4, 'retained on Stop'); await expect(t.page.locator('#output-status')).toContainText('Text retained');
   await expect(t.website.locator('#editable')).toHaveText('draftnext'); await stop(t);
+  await expect(t.website.locator('[data-local-text-recovery]')).toBeVisible();
+  await t.website.bringToFront(); await t.website.locator('#editable').click();
+  await expect(t.website.locator('#editable')).toHaveText('draftnext');
 });
 
 test('window-blur editor retains valid prior focus; clicks elsewhere and disconnected/replaced fields supersede it', async ({ targets: t }) => {
@@ -358,15 +363,17 @@ test('window-blur editor retains valid prior focus; clicks elsewhere and disconn
   await t.page.bringToFront(); await emit(t, 1, 'retained'); await expect(t.website.locator('#chosen')).toHaveValue('existingretained');
   await t.website.bringToFront(); await t.website.locator('#play').click();
   await t.website.evaluate(() => [...document.querySelectorAll('audio')].forEach(a => a.pause()));
-  await t.page.bringToFront(); await emit(t, 2, 'not focused'); await expect(t.page.locator('#output-status')).toContainText('Insertion skipped');
-  await t.website.bringToFront(); await t.website.locator('#chosen').click(); await t.page.bringToFront();
+  await t.page.bringToFront(); await emit(t, 2, 'not focused'); await expect(t.page.locator('#output-status')).toContainText('Text retained');
+  await t.website.bringToFront(); await t.website.locator('#chosen').click();
+  await expect(t.website.locator('#chosen')).toHaveValue('existingretainednot focused');
+  await t.page.bringToFront();
   await t.website.locator('#chosen').evaluate(e => { const replacement = e.cloneNode(true); replacement.value = 'replacement'; e.replaceWith(replacement); });
   await emit(t, 3, 'stale'); await expect(t.website.locator('#chosen')).toHaveValue('replacement');
   await expect(t.page.locator('[data-display="transcript"] .display-content')).toContainText('stale'); await stop(t);
 });
 
 for (const selector of ['#password', '#card', '#iban', '#readonly', '#security', 'iframe', '#shadow-field']) {
-  test(`unsupported ${selector} supersedes old focus and skips safely`, async ({ targets: t }) => {
+  test(`unsupported ${selector} supersedes old focus and retains text safely`, async ({ targets: t }) => {
     await t.graph({ outputs: [['out', 'FocusedInputTextOutputNode']] }); await t.website.locator('#focused').click(); await t.invoke();
     await expect(t.page.locator('#status')).toHaveText('Transcription active');
     await t.website.bringToFront();
@@ -374,17 +381,17 @@ for (const selector of ['#password', '#card', '#iban', '#readonly', '#security',
     else await t.website.locator(selector).click();
     if (selector === '#shadow-field') await t.website.evaluate(() => window.addEventListener('blur', () => document.activeElement.blur()));
     await t.page.bringToFront(); await emit(t, 1, 'blocked');
-    await expect(t.page.locator('#output-status')).toContainText('Insertion skipped'); await expect(t.website.locator('#focused')).toHaveValue('manual');
+    await expect(t.page.locator('#output-status')).toContainText('Text retained'); await expect(t.website.locator('#focused')).toHaveValue('manual');
     expect(await t.website.evaluate(() => window.edits)).toEqual([]); await expect(t.page.locator('[data-display="transcript"] .display-content')).toContainText('blocked'); await stop(t);
   });
 }
 
-for (const selector of ['#focused', '#chosen']) test(`disabled fieldset, hidden and canceled beforeinput skip; controlled ${selector} still appends`, async ({ targets: t }) => {
+for (const selector of ['#focused', '#chosen']) test(`disabled fieldset, hidden and canceled beforeinput retain text; controlled ${selector} still appends`, async ({ targets: t }) => {
   await t.graph({ outputs: [['out', 'FocusedInputTextOutputNode']] }); await t.invoke(); await expect(t.page.locator('#status')).toHaveText('Transcription active');
   await t.website.bringToFront(); await t.website.locator(selector).click(); await t.page.bringToFront();
   const original = await t.website.locator(selector).inputValue();
   await t.website.locator(selector).evaluate(e => { const f = document.createElement('fieldset'); e.before(f); f.append(e); f.disabled = true; });
-  await emit(t, 1, 'disabled'); await expect(t.page.locator('#output-status')).toContainText('Insertion skipped'); await expect(t.website.locator(selector)).toHaveValue(original);
+  await emit(t, 1, 'disabled'); await expect(t.page.locator('#output-status')).toContainText('Text retained'); await expect(t.website.locator(selector)).toHaveValue(original);
   await t.website.locator(selector).evaluate(e => { e.closest('fieldset').disabled = false; e.hidden = true; });
   await emit(t, 2, 'hidden'); await expect(t.website.locator(selector)).toHaveValue(original);
   await t.website.locator(selector).evaluate(e => {
@@ -394,13 +401,17 @@ for (const selector of ['#focused', '#chosen']) test(`disabled fieldset, hidden 
     Object.defineProperty(e, 'value', { get() { return native.get.call(this); }, set(v) { tracked = v; native.set.call(this, v); } });
     e.addEventListener('input', () => { if (native.get.call(e) !== tracked) { window.controlled = native.get.call(e); tracked = window.controlled; } });
   });
-  await t.website.bringToFront(); await t.website.locator(selector).click(); await t.page.bringToFront();
-  await emit(t, 3, 'controlled'); await expect(t.website.locator(selector)).toHaveValue(original + 'controlled');
-  expect(await t.website.evaluate(() => window.controlled)).toBe(original + 'controlled');
+  await t.website.bringToFront(); await t.website.locator(selector).click();
+  await expect(t.website.locator(selector)).toHaveValue(original + 'disabledhidden');
+  await t.page.bringToFront();
+  await emit(t, 3, 'controlled'); await expect(t.website.locator(selector)).toHaveValue(original + 'disabledhiddencontrolled');
+  expect(await t.website.evaluate(() => window.controlled)).toBe(original + 'disabledhiddencontrolled');
   await t.website.locator(selector).evaluate(e => e.addEventListener('beforeinput', event => event.preventDefault(), { once: true }));
   await emit(t, 4, 'rejected'); await expect(t.page.locator('#output-status')).toContainText('editor rejected');
-  await expect(t.website.locator(selector)).toHaveValue(original + 'controlled');
-  await emit(t, 5, 'recovered'); await expect(t.website.locator(selector)).toHaveValue(original + 'controlledrecovered'); await stop(t);
+  await expect(t.website.locator(selector)).toHaveValue(original + 'disabledhiddencontrolled');
+  await emit(t, 5, 'recovered');
+  await t.website.bringToFront(); await t.website.locator(selector).click();
+  await expect(t.website.locator(selector)).toHaveValue(original + 'disabledhiddencontrolledrejectedrecovered'); await stop(t);
 });
 
 test('no cross-tab grants or output; toolbar retargets only after Stop; navigation expires the authorized document', async ({ targets: t }) => {

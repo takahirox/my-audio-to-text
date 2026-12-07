@@ -15,7 +15,13 @@ export class FocusedInputTextOutputNode {
     context.signal.throwIfAborted();
     if (!Number.isInteger(this.target?.tabId) || typeof this.target.documentId !== 'string' || !this.target.documentId) { this.skip('no authorized toolbar document'); return; }
     try {
-      this.connection = this.connectionFactory(this.target, event => { if (event.event === 'ended') this.failure(event.error); });
+      this.connection = this.connectionFactory(this.target, event => {
+        if (event.event === 'ended') this.failure(event.error);
+        if (event.event === 'output-waiting' && this.connected && !this.disposed && !this.failed) {
+          this.onState(event.waiting ? 'Waiting for an input field. Text is retained in the target page.'
+            : `${this.target.label} · no text pending`, !event.waiting, event.waiting ? 'warning' : undefined);
+        }
+      });
       await this.connection.request('output');
       context.signal.throwIfAborted();
       if (!this.skipped && !this.failed && !this.disposed) {
@@ -37,16 +43,24 @@ export class FocusedInputTextOutputNode {
     this.onState(`Insertion detached: ${message} Stop and invoke that page's toolbar action again. Other branches continue.`, false, 'error');
   }
   async receive(port, text, context) {
-    if (this.skipped || this.failed || this.disposed || context.signal.aborted || port !== 'text' || typeof text !== 'string' || !text.length) return;
+    if (this.skipped || this.failed || this.disposed || this.stopping || context.signal.aborted || port !== 'text' || typeof text !== 'string' || !text.length) return;
     try {
       // Pipeline serializes this sink. Sequence is only page-session delivery
       // identity, never part of the plain TEXT contract. Never retry an edit.
       const result = await this.connection.request('append', { sequence: this.sequence++, text });
       if (context.signal.aborted || this.failed || this.disposed) return;
-      if (result?.skipped) this.onState(`Insertion skipped: ${result.skipped} Other branches continue.`, false, result.outcome ? 'warning' : 'error');
+      if (result?.outcome === 'not-inserted' && !result.backpressure) this.onState(`Text retained. ${result.skipped}`, false, 'warning');
+      else if (result?.skipped) this.onState(`Insertion skipped: ${result.skipped} Other branches continue.`, false, result.outcome ? 'warning' : 'error');
       else if (result?.inserted) this.onState(`${this.target.label} · inserted ${++this.inserted} text value(s)`, true);
     } catch (error) { if (!context.signal.aborted) this.failure(error.message); }
   }
-  stop() { this.dispose(); }
+  async stop() {
+    if (this.stopping) return;
+    this.stopping = true;
+    try {
+      if (this.connected && !this.disposed && !this.failed) await this.connection.request('stop');
+    } catch (error) { this.failure(error.message); }
+    finally { this.dispose(); }
+  }
   dispose() { this.context?.signal.removeEventListener('abort', this.abort); this.disposed = true; this.connection?.close(); }
 }

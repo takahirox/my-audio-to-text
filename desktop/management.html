@@ -75,6 +75,11 @@
         <button id="enable-speakers" hidden>Enable speaker</button>
         <span id="live-state" role="status"></span>
       </div>
+      <p id="focused-output-status" role="status" hidden></p>
+      <details class="panel" id="retained-output" hidden>
+        <summary>Review retained text</summary>
+        <textarea id="retained-output-text" aria-label="Retained text for manual copy" readonly rows="5"></textarea>
+      </details>
       <div id="live-models" class="actions" aria-label="Graph models" hidden></div>
       <p id="preparation" role="status" hidden></p>
       <progress id="preparation-progress" aria-label="Graph model preparation" hidden></progress>

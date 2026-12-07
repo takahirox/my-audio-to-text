@@ -230,7 +230,7 @@ const originalClipboard = [
   { 'net.example.binary': 'AP8=' },
 ];
 
-function dispatchFixture(t, tool) {
+function dispatchFixture(t, tool, focusPollMs = 0) {
   const target = new FocusedTarget(tool, [], {
     onFailure: (id, error) => { void controller.cancel(error, id); },
     onSelection: (...args) => controller.selection(...args),
@@ -239,6 +239,7 @@ function dispatchFixture(t, tool) {
   const runtime = [], selections = [];
   const controller = new DesktopSession({
     target,
+    focusPollMs,
     onSelection: update => selections.push(update),
     run: async (action, id) => {
       runtime.push([action, id]);
@@ -364,7 +365,7 @@ test('macOS clipboard paste', async t => {
       assert.deepEqual(settled.clipboard, originalClipboard);
       assert.equal(settled.currentHostOnly, true);
     }
-    await controller.current.queue;
+    await controller.current.drain;
     assert.equal(target.pending.size, 0);
     assert.equal(waiting(), undefined);
     assert.equal(controller.state.phase, 'running');
@@ -540,16 +541,16 @@ test('macOS clipboard paste', async t => {
     assert.equal(controller.state.error, '');
   });
 
-  await t.test('skips unavailable and protected targets and resumes with the next chunk', async t => {
-    const { controller, configure, dispatched, start } = dispatchFixture(t, tool);
+  await t.test('classifies unavailable and protected targets before dispatch', async t => {
+    const { target, controller, configure, start } = dispatchFixture(t, tool);
     await configure({ frontPid: 0 });
     const id = await start();
     assert.ok(id);
-    await controller.insert(id, 'no foreground');
+    assert.deepEqual(await target.request('insert', id, 'no foreground'), { outcome: 'unavailable' });
     await configure({ frontPid: 100 });
-    for (const option of ['protected', 'secureInput', 'disabled', 'readOnly', 'notEditable', 'menu']) {
+    for (const option of ['protected', 'secureInput', 'disabled', 'readOnly', 'notEditable', 'menu', 'button', 'missingField']) {
       await configure({ [option]: true });
-      await controller.insert(id, option);
+      assert.deepEqual(await target.request('insert', id, option), { outcome: 'unavailable' });
       assert.equal(controller.current.id, id);
       assert.equal(controller.state.phase, 'running');
       assert.equal(controller.state.error, '');
@@ -558,25 +559,43 @@ test('macOS clipboard paste', async t => {
       assert.deepEqual(skipped.clipboard, originalClipboard);
     }
 
-    const pending = controller.insert(id, 'eligible');
-    await dispatched(1);
-    const state = await configure({ advance: 250 });
-    await pending;
     await controller.stop();
-    assert.deepEqual(state.reads, ['eligible']);
-    assert.equal(state.text, 'lefteligibleright');
   });
 
-  await t.test('skips chunks when Accessibility focus or protection queries time out', async t => {
-    const { controller, configure, dispatched, start } = dispatchFixture(t, tool);
+  await t.test('polls only pending text and resumes an interrupted drain without a new value', async t => {
+    const { controller, configure, dispatched, start } = dispatchFixture(t, tool, 25);
+    const id = await start();
+    await configure({ button: true });
+    await controller.insert(id, 'B');
+    await controller.insert(id, 'C');
+    assert.equal(controller.state.waitingForInput, true);
+    const blocked = await configure({ advance: 500 });
+    assert.equal(blocked.keyDowns, 0);
+    assert.deepEqual(blocked.clipboard, originalClipboard);
+
+    await configure({ button: false, focused: 1 });
+    await dispatched(1);
+    await configure({ advance: 250, menu: true });
+    await eventually(() => !controller.current.drain, 'The drain did not pause at the menu');
+    assert.equal(controller.state.waitingForInput, true);
+    assert.equal((await configure()).keyDowns, 1);
+    await configure({ menu: false, focused: 2, frontPid: 200 });
+    await dispatched(2);
+    const state = await configure({ advance: 250 });
+    await eventually(() => !controller.state.waitingForInput, 'The waiting status did not clear');
+    await controller.stop();
+    assert.deepEqual(state.reads, ['B', 'C']);
+    assert.match(state.other, /B/);
+    assert.match(state.external, /C/);
+    assert.deepEqual(state.clipboard, originalClipboard);
+  });
+
+  await t.test('reports unavailable when Accessibility focus or protection queries time out', async t => {
+    const { target, controller, configure, start } = dispatchFixture(t, tool);
     const id = await start();
     for (const axFailure of ['AXSubrole', 'AXFocusedUIElement', 'system focus']) {
       await configure({ axFailure, noField: axFailure === 'system focus' });
-      const pending = controller.insert(id, 'skip');
-      // Let the session queue send the insert before advancing the fixture clock.
-      await Promise.resolve();
-      await configure({ advance: 250 });
-      await pending;
+      assert.deepEqual(await target.request('insert', id, 'skip'), { outcome: 'unavailable' });
       const state = await configure();
       assert.equal(state.keyDowns, 0);
       assert.equal(state.globalAXTimeout, 0.25);
@@ -585,15 +604,7 @@ test('macOS clipboard paste', async t => {
       assert.equal(controller.state.phase, 'running');
     }
 
-    await configure({ axFailure: '', noField: false, noRole: true });
-    const pending = controller.insert(id, 'next chunk');
-    await dispatched(1);
-    const state = await configure({ advance: 250 });
-    await pending;
     await controller.stop();
-    assert.deepEqual(state.reads, ['next chunk']);
-    assert.deepEqual(state.clipboard, originalClipboard);
-    assert.equal(controller.state.error, '');
   });
 
   await t.test('permission failures still prevent Start or stop delivery', async t => {
@@ -662,21 +673,20 @@ test('macOS clipboard paste', async t => {
     const { controller, configure, dispatched, start } = dispatchFixture(t, tool);
     const id = await start();
     await configure({ noField: true, systemField: true, systemFieldPID: 200, protected: true });
-    await controller.insert(id, 'skip during focus transition');
+    await controller.insert(id, 'buffer during focus transition');
     const skipped = await configure();
     assert.equal(skipped.keyDowns, 0);
     assert.deepEqual(skipped.clipboard, originalClipboard);
     assert.equal(controller.current.id, id);
     assert.equal(controller.state.phase, 'running');
 
-    await configure({ frontPid: 200, focused: 2, protected: false, noRole: true });
-    const pending = controller.insert(id, 'next eligible chunk');
+    await configure({ frontPid: 200, focused: 2, protected: false });
+    controller.focusAvailable(id);
     await dispatched(1);
     const state = await configure({ advance: 250 });
-    await pending;
     await controller.stop();
-    assert.deepEqual(state.reads, ['next eligible chunk']);
-    assert.match(state.external, /next eligible chunk/);
+    assert.deepEqual(state.reads, ['buffer during focus transition']);
+    assert.match(state.external, /buffer during focus transition/);
     assert.deepEqual(state.clipboard, originalClipboard);
     assert.equal(controller.state.error, '');
   });

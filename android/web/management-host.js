@@ -112,9 +112,7 @@ const session = new DesktopSession({
   target: {
     async request(action, id, text) {
       if (action === 'insert') {
-        if (!await native('insert', id, text)) {
-          showStatus('Focused output', 'No current editable keyboard connection accepted the text. Focus a field to receive the next delivery.', 'warning');
-        }
+        return { outcome: await native('insert', id, text) };
       } else if (action === 'observe-selection') {
         const selected = captureMode === 'keyboard' ? await native('selection', id) : liveSelection();
         session.selection(id, selected ?? '');
@@ -124,7 +122,9 @@ const session = new DesktopSession({
   run: (action, ...args) => runtime[action](...args),
   onChange(state) {
     const plan = session.current?.plan;
-    void native('session', state.id || '', state.phase, state.error || '', !!plan?.focused, !!plan?.selectedText);
+    const status = [state.error, state.waitingForInput && 'Waiting for an input field.', state.outputWarning,
+      state.retainedText && 'Text retained. Open My Audio to Text → Live to review and copy it.'].filter(Boolean).join(' ');
+    void native('session', state.id || '', state.phase, status, !!plan?.focused, !!plan?.selectedText);
     if (state.phase === 'idle') captureMode = undefined;
     refresh();
   },
@@ -139,6 +139,7 @@ const session = new DesktopSession({
 });
 
 onNative('cancel', message => session.cancel(message));
+onNative('focusedInput', id => session.focusAvailable(id));
 onNative('selection', text => session.selection(session.current?.id, text));
 onNative('keyboard', async action => {
   try {
