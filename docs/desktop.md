@@ -125,14 +125,14 @@ On macOS, the helper waits for the shortcut and modifiers to be released,
 stages the text on the system clipboard, and checks the current focus just
 before sending Command+V. The helper stages Unicode, whitespace, line breaks,
 and tabs as plain text. The current app handles Paste normally, including
-selection replacement, formatting, truncation, or rejection. Fields with
-incomplete Accessibility editing metadata can receive ordinary Paste. Secure
-Keyboard Entry, a missing foreground app, and controls identified as protected,
-disabled, read-only, or non-editable cause text to wait. While text waits, the
-helper checks the foreground field roughly every 350 ms and looks for evidence
-of editable text before staging the clipboard. Some custom editors expose too
-little Accessibility metadata for automatic flush. Use a detected editor or
-recover the text from Live after Stop.
+selection replacement, formatting, truncation, or rejection. The helper
+attempts Paste for immediate and buffered text when the destination's
+editability is unknown. Editors can receive Paste even when their Accessibility
+value is read-only or their editing metadata is incomplete. Secure Keyboard
+Entry, a missing destination, and controls identified as protected, disabled,
+read-only, or non-editable cause text to wait. While text waits, the helper
+checks the current focus roughly every 350 ms and sends the queued chunks in
+order when the same policy allows Paste.
 
 The helper gives each Paste 250 ms to read the clipboard before attempting
 to restore the previous clipboard and starting the next chunk. It preserves
@@ -142,8 +142,9 @@ If the helper cannot read the existing clipboard at all, it stops before
 staging text.
 Restoration checks the clipboard generation to preserve a newer copy. macOS
 provides neither an atomic clipboard swap nor confirmation that a field
-completed Paste. Once the helper posts a paste, it consumes that chunk even if
-the app rejects the edit. An app that reads very late or during a concurrent copy
+completed Paste. Posting Command+V consumes that chunk even if the app ignores
+the shortcut or rejects the edit. Stop recovery covers only text that is still
+waiting to be sent. An app that reads very late or during a concurrent copy
 can receive different clipboard contents. Dictation stages text and restores
 clipboard items for the current Mac only. It marks the temporary text as
 transient. Clipboard history or clipboard managers can still record the
@@ -398,7 +399,8 @@ draft recovery. A controlled AppKit editor uses its native pasteboard
 reader with a private pasteboard and simulated delayed consumption. The tests
 exercise ordered provisional and final chunks during recording, multi-item
 clipboard preservation, intervening copies, held modifiers, protection, focus
-changes, Stop, and cancellation without external keyboard-event authorization.
+changes, automatic buffered delivery with incomplete Accessibility metadata,
+Stop, and cancellation without external keyboard-event authorization.
 The real-model smoke routes the licensed fixture through BlackHole 2ch and
 the app's microphone input. It temporarily selects BlackHole as the default
 input and restores the prior device.
