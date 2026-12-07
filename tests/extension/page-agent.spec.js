@@ -98,6 +98,43 @@ test('deliberate pointer and keyboard field selections still route later success
   } finally { await page.close(); }
 });
 
+test('a trusted Add comment click drains buffered toolbar text into the new editor', async () => {
+  const page = await fixture();
+  const editor = page.locator('#comment');
+  const addComment = page.getByRole('button', { name: 'Add comment' });
+  try {
+    await page.evaluate(() => {
+      const button = document.createElement('button');
+      button.textContent = 'Add comment';
+      button.addEventListener('click', () => {
+        let comment = document.querySelector('#comment');
+        if (!comment) {
+          comment = document.createElement('textarea');
+          comment.id = 'comment';
+          document.body.append(comment);
+        }
+        comment.focus();
+      });
+      document.body.append(button);
+    });
+    await page.locator('#first').click();
+    expect(await append(page, 0, ' A')).toMatchObject({ inserted: true });
+    await page.locator('#secret').click();
+    expect(await append(page, 1, 'B')).toMatchObject({ outcome: 'not-inserted' });
+    await expect(page.locator('[data-local-text-recovery]')).toBeVisible();
+    await addComment.evaluate(button => button.click());
+    await expect(editor).toBeFocused();
+    await expect(editor).toHaveValue('');
+    await expect(page.locator('[data-local-text-recovery]')).toBeVisible();
+    await editor.evaluate(element => element.remove());
+    await addComment.click();
+    await expect(editor).toBeFocused();
+    await expect(editor).toHaveValue('B');
+    await expect(page.locator('[data-local-text-recovery]')).toHaveCount(0);
+    await expect(page.locator('#first')).toHaveValue('manual A');
+  } finally { await page.close(); }
+});
+
 test('a trusted label click drains buffered toolbar text into its associated field', async () => {
   const page = await fixture();
   const second = page.locator('#second');

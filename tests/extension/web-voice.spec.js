@@ -1937,13 +1937,17 @@ test('strict site CSP retains isolated capture without exposing an audio bridge'
   expect(t.context.pages()).toHaveLength(pages);
 });
 
-for (const reason of ['rejected insertion', 'target removed', 'focus change', 'ambiguous reconciliation']) test(`destination ${reason} retains final text without stopping microphone or ASR`, async ({ voice: t }) => {
+for (const reason of ['rejected insertion', 'target removed', 'focus change', 'ambiguous reconciliation', 'read-only', 'IME composition']) test(`destination ${reason} retains final text without stopping microphone or ASR`, async ({ voice: t }) => {
   test.skip(real);
   await enable(t); await start(t); await recording(t);
-  if (reason === 'rejected insertion') await t.website.locator('#first').evaluate(e => { window.rejectVoice = event => event.preventDefault(); e.addEventListener('beforeinput', rejectVoice); });
-  if (reason === 'target removed') await t.website.locator('#first').evaluate(e => { window.originalVoiceField = e; e.remove(); });
+  const original = t.website.locator('#first');
+  if (reason === 'rejected insertion') await original.evaluate(e => { window.rejectVoice = event => event.preventDefault(); e.addEventListener('beforeinput', rejectVoice); });
+  if (reason === 'target removed') await original.evaluate(e => { window.originalVoiceField = e; e.remove(); });
   if (reason === 'focus change') await t.website.locator('#second').focus();
-  if (reason === 'ambiguous reconciliation') await t.website.locator('#first').evaluate(e => e.addEventListener('input', () => setTimeout(() => { e.value = 'reconciled'; }, 10), { once: true }));
+  if (reason === 'ambiguous reconciliation') await original.evaluate(e => e.addEventListener('input', () => setTimeout(() => { e.value = 'reconciled'; }, 10), { once: true }));
+  if (reason === 'read-only') await original.evaluate(e => { e.readOnly = true; });
+  const ime = reason === 'IME composition' ? await t.context.newCDPSession(t.website) : null;
+  if (ime) await ime.send('Input.imeSetComposition', { text: 'あ', selectionStart: 1, selectionEnd: 1 });
   // The fixture ASR finalizes on silence; force one final while capture remains
   // live, through the actual offscreen graph and authenticated output relay.
   const r = await runtime(t);
@@ -1979,6 +1983,18 @@ for (const reason of ['rejected insertion', 'target removed', 'focus change', 'a
   if (reason === 'focus change') {
     await t.website.locator('#first').focus();
     await expect(t.website.locator('#first')).toHaveValue('before retained finalafter');
+    await expect(t.website.locator('[data-local-text-recovery]')).toHaveCount(0);
+    await recording(t);
+  }
+  if (reason === 'read-only' || ime) {
+    await expect(original).toBeFocused();
+    await expect(original).toHaveValue(ime ? 'before あafter' : 'before after');
+    if (ime) {
+      await ime.send('Input.insertText', { text: 'あ' });
+      await ime.detach();
+    } else await original.evaluate(e => { e.readOnly = false; });
+    await expect(original).toHaveValue(ime ? 'before あretained finalafter' : 'before retained finalafter');
+    await expect(original).toBeFocused();
     await expect(t.website.locator('[data-local-text-recovery]')).toHaveCount(0);
     await recording(t);
   }

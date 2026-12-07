@@ -138,8 +138,8 @@
             focusedTarget() {
               const element = focusedField();
               if (!editable(element)) return null;
-              // An established target can move with a trusted pointer or Tab
-              // selection. A page script cannot redirect its queued text.
+              // An established target can move with a trusted field selection
+              // or when a page control opens an editor during a trusted click.
               if (owner.delivery.owner.element && element !== owner.delivery.owner.element &&
                   (selectedField !== element || selectionRevision <= owner.selectionRevision)) return null;
               owner.selectionRevision = selectionRevision;
@@ -149,7 +149,15 @@
           });
           const options = { capture: true, signal: owner.listeners.signal };
           const wake = event => { if (event.isTrusted) void owner.delivery.wake(); };
-          document.addEventListener('focusin', wake, options);
+          let activatingClick, labelControl;
+          document.addEventListener('focusin', event => {
+            if (!event.isTrusted) return;
+            const element = field(event.composedPath()[0]);
+            // Scripted focus events also look trusted. An indirect selection
+            // requires the trusted click to still be dispatching.
+            if (activatingClick?.eventPhase && editable(element)) selectField(element);
+            wake(event);
+          }, options);
           document.addEventListener('compositionend', event => {
             // Chromium can mark compositionend as untrusted. It only wakes
             // delivery, which still checks the current target's authorization.
@@ -158,10 +166,10 @@
           document.addEventListener('pointerup', event => {
             if (selectedField && selectedField !== owner.delivery.owner.element) wake(event);
           }, options);
-          let labelControl;
           document.addEventListener('click', event => {
             if (!event.isTrusted) return;
             const path = event.composedPath();
+            activatingClick = !editable(field(path[0])) && !path.some(ownControl) ? event : null;
             const control = labelControl;
             labelControl = path.find(element => element instanceof HTMLLabelElement)?.control;
             // The browser forwards a trusted label click to its control after

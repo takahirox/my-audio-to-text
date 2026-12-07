@@ -54,6 +54,13 @@
   function position() {
     if (!host || !target) return;
     const available = editable(target);
+    // Layout checks already run on page mutations and on a timer. Detect
+    // changes in writability even when the original field keeps focus.
+    if (session) {
+      const becameAvailable = available && session.fieldUnavailable;
+      session.fieldUnavailable = !available;
+      if (becameAvailable) wakeOutput();
+    }
     if (!available) {
       if (session || recovery) {
         status.textContent = session ? 'Original input field unavailable.' : 'Stopped · text retained for review.';
@@ -138,6 +145,9 @@
     recoveryView ||= LocalTextInsertion.recoveryView(delivery, () => target, () => {
       if (session?.delivery === delivery) stateUI(state);
     });
+    // Remember a field unavailable at delivery time, even if it recovers
+    // before the next layout check.
+    if (session?.delivery === delivery) session.fieldUnavailable ||= !editable(session.element);
     recoveryView.update();
     if (status) status.textContent = session ? 'Waiting for the original input field.' : 'Stopped · text retained for review.';
   }
@@ -414,15 +424,22 @@
     });
   }
   globalThis.localWebVoice = connect;
+  function wakeOutput() {
+    if (session && active() === session.element) void session.delivery.wake();
+  }
   function listen() {
     listeners = new AbortController();
     const options = { capture: true, signal: listeners.signal };
     document.addEventListener('pointerdown', event => { if (menu && event.target !== host) closeMenu(); }, options);
     document.addEventListener('focusin', focus, options);
     document.addEventListener('focusout', () => queueMicrotask(focus), options);
-    const wake = event => { if (event.isTrusted && session && active() === session.element) void session.delivery.wake(); };
+    const wake = event => { if (event.isTrusted) wakeOutput(); };
     document.addEventListener('focusin', wake, options);
-    document.addEventListener('compositionend', wake, options);
+    document.addEventListener('compositionend', event => {
+      // Chromium can mark compositionend as untrusted. Waking still requires
+      // the original field to be focused, writable, and authorized.
+      if (session && field(event.composedPath()[0]) === session.element) wakeOutput();
+    }, options);
     window.addEventListener('focus', event => { if (event.target === window) wake(event); }, options);
     for (const event of ['scroll', 'resize']) window.addEventListener(event, () => { closeMenu(); schedulePosition(); }, options);
     window.addEventListener('blur', event => { if (event.target === window) closeMenu(); }, options);
