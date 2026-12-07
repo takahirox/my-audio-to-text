@@ -2106,14 +2106,14 @@ for (const id of ['lexical', 'draft']) for (const route of ['website mic', 'tool
 
   await t.website.locator(selector).evaluate(element => {
     window.rejectMultiline = event => { event.preventDefault(); event.stopImmediatePropagation(); };
-    element.addEventListener('paste', rejectMultiline, true);
+    element.addEventListener('beforeinput', rejectMultiline, true);
   });
   await send('\nretained'); await send(' tail');
   await expect(t.website.locator('[data-local-text-recovery]')).toBeVisible();
   expect(await t.website.evaluate(id => editors[id].read(), id)).toBe('hello voice voice voice\nnext manual\nfinal');
   if (r) { await recording(t); expect((await pageCapture(t)).streams).toBe(1); expect(await r.evaluate(() => voiceResources.workers.filter(w => !w.released).length)).toBe(1); }
   else expect(await t.library.evaluate(() => ({ failed: !!toolbarOutput.failed, severity: toolbarOutputStates.at(-1)[2] }))).toEqual({ failed: false, severity: 'warning' });
-  await t.website.locator(selector).evaluate(element => element.removeEventListener('paste', rejectMultiline, true));
+  await t.website.locator(selector).evaluate(element => element.removeEventListener('beforeinput', rejectMultiline, true));
   await recoveryAction(t, 'Retry in original field');
   await expect(t.website.locator('[data-local-text-recovery]')).toHaveCount(0);
   await expect.poll(() => t.website.evaluate(id => editors[id].read(), id)).toBe('hello voice voice voice\nnext manual\nfinal\nretained tail');

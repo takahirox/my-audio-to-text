@@ -150,8 +150,26 @@
           const options = { capture: true, signal: owner.listeners.signal };
           const wake = event => { if (event.isTrusted) void owner.delivery.wake(); };
           document.addEventListener('focusin', wake, options);
+          document.addEventListener('compositionend', event => {
+            // Chromium can mark compositionend as untrusted. It only wakes
+            // delivery, which still checks the current target's authorization.
+            if (field(event.composedPath()[0]) === active()) void owner.delivery.wake();
+          }, options);
           document.addEventListener('pointerup', event => {
             if (selectedField && selectedField !== owner.delivery.owner.element) wake(event);
+          }, options);
+          let labelControl;
+          document.addEventListener('click', event => {
+            if (!event.isTrusted) return;
+            const path = event.composedPath();
+            const control = labelControl;
+            labelControl = path.find(element => element instanceof HTMLLabelElement)?.control;
+            // The browser forwards a trusted label click to its control after
+            // focusing it. Scripted focus alone does not select the control.
+            if (control && path[0] === control && active() === control) {
+              selectField(control);
+              wake(event);
+            }
           }, options);
           document.addEventListener('keyup', event => { if (event.key === 'Tab') wake(event); }, options);
           window.addEventListener('focus', event => { if (event.target === window) wake(event); }, options);

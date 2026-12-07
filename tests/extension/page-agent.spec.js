@@ -98,6 +98,48 @@ test('deliberate pointer and keyboard field selections still route later success
   } finally { await page.close(); }
 });
 
+test('a trusted label click drains buffered toolbar text into its associated field', async () => {
+  const page = await fixture();
+  const second = page.locator('#second');
+  try {
+    await page.evaluate(() => {
+      const label = document.createElement('label'), caption = document.createElement('span');
+      label.htmlFor = 'second'; caption.textContent = 'Notes field';
+      label.append(caption); document.querySelector('#second').before(label);
+    });
+    await page.locator('#first').click();
+    expect(await append(page, 0, ' A')).toMatchObject({ inserted: true });
+    await page.locator('label').evaluate(label => label.click());
+    await expect(second).toBeFocused();
+    expect(await append(page, 1, ' B')).toMatchObject({ outcome: 'not-inserted' });
+    expect(await append(page, 2, ' C')).toMatchObject({ outcome: 'not-inserted' });
+    await expect(second).toHaveValue('notes');
+    await page.locator('#secret').click();
+    await page.locator('label span').click();
+    await expect(second).toBeFocused();
+    await expect(second).toHaveValue('notes B C');
+    await expect(page.locator('[data-local-text-recovery]')).toHaveCount(0);
+  } finally { await page.close(); }
+});
+
+test('IME commit drains buffered toolbar text in the still-focused field', async () => {
+  const page = await fixture();
+  const cdp = await page.context().newCDPSession(page);
+  const first = page.locator('#first');
+  try {
+    await first.click();
+    expect(await append(page, 0, ' A')).toMatchObject({ inserted: true });
+    await cdp.send('Input.imeSetComposition', { text: 'あ', selectionStart: 1, selectionEnd: 1 });
+    expect(await append(page, 1, ' B')).toMatchObject({ outcome: 'not-inserted', skipped: expect.stringContaining('composing') });
+    await append(page, 2, ' C');
+    await expect(first).toHaveValue('manual Aあ');
+    await cdp.send('Input.insertText', { text: 'あ' });
+    await expect(first).toBeFocused();
+    await expect(first).toHaveValue('manual Aあ B C');
+    await expect(page.locator('[data-local-text-recovery]')).toHaveCount(0);
+  } finally { await cdp.detach(); await page.close(); }
+});
+
 for (const keyboard of [false, true]) test(`initial targetless text drains in order on ${keyboard ? 'keyboard' : 'pointer'} focus`, async () => {
   const page = await fixture();
   try {
@@ -254,6 +296,37 @@ test('toolbar focus changes interrupt a drain and send only its remaining text t
     await expect(page.locator('[data-local-text-recovery]')).toHaveCount(0);
     expect(await append(page, 3, ' D')).toMatchObject({ inserted: true });
     await expect(page.locator('#first')).toHaveValue('manual A C D');
+  } finally { await page.close(); }
+});
+
+test('toolbar Stop retains a deferred paste for review after a single dispatch', async () => {
+  const page = await fixture();
+  try {
+    await page.evaluate(() => {
+      const editor = document.createElement('div');
+      editor.id = 'deferred'; editor.contentEditable = 'true'; editor.dataset.lexicalEditor = 'true';
+      editor.style.whiteSpace = 'pre-wrap'; editor.textContent = 'notes';
+      document.body.append(editor);
+      window.deferredPastes = [];
+      editor.addEventListener('paste', event => {
+        event.preventDefault();
+        const text = event.clipboardData.getData('text/plain');
+        deferredPastes.push(() => { editor.textContent += text; });
+      });
+    });
+    const editor = page.locator('#deferred');
+    await editor.click();
+    await page.keyboard.press('End');
+    const result = await append(page, 0, '\nvoice');
+    await expect(editor).toHaveText('notes');
+    await page.evaluate(() => command('stop'));
+    expect(await page.evaluate(() => deferredPastes.length)).toBe(1);
+    expect(result).toMatchObject({ outcome: 'ambiguous' });
+    expect((await recovery(page)).status).toContain('Insertion uncertain');
+    await recovery(page, 'Review text');
+    expect((await recovery(page)).text).toBe('\nvoice');
+    await page.evaluate(() => { for (const paste of deferredPastes) paste(); });
+    expect(await editor.textContent()).toBe('notes\nvoice');
   } finally { await page.close(); }
 });
 

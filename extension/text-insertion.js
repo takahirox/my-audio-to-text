@@ -103,8 +103,8 @@
     const focused = () => targetFocused(element) && (allowInactiveNative && native(element) || document.hasFocus() && active() === element);
     // These editors reconcile native multiline DOM edits as text-leaf changes,
     // losing blocks/content. Their public paste handlers instead update the
-    // model transactionally. This untrusted event has no browser default edit;
-    // ignored handlers with no effects remain uninserted. See web-voice-377.md.
+    // model transactionally. This untrusted event has no browser default edit,
+    // but a handler can schedule an edit after reconciliation. See web-voice-377.md.
     const modelPaste = !native(element) && /[\r\n]/.test(text) && element.matches('[data-lexical-editor],.public-DraftEditor-content');
     if (modelPaste && (typeof DataTransfer !== 'function' || typeof ClipboardEvent !== 'function')) return notInserted('This editor cannot safely accept multiline browser edits. Copy the retained text.');
     if (composing.has(element)) return notInserted('Finish composing, then reselect the insertion point and retry.');
@@ -187,17 +187,8 @@
       changed ||= observer.takeRecords().length > 0;
       const actual = native(element) ? value(element) : canonical(richText(element));
       if (!valid() || actual !== expected || (!native(element) && !input && !changed)) {
-        // A paste handler can consume a same-text replacement and move only
-        // the caret. Without a DOM/input signal that is uncertain, not a safe
-        // no-op to replay at the now-collapsed selection.
-        let sameSelection = true;
-        if (modelPaste) {
-          try {
-            const current = range(element), saved = owner.range;
-            sameSelection = current.startContainer === saved.startContainer && current.startOffset === saved.startOffset && current.endContainer === saved.endContainer && current.endOffset === saved.endOffset;
-          } catch { sameSelection = false; }
-        }
-        if (!input && !changed && sameSelection && value(element) === before && valid()) return notInserted('Browser editing had no observable effect.');
+        // A dispatched model paste can still take effect after this check.
+        if (!modelPaste && !input && !changed && value(element) === before && valid()) return notInserted('Browser editing had no observable effect.');
         return ambiguous('The editor did not confirm insertion.');
       }
       if (modelPaste) {
