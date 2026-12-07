@@ -175,11 +175,16 @@ final class GraphHost {
             return;
         }
         if ("start".equals(action)) keyboardSession = true;
+        if ("cancel".equals(action) && !session.isEmpty()) { cancel(""); return; }
         event("keyboard", action);
     }
 
     void selectionChanged(VoiceKeyboard owner) {
         if (keyboard == owner && keyboardSession && selecting) event("selection", owner.selectedText());
+    }
+
+    void connectionChanged(VoiceKeyboard owner) {
+        if (keyboard == owner && focused && owner.hasVoiceConnection()) event("focusedInput", session);
     }
 
     private void refreshKeyboard() {
@@ -387,14 +392,14 @@ final class GraphHost {
             releaseAudioFocus();
         }
         if ("stopping".equals(nextPhase)) panels.clear();
+        if ("preparing".equals(nextPhase) && !next.equals(session)) {
+            focused = args.optBoolean(3) && keyboardSession;
+            selecting = args.optBoolean(4);
+        }
         session = next;
         phase = nextPhase;
         status = args.optString(2);
         if ("idle".equals(phase)) keyboardSession = false;
-        if ("preparing".equals(phase)) {
-            focused = args.optBoolean(3) && keyboardSession;
-            selecting = args.optBoolean(4);
-        }
         refreshKeyboard();
     }
 
@@ -451,7 +456,8 @@ final class GraphHost {
                 case "playbackStop" -> { if (args.getString(0).equals(session)) stopPlayback(); }
                 case "insert" -> {
                     requireSession(args.getString(0));
-                    result = focused && keyboard != null && keyboard.commit(args.getString(1));
+                    if (!focused) throw new IllegalStateException("The voice keyboard session is no longer authorized.");
+                    result = keyboard == null ? "unavailable" : keyboard.commit(args.getString(1));
                 }
                 case "selection" -> {
                     requireSession(args.getString(0));

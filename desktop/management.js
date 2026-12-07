@@ -396,6 +396,14 @@ function update(value) {
   element('cancel-live').hidden = !active || phase === 'canceling';
   element('live-state').textContent = ({ preparing: 'Preparing…', running: microphone ? 'Recording' : 'Running',
     stopping: 'Finishing…', canceling: 'Canceling…' })[phase] || '';
+  const { waitingForInput, outputWarning, retainedText = '' } = value.session;
+  const focusStatus = element('focused-output-status');
+  focusStatus.textContent = [waitingForInput && 'Waiting for an input field.', outputWarning].filter(Boolean).join(' ');
+  focusStatus.hidden = !focusStatus.textContent;
+  element('retained-output').hidden = !retainedText;
+  if (!retainedText) element('retained-output').open = false;
+  const recovery = element('retained-output-text');
+  if (recovery.value !== retainedText) recovery.value = retainedText;
   renderDisplays(value.session.displays || []);
   if (phase === 'preparing') for (const display of displays.values()) {
     for (const port of Object.keys(display.inputs)) display.render([], port);

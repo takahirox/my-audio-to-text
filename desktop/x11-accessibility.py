@@ -239,19 +239,20 @@ class Focus:
             self.x_event()
             try:
                 self.require_authorization(token)
-                if self.focus_is_settling() or not self.insert(token, text):
+                outcome = None if self.focus_is_settling() else self.insert(token, text)
+                if outcome is None:
                     # A held shortcut can outlast the host request timeout.
                     now = time.monotonic()
                     if now >= next_update:
                         send({**reply, "waiting": True})
                         next_update = now + 1
                     return True
+                if outcome != "dispatched":
+                    reply["outcome"] = outcome
             except AuthorizationError:
                 reply["error"] = AUTHORIZATION_ERROR
             except (TargetError, GLib.Error, error.XError):
-                # The target can disappear or reject an edit. Consume the
-                # chunk even if AT-SPI may have already applied it.
-                pass
+                reply["outcome"] = "unavailable"
             except Exception:
                 reply["error"] = "The X11 accessibility service could not deliver text."
             send(reply)
@@ -295,7 +296,7 @@ class Focus:
             raise TargetError()
         self.x_event()
         if self.focus_is_settling():
-            return False
+            return None
         # Synchronous caret queries can run while the user changes focus.
         check_delivery_time(deadline)
         self.verify(window, frame, node)
@@ -305,27 +306,31 @@ class Focus:
         # A lost reply can leave an applied edit at the original caret.
         # Guard that offset before dispatching so later chunks cannot overtake it.
         self.unadvanced_carets[node] = (offset, before)
-        if not node.insert_text(offset, text, length):
-            del self.unadvanced_carets[node]
-            return True
-
-        check_delivery_time(deadline)
-        inserted = node.get_character_count() - before
-        if inserted == 0:
-            del self.unadvanced_carets[node]
-        elif inserted > 0:
-            # Once growth is observed, keep guarding this caret until it moves.
-            self.unadvanced_carets[node] = (offset, None)
-            if node.get_caret_offset() != offset:
+        try:
+            if not node.insert_text(offset, text, length):
                 del self.unadvanced_carets[node]
-            elif not node.get_n_selections():
-                check_delivery_time(deadline)
-                self.verify(window, frame, node)
-                check_delivery_time(deadline)
-                self.require_authorization(token)
-                if node.set_caret_offset(offset + inserted):
+                return "ambiguous"
+
+            check_delivery_time(deadline)
+            inserted = node.get_character_count() - before
+            if inserted == 0:
+                del self.unadvanced_carets[node]
+            elif inserted > 0:
+                # Once growth is observed, keep guarding this caret until it moves.
+                self.unadvanced_carets[node] = (offset, None)
+                if node.get_caret_offset() != offset:
                     del self.unadvanced_carets[node]
-        return True
+                elif not node.get_n_selections():
+                    check_delivery_time(deadline)
+                    self.verify(window, frame, node)
+                    check_delivery_time(deadline)
+                    self.require_authorization(token)
+                    if node.set_caret_offset(offset + inserted):
+                        del self.unadvanced_carets[node]
+        except (AuthorizationError, TargetError, GLib.Error, error.XError):
+            # The edit call was made. Focus loss or a lost reply can leave an edit behind.
+            return "ambiguous"
+        return "dispatched"
 
     def x_event(self, *_args):
         # Also called on a timer because synchronous Xlib replies can pull

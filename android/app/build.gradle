@@ -43,4 +43,5 @@ tasks.named('preBuild').configure { dependsOn stageGraphAssets }
 
 dependencies {
     implementation('ai.moonshine:moonshine-voice:0.1.6') { transitive = false }
+    testImplementation 'junit:junit:4.13.2'
 }

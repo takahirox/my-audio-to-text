@@ -595,7 +595,8 @@ its downstream paths while unrelated sources may continue.
 
 FocusedInputTextOutputNode appends exact plain text to the user-focused editable
 field on the toolbar-invoked tab. Inactive outputs do not inject scripts or open
-connections. Missing focus or a detached document skips that output visibly;
+connections. Missing focus retains text for automatic delivery when an eligible
+field gains focus. A detached document ends the output visibly;
 transcription displays remain usable. Permissions are scoped to the selected
 tab/document. It does not replay or retry ambiguous edits.
 

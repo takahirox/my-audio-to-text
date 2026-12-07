@@ -26,6 +26,7 @@ async function fixture() {
       onDisconnect: { addListener(listener) { window.disconnectOutput = listener; } },
       onMessage: { addListener(listener) { receive = listener; } },
       postMessage(message) {
+        if (message.event) { window.outputEvent?.(message); return; }
         const { resolve, reject } = replies.get(message.request); replies.delete(message.request);
         if (message.error) reject(Error(message.error)); else resolve(message.result);
       },
@@ -55,6 +56,7 @@ async function recovery(page, label) {
         const button = [...this.querySelectorAll('button')].find(button => button.textContent === label);
         const rect = button?.getBoundingClientRect();
         return { text: this.querySelector('textarea').value, status: this.querySelector('[role=status]').textContent,
+          retryHidden: this.querySelector('button').hidden, retryDisabled: this.querySelector('button').disabled,
           point: rect && { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 } };
       }`, arguments: [{ value: label }],
     });
@@ -79,14 +81,9 @@ for (const replace of [true, false]) test(`programmatic focus ${replace ? 'after
     await expect(page.locator('#first')).toHaveValue(replace ? 'replacement' : 'manual one');
     await expect(page.locator('#second')).toHaveValue('notes');
     await recovery(page, 'Review text'); expect((await recovery(page)).text).toBe(' two three');
-    if (replace) {
-      await page.locator('#first').click(); await recovery(page, 'Retry in original field');
-      await expect(page.locator('#first')).toHaveValue('replacement');
-      expect((await recovery(page)).status).toContain('Replacement fields require a new session');
-    } else {
-      await page.locator('#first').click(); await recovery(page, 'Retry in original field');
-      await expect(page.locator('#first')).toHaveValue('manual one two three');
-    }
+    await page.locator(replace ? '#first' : '#second').click();
+    await expect(page.locator(replace ? '#first' : '#second')).toHaveValue((replace ? 'replacement' : 'notes') + ' two three');
+    await expect(page.locator('[data-local-text-recovery]')).toHaveCount(0);
   } finally { await page.close(); }
 });
 
@@ -101,26 +98,132 @@ test('deliberate pointer and keyboard field selections still route later success
   } finally { await page.close(); }
 });
 
-for (const keyboard of [false, true]) test(`initial targetless text is retained in order until explicit ${keyboard ? 'keyboard' : 'pointer'} recovery`, async () => {
+test('a trusted Add comment click drains buffered toolbar text into the new editor', async () => {
+  const page = await fixture();
+  const editor = page.locator('#comment');
+  const addComment = page.getByRole('button', { name: 'Add comment' });
+  try {
+    await page.evaluate(() => {
+      const button = document.createElement('button');
+      button.textContent = 'Add comment';
+      button.addEventListener('click', () => {
+        let comment = document.querySelector('#comment');
+        if (!comment) {
+          comment = document.createElement('textarea');
+          comment.id = 'comment';
+          document.body.append(comment);
+        }
+        comment.focus();
+      });
+      document.body.append(button);
+    });
+    await page.locator('#first').click();
+    expect(await append(page, 0, ' A')).toMatchObject({ inserted: true });
+    await page.locator('#secret').click();
+    expect(await append(page, 1, 'B')).toMatchObject({ outcome: 'not-inserted' });
+    await expect(page.locator('[data-local-text-recovery]')).toBeVisible();
+    await addComment.evaluate(button => button.click());
+    await expect(editor).toBeFocused();
+    await expect(editor).toHaveValue('');
+    await expect(page.locator('[data-local-text-recovery]')).toBeVisible();
+    await editor.evaluate(element => element.remove());
+    await addComment.click();
+    await expect(editor).toBeFocused();
+    await expect(editor).toHaveValue('B');
+    await expect(page.locator('[data-local-text-recovery]')).toHaveCount(0);
+    await expect(page.locator('#first')).toHaveValue('manual A');
+  } finally { await page.close(); }
+});
+
+test('a trusted label click drains buffered toolbar text into its associated field', async () => {
+  const page = await fixture();
+  const second = page.locator('#second');
+  try {
+    await page.evaluate(() => {
+      const label = document.createElement('label'), caption = document.createElement('span');
+      label.htmlFor = 'second'; caption.textContent = 'Notes field';
+      label.append(caption); document.querySelector('#second').before(label);
+    });
+    await page.locator('#first').click();
+    expect(await append(page, 0, ' A')).toMatchObject({ inserted: true });
+    await page.locator('label').evaluate(label => label.click());
+    await expect(second).toBeFocused();
+    expect(await append(page, 1, ' B')).toMatchObject({ outcome: 'not-inserted' });
+    expect(await append(page, 2, ' C')).toMatchObject({ outcome: 'not-inserted' });
+    await expect(second).toHaveValue('notes');
+    await page.locator('#secret').click();
+    await page.locator('label span').click();
+    await expect(second).toBeFocused();
+    await expect(second).toHaveValue('notes B C');
+    await expect(page.locator('[data-local-text-recovery]')).toHaveCount(0);
+  } finally { await page.close(); }
+});
+
+test('IME commit drains buffered toolbar text in the still-focused field', async () => {
+  const page = await fixture();
+  const cdp = await page.context().newCDPSession(page);
+  const first = page.locator('#first');
+  try {
+    await first.click();
+    expect(await append(page, 0, ' A')).toMatchObject({ inserted: true });
+    await cdp.send('Input.imeSetComposition', { text: 'あ', selectionStart: 1, selectionEnd: 1 });
+    expect(await append(page, 1, ' B')).toMatchObject({ outcome: 'not-inserted', skipped: expect.stringContaining('composing') });
+    await append(page, 2, ' C');
+    await expect(first).toHaveValue('manual Aあ');
+    await cdp.send('Input.insertText', { text: 'あ' });
+    await expect(first).toBeFocused();
+    await expect(first).toHaveValue('manual Aあ B C');
+    await expect(page.locator('[data-local-text-recovery]')).toHaveCount(0);
+  } finally { await cdp.detach(); await page.close(); }
+});
+
+for (const sameField of [true, false]) test(`making the ${sameField ? 'original' : 'newly selected'} toolbar field writable drains queued text without another focus or TEXT event`, async () => {
+  const page = await fixture();
+  const first = page.locator('#first');
+  const target = sameField ? first : page.locator('#second');
+  const initial = sameField ? 'manual A' : 'notes';
+  try {
+    await first.click();
+    expect(await append(page, 0, ' A')).toMatchObject({ inserted: true });
+    await target.evaluate(element => { element.readOnly = true; });
+    if (!sameField) await target.click();
+    await expect(target).toBeFocused();
+    await target.evaluate(() => {
+      window.states = [];
+      window.outputEvent = event => states.push(event.waiting);
+      window.focusChanges = 0;
+      document.addEventListener('focusin', () => { focusChanges++; });
+    });
+    expect(await append(page, 1, ' B')).toMatchObject({ outcome: 'not-inserted' });
+    expect(await append(page, 2, ' C')).toMatchObject({ outcome: 'not-inserted' });
+    await expect(target).toHaveValue(initial);
+    await expect(page.locator('[data-local-text-recovery]')).toBeVisible();
+    await target.evaluate(element => { element.readOnly = false; });
+    await expect(target).toHaveValue(initial + ' B C');
+    await expect(target).toBeFocused();
+    await expect(page.locator('[data-local-text-recovery]')).toHaveCount(0);
+    expect(await page.evaluate(() => ({ focusChanges, states }))).toEqual({ focusChanges: 0, states: [true, false] });
+    expect(await append(page, 3, ' D')).toMatchObject({ inserted: true });
+    await expect(target).toHaveValue(initial + ' B C D');
+    if (!sameField) await expect(first).toHaveValue('manual A');
+  } finally { await page.close(); }
+});
+
+for (const keyboard of [false, true]) test(`initial targetless text drains in order on ${keyboard ? 'keyboard' : 'pointer'} focus`, async () => {
   const page = await fixture();
   try {
     expect(await append(page, 0, ' one')).toMatchObject({ outcome: 'not-inserted' });
     await expect(page.locator('[data-local-text-recovery]')).toBeVisible();
-    await page.locator('#second').click();
     expect(await append(page, 1, ' two')).toMatchObject({ outcome: 'not-inserted' });
     expect(await append(page, 0, ' one')).toEqual({ duplicate: true });
     await expect(page.locator('#second')).toHaveValue('notes');
     await recovery(page, 'Review text'); expect((await recovery(page)).text).toBe(' one two');
     // Unsupported targets cannot authorize recovery or consume the queue.
-    await page.locator('#secret').click(); await recovery(page, 'Retry in selected field');
+    await page.locator('#secret').click();
     expect((await recovery(page)).text).toBe(' one two');
     await expect(page.locator('#secret')).toHaveValue('');
-    await page.locator('#second').click();
-    if (keyboard) {
-      await page.locator('#secret').evaluate(element => { element.tabIndex = -1; });
-      // The revealed review textarea precedes Retry in keyboard order.
-      await page.keyboard.press('Tab'); await page.keyboard.press('Tab'); await page.keyboard.press('Enter');
-    } else await recovery(page, 'Retry in selected field');
+    if (keyboard) await page.keyboard.press('Shift+Tab');
+    else await page.locator('#second').click();
     await expect(page.locator('#second')).toHaveValue('notes one two');
     await expect(page.locator('[data-local-text-recovery]')).toHaveCount(0);
     expect(await append(page, 1, ' two')).toEqual({ duplicate: true });
@@ -129,7 +232,7 @@ for (const keyboard of [false, true]) test(`initial targetless text is retained 
   } finally { await page.close(); }
 });
 
-test('actual toolbar output preserves bounded recovery on overflow until explicit Stop closes the connection', async () => {
+test('actual toolbar Stop keeps bounded text available only for manual recovery', async () => {
   const page = await fixture();
   try {
     await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
@@ -138,7 +241,7 @@ test('actual toolbar output preserves bounded recovery on overflow until explici
       window.states = []; window.outputDisconnects = 0; window.context = { signal: new AbortController().signal };
       window.node = new OutputModule.FocusedInputTextOutputNode({
         target: { tabId: 42, documentId: 'fixture', label: 'Fixture' }, onState: (...state) => states.push(state),
-        connectionFactory: () => ({ request: command, close() { outputDisconnects++; disconnectOutput(); } }),
+        connectionFactory: (_, onEvent) => { window.outputEvent = onEvent; return { request: command, close() { outputDisconnects++; disconnectOutput(); } }; },
       });
       await node.start(context);
       for (let sequence = 0; sequence < 128; sequence++) await node.receive('text', 'x', context);
@@ -152,7 +255,11 @@ test('actual toolbar output preserves bounded recovery on overflow until explici
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('x'.repeat(128));
     await page.evaluate(() => node.stop());
     expect(await page.evaluate(() => outputDisconnects)).toBe(1);
-    await expect(page.locator('[data-local-text-recovery]')).toHaveCount(0);
+    await expect(page.locator('[data-local-text-recovery]')).toBeVisible();
+    await page.locator('#first').click();
+    expect((await recovery(page)).retryHidden).toBe(true);
+    await expect(page.locator('#first')).toHaveValue('manual');
+    expect((await recovery(page)).text).toBe('x'.repeat(128));
     await page.locator('#first').click(); await page.evaluate(() => { connectOutput(); return command('output'); });
     expect(await append(page, 0, ' fresh')).toMatchObject({ inserted: true });
     await expect(page.locator('#first')).toHaveValue('manual fresh');
@@ -161,7 +268,7 @@ test('actual toolbar output preserves bounded recovery on overflow until explici
   } finally { await page.close(); }
 });
 
-test('incoming toolbar output is acknowledged during a Retry longer than the real RPC timeout and remains recoverable', async () => {
+test('incoming toolbar output is acknowledged during a focus drain longer than the real RPC timeout', async () => {
   const page = await fixture();
   const segments = Array.from({ length: 100 }, (_, index) => ` [${index}]`);
   const incoming = ' incoming';
@@ -191,13 +298,13 @@ test('incoming toolbar output is acknowledged during a Retry longer than the rea
       await node.start(context);
       for (const text of segments) await node.receive('text', text, context);
       window.retryStarted = 0; window.retryAttempts = 0;
-      window.rejectLast = event => {
+      const first = document.querySelector('#first');
+      first.maxLength = first.value.length + segments.slice(0, -1).join('').length;
+      first.addEventListener('beforeinput', () => {
         retryStarted ||= performance.now(); retryAttempts++;
-        if (event.data === segments.at(-1)) event.preventDefault();
-      };
-      document.querySelector('#first').addEventListener('beforeinput', rejectLast);
+      });
     }, segments);
-    await page.locator('#first').click(); await recovery(page, 'Retry in selected field');
+    await page.locator('#first').click();
     await expect.poll(() => page.evaluate(() => retryAttempts)).toBeGreaterThan(0);
     const receipt = await page.evaluate(async text => {
       const started = performance.now();
@@ -207,14 +314,15 @@ test('incoming toolbar output is acknowledged during a Retry longer than the rea
     expect(receipt).toMatchObject({ failed: false, closed: 0 });
     expect(receipt.elapsed).toBeLessThan(2000);
     expect(receipt.attempts).toBeLessThan(100);
-    await expect.poll(async () => (await recovery(page)).status, { timeout: 20000 }).toContain('rejected insertion');
+    await expect.poll(() => page.evaluate(() => retryAttempts), { timeout: 20000 }).toBe(99);
+    await expect(page.locator('#first')).toHaveValue('manual' + segments.slice(0, -1).join(''));
+    await expect.poll(async () => (await recovery(page)).status).toContain('Waiting for an input field');
     expect(await page.evaluate(() => performance.now() - retryStarted)).toBeGreaterThan(10000);
     expect(await page.evaluate(() => ({ failed: !!node.failed, closed: outputDisconnects, attempts: retryAttempts })))
-      .toEqual({ failed: false, closed: 0, attempts: 100 });
-    await expect(page.locator('#first')).toHaveValue('manual' + segments.slice(0, -1).join(''));
+      .toEqual({ failed: false, closed: 0, attempts: 99 });
     await recovery(page, 'Review text'); expect((await recovery(page)).text).toBe(segments.at(-1) + incoming);
     expect(await append(page, 100, incoming)).toEqual({ duplicate: true });
-    await page.evaluate(() => document.querySelector('#first').removeEventListener('beforeinput', rejectLast));
+    await page.locator('#first').evaluate(element => element.removeAttribute('maxlength'));
     await page.locator('#first').click(); await recovery(page, 'Retry in original field');
     await expect(page.locator('#first')).toHaveValue('manual' + segments.join('') + incoming);
     await expect(page.locator('[data-local-text-recovery]')).toHaveCount(0);
@@ -235,5 +343,152 @@ test('targetless recovery remains visible and usable on a long page', async () =
     expect(bounds.y + bounds.height).toBeLessThanOrEqual(page.viewportSize().height);
     await recovery(page, 'Review text'); expect((await recovery(page)).text).toBe('retained');
     expect(await page.evaluate(() => scrollY)).toBe(0);
+  } finally { await page.close(); }
+});
+
+test('toolbar focus changes interrupt a drain and send only its remaining text to the next field', async () => {
+  const page = await fixture();
+  try {
+    await page.locator('#first').click();
+    await append(page, 0, ' A');
+    await page.locator('#secret').click();
+    await append(page, 1, ' B');
+    await append(page, 2, ' C');
+    await page.evaluate(() => document.querySelector('#second').addEventListener('input', () => {
+      document.querySelector('#secret').focus();
+    }, { once: true }));
+    await page.locator('#second').click();
+    await expect(page.locator('#second')).toHaveValue('notes B');
+    await expect(page.locator('#secret')).toBeFocused();
+    await page.locator('#first').click();
+    await expect(page.locator('#first')).toHaveValue('manual A C');
+    await expect(page.locator('[data-local-text-recovery]')).toHaveCount(0);
+    expect(await append(page, 3, ' D')).toMatchObject({ inserted: true });
+    await expect(page.locator('#first')).toHaveValue('manual A C D');
+  } finally { await page.close(); }
+});
+
+test('toolbar Stop retains a deferred paste for review after a single dispatch', async () => {
+  const page = await fixture();
+  try {
+    await page.evaluate(() => {
+      const editor = document.createElement('div');
+      editor.id = 'deferred'; editor.contentEditable = 'true'; editor.dataset.lexicalEditor = 'true';
+      editor.style.whiteSpace = 'pre-wrap'; editor.textContent = 'notes';
+      document.body.append(editor);
+      window.deferredPastes = [];
+      editor.addEventListener('paste', event => {
+        event.preventDefault();
+        const text = event.clipboardData.getData('text/plain');
+        deferredPastes.push(() => { editor.textContent += text; });
+      });
+    });
+    const editor = page.locator('#deferred');
+    await editor.click();
+    await page.keyboard.press('End');
+    const result = await append(page, 0, '\nvoice');
+    await expect(editor).toHaveText('notes');
+    await page.evaluate(() => command('stop'));
+    expect(await page.evaluate(() => deferredPastes.length)).toBe(1);
+    expect(result).toMatchObject({ outcome: 'ambiguous' });
+    expect((await recovery(page)).status).toContain('Insertion uncertain');
+    await recovery(page, 'Review text');
+    expect((await recovery(page)).text).toBe('\nvoice');
+    await page.evaluate(() => { for (const paste of deferredPastes) paste(); });
+    expect(await editor.textContent()).toBe('notes\nvoice');
+  } finally { await page.close(); }
+});
+
+for (const cancel of [true, false]) test(`an ${cancel ? 'explicitly canceled' : 'uncanceled'} beforeinput that edits later is never replayed into a second toolbar field`, async () => {
+  const page = await fixture();
+  const first = page.locator('#first'), second = page.locator('#second');
+  try {
+    await first.click();
+    await first.evaluate((element, cancel) => {
+      const deferred = new Promise(resolve => { window.releaseEdit = resolve; });
+      element.addEventListener('beforeinput', async event => {
+        if (cancel) event.preventDefault();
+        const text = event.data;
+        document.querySelector('#second').focus();
+        await deferred;
+        element.value += text;
+      }, { once: true });
+    }, cancel);
+    const result = await append(page, 0, ' deferred');
+    await expect(first).toHaveValue('manual');
+    await second.click();
+    // Serialize behind the focus wakeup before checking for a duplicate.
+    await page.evaluate(() => command('stop'));
+    await page.evaluate(() => releaseEdit());
+    await expect(first).toHaveValue('manual deferred');
+    await expect(second).toHaveValue('notes');
+    expect(result).toMatchObject({ outcome: 'ambiguous' });
+    expect((await recovery(page)).status).toContain('Insertion uncertain');
+    await recovery(page, 'Review text');
+    expect((await recovery(page)).text).toBe(' deferred');
+  } finally { await page.close(); }
+});
+
+test('toolbar focus wakeups never replay ambiguous edits and disconnect discards the queue', async () => {
+  const page = await fixture();
+  try {
+    await page.locator('#first').click();
+    await page.evaluate(() => document.querySelector('#first').addEventListener('input', event => {
+      event.target.value = 'reconciled';
+    }, { once: true }));
+    expect(await append(page, 0, ' uncertain')).toMatchObject({ outcome: 'ambiguous' });
+    await page.locator('#secret').click();
+    expect(await append(page, 1, ' pending')).toMatchObject({ outcome: 'not-inserted' });
+    await page.locator('#second').click();
+    await expect(page.locator('#second')).toHaveValue('notes pending');
+    await expect.poll(async () => (await recovery(page)).retryDisabled).toBe(true);
+    await recovery(page, 'Review text');
+    expect((await recovery(page)).text).toBe(' uncertain');
+    await page.evaluate(() => disconnectOutput());
+    await expect(page.locator('[data-local-text-recovery]')).toHaveCount(0);
+    await page.locator('#first').click();
+    await expect(page.locator('#first')).toHaveValue('reconciled');
+    await page.evaluate(() => { connectOutput(); return command('output'); });
+    await append(page, 0, ' fresh');
+    await expect(page.locator('#first')).toHaveValue('reconciled fresh');
+  } finally { await page.close(); }
+});
+
+for (const stop of [false, true]) test(`toolbar ${stop ? 'Stop' : 'focus'} drains known text after an interrupted buffered edit`, async () => {
+  const page = await fixture();
+  const first = page.locator('#first'), second = page.locator('#second'), secret = page.locator('#secret');
+  try {
+    await page.evaluate(() => { window.outputEvent = event => { window.waiting = event.waiting; }; });
+    await first.click();
+    expect(await append(page, 0, ' A')).toMatchObject({ inserted: true });
+    await secret.click();
+    expect(await append(page, 1, ' B')).toMatchObject({ outcome: 'not-inserted' });
+    expect(await append(page, 2, ' C')).toMatchObject({ outcome: 'not-inserted' });
+    expect(await append(page, 3, ' D')).toMatchObject({ outcome: 'not-inserted' });
+    await first.evaluate(element => {
+      element.addEventListener('beforeinput', () => document.querySelector('#secret').focus(), { once: true });
+    });
+    await first.click();
+    await expect.poll(async () => (await recovery(page)).status).toContain('Insertion uncertain');
+    await expect(secret).toBeFocused();
+    await expect(secret).toHaveValue('');
+    await expect(first).toHaveValue('manual A');
+
+    if (stop) await second.evaluate(element => { element.readOnly = true; });
+    await second.click();
+    if (stop) {
+      await second.evaluate(element => {
+        element.readOnly = false;
+        return command('stop');
+      });
+    }
+    await expect(second).toHaveValue('notes C D');
+    await expect.poll(() => page.evaluate(() => waiting)).toBe(false);
+    if (!stop) {
+      expect(await append(page, 4, ' E')).toMatchObject({ inserted: true });
+      await expect(second).toHaveValue('notes C D E');
+    }
+    await recovery(page, 'Review text');
+    expect(await recovery(page)).toMatchObject({ text: ' B', retryHidden: stop, retryDisabled: true });
   } finally { await page.close(); }
 });

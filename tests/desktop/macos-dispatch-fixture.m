@@ -14,7 +14,8 @@ static pid_t frontPid = 100;
 static pid_t systemFieldPID;
 static BOOL trusted = YES, canPost = YES;
 static BOOL secureInput, protectedField, disabledField, readOnly, notEditable;
-static BOOL modifiers, noField, systemField, noRole, menu, button;
+static BOOL modifiers, noField, systemField, noRole, menu, button, missingField;
+static BOOL editorValueMetadata;
 static CGEventFlags postedModifiers;
 static BOOL failSnapshot, failStage, failRestore, copyAfterStage, pauseAfterStage;
 static BOOL switchDuringProtection, switchLayoutAfterStage;
@@ -96,6 +97,7 @@ static AXError copyAttribute(AXUIElementRef element, CFStringRef attribute, CFTy
     }
     id result = nil;
     if ([key isEqual:@"AXFocusedUIElement"]) {
+        if (missingField) return kAXErrorNoValue;
         if (object == systemElement ? systemField : !noField) result = fields[focused];
     } else if ([key isEqual:@"AXRole"] && !noRole) {
         if (button) result = @"AXButton";
@@ -113,6 +115,12 @@ static AXError copyAttribute(AXUIElementRef element, CFStringRef attribute, CFTy
     else if ([key isEqual:@"AXFocused"]) result = @(object == fields[focused]);
     else if ([key isEqual:@"AXReadOnly"] && readOnly) result = @YES;
     else if ([key isEqual:@"AXEditable"] && notEditable) result = @NO;
+    else if ([key isEqual:@"AXSelectedTextRange"] && editorValueMetadata) {
+        NSRange selected = editors[focused].selectedRange;
+        CFRange range = CFRangeMake(selected.location, selected.length);
+        *value = AXValueCreate(kAXValueCFRangeType, &range);
+        return kAXErrorSuccess;
+    }
     else if ([key isEqual:@"AXSelectedText"]) {
         selectionReads++;
         if (!button) result = fixtureSelection;
@@ -131,6 +139,13 @@ static AXError copyAttribute(AXUIElementRef element, CFStringRef attribute, CFTy
             dispatch_time(DISPATCH_TIME_NOW, focusStallMs * NSEC_PER_MSEC + 5 * NSEC_PER_SEC)) == 0);
     }
     return result ? kAXErrorSuccess : kAXErrorAttributeUnsupported;
+}
+
+static AXError isAttributeSettable(AXUIElementRef element, CFStringRef attribute, Boolean *settable) {
+    assert((__bridge id)element == fields[focused] && CFEqual(attribute, kAXValueAttribute));
+    if (!editorValueMetadata) return kAXErrorAttributeUnsupported;
+    *settable = [editors[focused] isAccessibilitySelectorAllowed:@selector(setAccessibilityValue:)];
+    return kAXErrorSuccess;
 }
 
 static AXError setMessagingTimeout(AXUIElementRef element, float timeout) {
@@ -234,6 +249,7 @@ static void advanceTime(uint64_t ms) {
 #define AXIsProcessTrusted() (trusted)
 #define AXIsProcessTrustedWithOptions(options) (trusted)
 #define AXUIElementCopyAttributeValue copyAttribute
+#define AXUIElementIsAttributeSettable isAttributeSettable
 #define AXUIElementCreateSystemWide() ((__bridge_retained AXUIElementRef)systemElement)
 #define AXUIElementGetPid getPid
 #define AXObserverCreate createSelectionObserver
@@ -294,6 +310,7 @@ static void handleFixture(NSDictionary *message) {
     if (options[@"focused"]) focused = [options[@"focused"] unsignedIntegerValue];
     if (options[@"frontPid"]) frontPid = [options[@"frontPid"] intValue];
     if (options[@"noField"]) noField = [options[@"noField"] boolValue];
+    if (options[@"missingField"]) missingField = [options[@"missingField"] boolValue];
     if (options[@"systemField"]) systemField = [options[@"systemField"] boolValue];
     if (options[@"systemFieldPID"]) systemFieldPID = [options[@"systemFieldPID"] intValue];
     if (options[@"menu"]) menu = [options[@"menu"] boolValue];
@@ -302,6 +319,7 @@ static void handleFixture(NSDictionary *message) {
     if (options[@"axFailure"]) axFailure = options[@"axFailure"];
     if (options[@"selection"]) fixtureSelection = options[@"selection"];
     if (options[@"editorEditable"]) editors[0].editable = [options[@"editorEditable"] boolValue];
+    if (options[@"editorValueMetadata"]) editorValueMetadata = [options[@"editorValueMetadata"] boolValue];
     if (options[@"failSnapshot"]) failSnapshot = [options[@"failSnapshot"] boolValue];
     if (options[@"failStage"]) failStage = [options[@"failStage"] boolValue];
     if (options[@"failRestore"]) failRestore = [options[@"failRestore"] boolValue];

@@ -210,6 +210,82 @@ test('fatal helper failure discards queued output and cannot overlap cleanup wit
   assert.deepEqual(writes, ['in flight']);
 });
 
+test('focused TEXT is buffered in order across interrupted drains and session boundaries', async () => {
+  const attempts = [], writes = [];
+  let eligible = true;
+  const controller = new DesktopSession({
+    target: { request: async (action, _, text) => {
+      if (action !== 'insert') return;
+      attempts.push(text);
+      if (!eligible) return { outcome: 'unavailable' };
+      if (text === 'B') { eligible = false; return { outcome: 'ambiguous' }; }
+      writes.push(text);
+    } },
+    run: async () => {}, onChange() {}, onDisplay() {},
+  });
+  await controller.start(plan());
+  const first = controller.current.id;
+  await controller.insert(first, 'A');
+  eligible = false;
+  await controller.insert(first, 'B');
+  await controller.insert(first, 'C');
+  assert.deepEqual(attempts, ['A', 'B']);
+  assert.equal(controller.state.waitingForInput, true);
+  assert.equal(controller.state.phase, 'running');
+
+  eligible = true;
+  controller.focusAvailable(first);
+  await controller.current.drain;
+  assert.deepEqual(attempts, ['A', 'B', 'B', 'C']);
+  assert.match(controller.state.outputWarning, /could not be confirmed/);
+  assert.equal(controller.state.waitingForInput, true);
+  eligible = true;
+  controller.focusAvailable(first);
+  await controller.current.drain;
+  assert.equal(controller.state.waitingForInput, false);
+  await controller.insert(first, 'D');
+  assert.deepEqual(writes, ['A', 'C', 'D']);
+
+  eligible = false;
+  await controller.insert(first, ' remaining\n');
+  await controller.stop();
+  assert.equal(controller.state.phase, 'idle');
+  assert.equal(controller.state.retainedText, ' remaining\n');
+  eligible = true;
+  controller.focusAvailable(first);
+  assert.deepEqual(writes, ['A', 'C', 'D']);
+
+  await controller.start(plan());
+  const second = controller.current.id;
+  assert.equal(controller.state.retainedText, '');
+  eligible = false;
+  await controller.insert(second, 'discard');
+  eligible = true;
+  controller.focusAvailable(first);
+  assert.equal(controller.current.drain, null);
+  await controller.cancel();
+  controller.focusAvailable(second);
+  assert.equal(controller.state.retainedText, '');
+  await controller.start(plan());
+  await controller.insert(controller.current.id, 'fresh');
+  await controller.stop();
+  assert.deepEqual(writes, ['A', 'C', 'D', 'fresh']);
+});
+
+test('focused output reports saturation while preserving the accepted queue', async () => {
+  const controller = new DesktopSession({
+    target: { request: async () => ({ outcome: 'unavailable' }) }, run: async () => {}, onChange() {}, onDisplay() {},
+  });
+  await controller.start(plan());
+  const { id } = controller.current;
+  for (let i = 0; i < 128; i++) await controller.insert(id, 'x');
+  await controller.insert(id, 'overflow');
+  assert.equal(controller.state.phase, 'running');
+  assert.match(controller.state.outputWarning, /could not be retained/);
+  await controller.stop();
+  assert.equal(controller.state.retainedText, 'x'.repeat(128));
+});
+
 test('authorization and microphone denial fail visibly, then a new Start succeeds', async () => {
   let starts = 0, releases = 0, cancels = 0;
   let failAuthorization = true;

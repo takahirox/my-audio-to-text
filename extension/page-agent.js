@@ -4,13 +4,16 @@
   if (globalThis.localTextPageAgent) return;
   globalThis.localTextPageAgent = true;
   const { editable, field, active, Delivery } = LocalTextInsertion;
+  const stoppedRecoveries = new Set();
   // Keep only an actually focused element, never search for arbitrary fields.
   // Chrome retains activeElement while Live steals window focus. Some editors
   // blur on window deactivation; retain their last trusted focus in that case.
   let previousFocus = editable(active()) ? active() : null;
   let selectedField = null, selectionRevision = 0;
   function selectField(element) {
-    selectedField = editable(element) ? element : null;
+    // Preserve the trusted selection while the field is temporarily read-only.
+    // Delivery still requires current focus and editability.
+    selectedField = element;
     selectionRevision++;
   }
   document.addEventListener('focusin', event => {
@@ -33,7 +36,10 @@
   document.addEventListener('keyup', event => {
     if (event.isTrusted && event.key === 'Tab') selectField(active());
   }, true);
-  window.addEventListener('pagehide', () => { previousFocus = null; });
+  window.addEventListener('pagehide', () => {
+    previousFocus = null;
+    for (const discard of stoppedRecoveries) discard();
+  });
   function focusedField() {
     const element = active();
     // Frames and unsupported controls supersede retained focus even if blurred.
@@ -84,12 +90,12 @@
   }
   chrome.runtime.onConnect.addListener(port => {
     if (port.name !== 'local-page-target' || port.sender?.id !== chrome.runtime.id) return;
-    let disposed = false, output, recovery, stopSelection;
+    let disposed = false, output, stopSelection;
     const post = message => { if (!disposed) { try { port.postMessage(message); } catch { cleanup(); } } };
     function cleanup() {
       disposed = true;
       stopSelection?.(); stopSelection = null;
-      output?.delivery?.dispose(); output = null; recovery?.remove(); recovery = null;
+      output?.listeners.abort(); output?.delivery.dispose(); output = null;
     }
     port.onDisconnect.addListener(cleanup);
     async function command(message) {
@@ -108,36 +114,114 @@
           return true;
         }
         case 'output': {
-          output?.delivery?.dispose(); recovery?.remove(); recovery = null;
-          output = { last: -1 }; return true;
+          output?.listeners.abort(); output?.delivery.dispose();
+          for (const discard of stoppedRecoveries) discard();
+          const owner = output = { selectionRevision, listeners: new AbortController() };
+          let recovery, eligibilityTimer, waiting = false;
+          const eligibleFocus = () => {
+            const element = active();
+            return document.hasFocus() && editable(element) ? element : null;
+          };
+          function stopEligibilityCheck() {
+            clearInterval(eligibilityTimer);
+            eligibilityTimer = undefined;
+          }
+          owner.listeners.signal.addEventListener('abort', stopEligibilityCheck, { once: true });
+          function discard() {
+            owner.delivery.dispose();
+            stoppedRecoveries.delete(discard);
+          }
+          owner.discard = discard;
+          owner.delivery = new Delivery(null, () => !disposed && output === owner, delivery => {
+            const pendingDelivery = !!delivery.nextPending;
+            // A field can become writable while staying focused. Sample only
+            // with retryable text pending; wake still enforces target authorization.
+            if (owner.listeners.signal.aborted || !pendingDelivery) stopEligibilityCheck();
+            else if (eligibilityTimer === undefined) {
+              let previous = eligibleFocus();
+              eligibilityTimer = setInterval(() => {
+                const current = eligibleFocus();
+                const becameEligible = current && current !== previous;
+                previous = current;
+                if (becameEligible) void delivery.wake();
+              }, 250);
+            }
+            if (pendingDelivery !== waiting) {
+              waiting = pendingDelivery;
+              post({ event: 'output-waiting', waiting });
+            }
+            if (!delivery.pending.length) { recovery?.remove(); recovery = null; return; }
+            recovery ||= LocalTextInsertion.recoveryView(delivery, () => delivery.owner.element, () => {
+              if (delivery.finishing) discard();
+            });
+            recovery.update();
+          }, {
+            allowInactiveNative: true, appendNative: true, changeEvent: true, allowInitialTarget: true,
+            targetFocused: target => focusedField() === target,
+            focusedTarget() {
+              const element = focusedField();
+              if (!editable(element)) return null;
+              // An established target can move with a trusted field selection
+              // or when a page control opens an editor during a trusted click.
+              if (owner.delivery.owner.element && element !== owner.delivery.owner.element &&
+                  (selectedField !== element || selectionRevision <= owner.selectionRevision)) return null;
+              owner.selectionRevision = selectionRevision;
+              return element;
+            },
+            waitingMessage: 'Waiting for an input field. Focus a writable field in this tab to continue.',
+          });
+          const options = { capture: true, signal: owner.listeners.signal };
+          const wake = event => { if (event.isTrusted) void owner.delivery.wake(); };
+          let activatingClick, labelControl;
+          document.addEventListener('focusin', event => {
+            if (!event.isTrusted) return;
+            const element = field(event.composedPath()[0]);
+            // Scripted focus events also look trusted. An indirect selection
+            // requires the trusted click to still be dispatching.
+            if (activatingClick?.eventPhase && editable(element)) selectField(element);
+            wake(event);
+          }, options);
+          document.addEventListener('compositionend', event => {
+            // Chromium can mark compositionend as untrusted. It only wakes
+            // delivery, which still checks the current target's authorization.
+            if (field(event.composedPath()[0]) === active()) void owner.delivery.wake();
+          }, options);
+          document.addEventListener('pointerup', event => {
+            if (selectedField && selectedField !== owner.delivery.owner.element) wake(event);
+          }, options);
+          document.addEventListener('click', event => {
+            if (!event.isTrusted) return;
+            const path = event.composedPath();
+            activatingClick = !editable(field(path[0])) && !path.some(ownControl) ? event : null;
+            const control = labelControl;
+            labelControl = path.find(element => element instanceof HTMLLabelElement)?.control;
+            // The browser forwards a trusted label click to its control after
+            // focusing it. Scripted focus alone does not select the control.
+            if (control && path[0] === control && active() === control) {
+              selectField(control);
+              wake(event);
+            }
+          }, options);
+          document.addEventListener('keyup', event => { if (event.key === 'Tab') wake(event); }, options);
+          window.addEventListener('focus', event => { if (event.target === window) wake(event); }, options);
+          window.addEventListener('pagehide', cleanup, options);
+          return true;
         }
         case 'append': {
           if (!output || !Number.isSafeInteger(message.sequence) || message.sequence < 0 || typeof message.text !== 'string' || message.text.length > 100000) throw Error('Invalid or inactive output session.');
-          if (message.sequence <= output.last) return { duplicate: true };
-          // Mark before editing: never retry an ambiguous DOM side effect.
-          output.last = message.sequence;
-          const element = focusedField();
-          // Focus events can also come from script/reconciliation. Switching an
-          // established target requires a new pointer or keyboard selection.
-          if (output.delivery?.owner.element && !output.delivery.pending.length && element !== output.delivery.owner.element && editable(element) && selectedField === element && selectionRevision > output.selectionRevision) {
-            output.delivery.dispose(); output.delivery = null;
-          }
-          if (!output.delivery) {
-            const owner = output;
-            output.selectionRevision = selectionRevision;
-            // A targetless Delivery still owns a bounded queue. Selecting a
-            // field later cannot replay it without the explicit Retry action.
-            output.delivery = new Delivery(editable(element) ? element : null, (target = owner.delivery.owner.element) => !disposed && output === owner && focusedField() === target,
-              delivery => {
-                if (!delivery.pending.length) { recovery?.remove(); recovery = null; return; }
-                recovery ||= LocalTextInsertion.recoveryView(delivery, () => delivery.owner.element);
-                recovery.update();
-              }, { allowInactiveNative: true, appendNative: true, changeEvent: true, allowInitialTarget: true });
-          }
-          // Retained text stays bound to its original target, if any.
           return output.delivery.append(message.sequence, message.text);
         }
-        case 'stop': output?.delivery?.dispose(); output = null; recovery?.remove(); recovery = null; return true;
+        case 'stop': {
+          const owner = output;
+          if (!owner) return true;
+          owner.listeners.abort();
+          await owner.delivery.finish();
+          if (output !== owner) return;
+          output = null;
+          if (owner.delivery.pending.length) stoppedRecoveries.add(owner.discard);
+          else owner.discard();
+          return true;
+        }
         default: throw Error('Unknown page operation.');
       }
     }

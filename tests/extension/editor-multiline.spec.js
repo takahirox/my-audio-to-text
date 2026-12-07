@@ -208,7 +208,7 @@ for (const id of ['lexical', 'draft']) for (const failure of ['ignored', 'cancel
     }, { failure, id });
     if (failure === 'unavailable') await f.isolated('window.ClipboardEvent = undefined');
     const result = await append('\nnext');
-    const ambiguous = ['reconciled', 'caret-only', 'post-paste-selection'].includes(failure) || id === 'lexical' && failure === 'composition';
+    const ambiguous = ['ignored', 'cancelled', 'caret-only', 'post-paste-selection', 'reconciled'].includes(failure) || id === 'lexical' && failure === 'composition';
     expect(result.outcome).toBe(ambiguous ? 'ambiguous' : 'not-inserted');
     expect(await f.isolated(`delivery.append(0, '\\nnext')`)).toMatchObject({ duplicate: true });
     expect((await append(' tail')).outcome).toBe('not-inserted');

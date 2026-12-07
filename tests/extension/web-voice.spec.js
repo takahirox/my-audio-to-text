@@ -1620,15 +1620,17 @@ test('graph-item click captures immediately during a slow save, executes the exa
   await toolbarWorker(t).evaluate(() => releaseVoiceSave());
   await recording(t); await expect.poll(() => savedDefault(t)).toBe(b);
   // The second click lands on the page after menu removal. Lost editor focus
-  // pauses delivery until explicit reselection and recovery.
+  // pauses delivery. After Stop, the retained text is available for manual copy.
   await t.website.waitForTimeout(650); await mic(t.website); await idle(t);
   const capture = await pageCapture(t);
   expect(capture.streams).toBe(0); expect(capture.contexts.every(s => s === 'closed')).toBe(true);
   await expect(t.website.locator('#first')).toHaveValue('before after');
   await t.website.locator('#first').focus();
   await t.website.locator('#first').evaluate(e => e.setSelectionRange(7, 7));
-  await recoveryAction(t, 'Retry in original field');
-  await expect(t.website.locator('#first')).toHaveValue('before B: confirmed fixtureafter');
+  await recoveryAction(t, 'Review text');
+  expect((await recoveryUI(t)).text).toBe('B: confirmed fixture');
+  await expect(t.website.locator('#first')).toHaveValue('before after');
+  await recoveryAction(t, 'Discard retained text');
   await expect(t.website.locator('[data-local-text-recovery]')).toHaveCount(0);
   await start(t, '#second'); await recording(t);
   await t.website.waitForTimeout(650); await stop(t); await idle(t);
@@ -1935,13 +1937,17 @@ test('strict site CSP retains isolated capture without exposing an audio bridge'
   expect(t.context.pages()).toHaveLength(pages);
 });
 
-for (const reason of ['rejected insertion', 'target removed', 'focus change', 'ambiguous reconciliation']) test(`destination ${reason} retains final text without stopping microphone or ASR`, async ({ voice: t }) => {
+for (const reason of ['rejected insertion', 'target removed', 'focus change', 'ambiguous reconciliation', 'read-only', 'IME composition']) test(`destination ${reason} retains final text without stopping microphone or ASR`, async ({ voice: t }) => {
   test.skip(real);
   await enable(t); await start(t); await recording(t);
-  if (reason === 'rejected insertion') await t.website.locator('#first').evaluate(e => { window.rejectVoice = event => event.preventDefault(); e.addEventListener('beforeinput', rejectVoice); });
-  if (reason === 'target removed') await t.website.locator('#first').evaluate(e => { window.originalVoiceField = e; e.remove(); });
+  const original = t.website.locator('#first');
+  if (reason === 'rejected insertion') await original.evaluate(e => { window.rejectVoice = event => event.preventDefault(); e.addEventListener('beforeinput', rejectVoice); });
+  if (reason === 'target removed') await original.evaluate(e => { window.originalVoiceField = e; e.remove(); });
   if (reason === 'focus change') await t.website.locator('#second').focus();
-  if (reason === 'ambiguous reconciliation') await t.website.locator('#first').evaluate(e => e.addEventListener('input', () => setTimeout(() => { e.value = 'reconciled'; }, 10), { once: true }));
+  if (reason === 'ambiguous reconciliation') await original.evaluate(e => e.addEventListener('input', () => setTimeout(() => { e.value = 'reconciled'; }, 10), { once: true }));
+  if (reason === 'read-only') await original.evaluate(e => { e.readOnly = true; });
+  const ime = reason === 'IME composition' ? await t.context.newCDPSession(t.website) : null;
+  if (ime) await ime.send('Input.imeSetComposition', { text: 'あ', selectionStart: 1, selectionEnd: 1 });
   // The fixture ASR finalizes on silence; force one final while capture remains
   // live, through the actual offscreen graph and authenticated output relay.
   const r = await runtime(t);
@@ -1969,8 +1975,27 @@ for (const reason of ['rejected insertion', 'target removed', 'focus change', 'a
   if (reason === 'rejected insertion') {
     await t.website.locator('#first').evaluate(e => e.removeEventListener('beforeinput', rejectVoice));
     await t.website.locator('#first').focus();
-    await recoveryAction(t, 'Retry in original field');
+    expect((await recoveryUI(t, 'Retry in original field')).disabled).toBe(true);
+    await recoveryAction(t, 'Review text');
+    expect((await recoveryUI(t, 'Review text')).text).toBe('retained final');
+    await expect(t.website.locator('#first')).toHaveValue('before after');
+    await recording(t);
+  }
+  if (reason === 'focus change') {
+    await t.website.locator('#first').focus();
     await expect(t.website.locator('#first')).toHaveValue('before retained finalafter');
+    await expect(t.website.locator('[data-local-text-recovery]')).toHaveCount(0);
+    await recording(t);
+  }
+  if (reason === 'read-only' || ime) {
+    await expect(original).toBeFocused();
+    await expect(original).toHaveValue(ime ? 'before あafter' : 'before after');
+    if (ime) {
+      await ime.send('Input.insertText', { text: 'あ' });
+      await ime.detach();
+    } else await original.evaluate(e => { e.readOnly = false; });
+    await expect(original).toHaveValue(ime ? 'before あretained finalafter' : 'before retained finalafter');
+    await expect(original).toBeFocused();
     await expect(t.website.locator('[data-local-text-recovery]')).toHaveCount(0);
     await recording(t);
   }
@@ -1988,6 +2013,32 @@ for (const [id, selector] of Object.entries({ react: '#react textarea', pm: '#pm
   await t.website.evaluate(id => editors[id].render(), id); await t.website.waitForTimeout(80);
   const expected = id === 'react' ? 'hello wconfirmed fixtureorld' : 'hello confirmed fixtureworld';
   expect(await t.website.evaluate(id => editors[id].read(), id)).toBe(expected);
+});
+
+test('authorized toolbar TEXT drains on first eligible focus without another graph value', async ({ voice: t }) => {
+  test.skip(real);
+  await t.website.bringToFront();
+  await t.website.evaluate(() => document.activeElement.blur());
+  await t.library.evaluate(async url => {
+    const { authorizePage } = await import('./page-target.js');
+    const { FocusedInputTextOutputNode } = await import('./page-output-node.js');
+    const { Pipeline } = await import('../web/pipeline.js');
+    const { TEXT } = await import('../web/port-contracts.js');
+    const tab = (await chrome.tabs.query({})).find(tab => tab.url === url);
+    window.toolbarStates = [];
+    const output = new FocusedInputTextOutputNode({ target: await authorizePage(tab.id), onState: state => toolbarStates.push(state) });
+    const source = { outputs: { text: TEXT }, start(context) { context.emit('text', ' B'); context.emit('text', ' C'); } };
+    window.toolbarPipeline = new Pipeline({ nodes: { source, output }, connections: [{ from: ['source', 'text'], to: ['output', 'text'] }] });
+    await toolbarPipeline.start();
+    await toolbarPipeline.entries.get('output').queue;
+  }, t.website.url());
+  await expect(t.website.locator('[data-local-text-recovery]')).toBeVisible();
+  await expect(t.website.locator('#second')).toHaveValue('left right');
+  await t.website.locator('#second').click();
+  await expect(t.website.locator('#second')).toHaveValue('left right B C');
+  await expect(t.website.locator('[data-local-text-recovery]')).toHaveCount(0);
+  await expect.poll(() => t.library.evaluate(() => toolbarStates.at(-1))).toContain('no text pending');
+  await t.library.evaluate(async () => { await toolbarPipeline.stop(); await toolbarPipeline.dispose(); });
 });
 
 for (const [id, selector] of Object.entries({ react: '#react textarea', pm: '#pm .ProseMirror', lexical: '#lexical [contenteditable]', draft: '#draft [contenteditable]', quill: '#quill .ql-editor' })) test(`rich framework toolbar output ${id} uses the shared strategy with its own document authorization`, async ({ voice: t }) => {
@@ -2012,9 +2063,10 @@ for (const [id, selector] of Object.entries({ react: '#react textarea', pm: '#pm
   await t.library.evaluate(async () => toolbarOutput.receive('text', 'retained', toolbarOutputContext));
   expect(await t.library.evaluate(() => ({ failed: !!toolbarOutput.failed, severity: toolbarOutputStates.at(-1)[2] }))).toEqual({ failed: false, severity: 'warning' });
   await expect(t.website.locator('[data-local-text-recovery]')).toBeVisible();
-  await recoveryAction(t, 'Retry in original field');
-  await expect(t.website.locator('[data-local-text-recovery]')).toHaveCount(0);
-  expect(await t.website.evaluate(id => editors[id].read(), id)).toBe(id === 'react' ? 'hello worldconfirmedretained' : 'hello confirmedretainedworld');
+  expect((await recoveryUI(t, 'Retry in original field')).disabled).toBe(true);
+  await recoveryAction(t, 'Review text');
+  expect((await recoveryUI(t, 'Review text')).text).toBe('retained');
+  expect(await t.website.evaluate(id => editors[id].read(), id)).toBe(id === 'react' ? 'hello worldconfirmed' : 'hello confirmedworld');
   await t.library.evaluate(() => toolbarOutput.dispose());
 });
 
@@ -2072,14 +2124,14 @@ for (const id of ['lexical', 'draft']) for (const route of ['website mic', 'tool
 
   await t.website.locator(selector).evaluate(element => {
     window.rejectMultiline = event => { event.preventDefault(); event.stopImmediatePropagation(); };
-    element.addEventListener('paste', rejectMultiline, true);
+    element.addEventListener('beforeinput', rejectMultiline, true);
   });
   await send('\nretained'); await send(' tail');
   await expect(t.website.locator('[data-local-text-recovery]')).toBeVisible();
   expect(await t.website.evaluate(id => editors[id].read(), id)).toBe('hello voice voice voice\nnext manual\nfinal');
   if (r) { await recording(t); expect((await pageCapture(t)).streams).toBe(1); expect(await r.evaluate(() => voiceResources.workers.filter(w => !w.released).length)).toBe(1); }
   else expect(await t.library.evaluate(() => ({ failed: !!toolbarOutput.failed, severity: toolbarOutputStates.at(-1)[2] }))).toEqual({ failed: false, severity: 'warning' });
-  await t.website.locator(selector).evaluate(element => element.removeEventListener('paste', rejectMultiline, true));
+  await t.website.locator(selector).evaluate(element => element.removeEventListener('beforeinput', rejectMultiline, true));
   await recoveryAction(t, 'Retry in original field');
   await expect(t.website.locator('[data-local-text-recovery]')).toHaveCount(0);
   await expect.poll(() => t.website.evaluate(id => editors[id].read(), id)).toBe('hello voice voice voice\nnext manual\nfinal\nretained tail');

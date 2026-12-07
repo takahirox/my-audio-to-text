@@ -1,7 +1,7 @@
 // The main process authorizes focused TEXT delivery from Start through the Stop drain.
 export class DesktopSession {
-  constructor({ target, run, onChange, onDisplay, onFloatingDisplay, onSelection }) {
-    Object.assign(this, { target, run, onChange, onDisplay, onFloatingDisplay, onSelection });
+  constructor({ target, run, onChange, onDisplay, onFloatingDisplay, onSelection, focusPollMs = 0 }) {
+    Object.assign(this, { target, run, onChange, onDisplay, onFloatingDisplay, onSelection, focusPollMs });
     this.state = { phase: 'idle', error: '', microphone: false };
   }
 
@@ -12,9 +12,11 @@ export class DesktopSession {
 
   async start(plan) {
     if (this.current) return;
-    const session = { id: crypto.randomUUID(), plan, queue: Promise.resolve(), admitted: false, displays: new Map(), status: new Map() };
+    const session = { id: crypto.randomUUID(), plan, pending: [], pendingChars: 0, focusRevision: 0,
+      admitted: false, displays: new Map(), status: new Map() };
     this.current = session;
-    this.update({ phase: 'preparing', error: '', microphone: false, displays: plan.displays, actions: plan.actions, id: session.id });
+    this.update({ phase: 'preparing', error: '', waitingForInput: false, outputWarning: '', retainedText: '',
+      microphone: false, displays: plan.displays, actions: plan.actions, id: session.id });
     try {
       if (plan.focused) await this.target.request('authorize', session.id);
       if (this.current !== session || this.state.phase !== 'preparing') return;
@@ -34,13 +36,16 @@ export class DesktopSession {
   async stop() {
     const session = this.current;
     if (!session || this.state.phase !== 'running') return;
+    clearTimeout(session.focusPoll);
     this.update({ phase: 'stopping' });
     try {
       const selectionStopped = this.stopSelection(session);
       await this.run('stop', session.id);
       await selectionStopped;
-      await session.queue;
-      if (this.current === session && this.state.phase === 'stopping') await this.finish(session, 'stopping');
+      await session.drain;
+      if (!session.admitted) return;
+      await this.drainOutput(session);
+      if (session.admitted) await this.finish(session, 'stopping');
     } catch (error) { await this.cancel(error.message, session.id); }
   }
 
@@ -49,19 +54,24 @@ export class DesktopSession {
     if (!session || session.id !== id || this.state.phase === 'canceling') return session?.canceling;
     const started = session.admitted;
     session.admitted = false;
+    clearTimeout(session.focusPoll);
+    for (const item of session.pending) {
+      if (item !== session.dispatching) item.reject?.(Error('The voice typing session is no longer authorized.'));
+    }
+    session.pending.length = 0;
     // Restore the last committed snapshot before publishing cancellation.
     // Cleanup and ordinary deliveries from the canceled runtime stay closed.
     for (const { node, port, committed, provisional } of session.displays.values()) {
       if (provisional) this.onDisplay({ node, port, item: committed });
     }
-    this.update({ phase: 'canceling', error });
+    this.update({ phase: 'canceling', error, waitingForInput: false });
     return session.canceling = (async () => {
       // Release authorization before waiting for renderer cleanup. A response
       // from an already dispatched OS mutation is never retried.
       const results = await Promise.allSettled([
         this.stopSelection(session),
         this.release(session),
-        session.plan.focused ? session.queue : undefined,
+        session.drain,
         started ? this.run('cancel', session.id) : undefined,
       ]);
       await this.finish(session, 'canceling', error || results.find(result => result.status === 'rejected')?.reason?.message || '');
@@ -108,25 +118,86 @@ export class DesktopSession {
 
   async finish(session, phase, error = '') {
     session.admitted = false;
+    clearTimeout(session.focusPoll);
     await this.release(session).catch(failure => { error ||= failure.message; });
     if (this.current !== session || this.state.phase !== phase) return;
     this.current = null;
-    this.update({ phase: 'idle', error, microphone: false, actions: [], id: null });
+    const retainedText = phase === 'stopping' ? session.pending.map(item => item.text).join('') : '';
+    this.update({ phase: 'idle', error, waitingForInput: false, retainedText, microphone: false, actions: [], id: null });
   }
 
   insert(id, text) {
     const session = this.current;
-    const allowed = () => session && this.current === session && session.admitted && session.id === id && session.plan.focused;
-    if (!allowed()) return Promise.reject(Error('The voice typing session is no longer authorized.'));
+    if (!session?.admitted || session.id !== id || !session.plan.focused) {
+      return Promise.reject(Error('The voice typing session is no longer authorized.'));
+    }
     if (typeof text !== 'string' || text.length > 32768 || text.includes('\0') || !text.isWellFormed()) {
       return Promise.reject(Error('Focused output requires well-formed TEXT of up to 32,768 characters.'));
     }
-    const pending = session.queue.then(() => {
-      if (!allowed()) throw Error('The voice typing session is no longer authorized.');
-      if (text) return this.target.request('insert', id, text);
+    if (!text) return;
+    if (session.pending.length >= 128 || session.pendingChars + text.length > 1000000) {
+      this.outputWarning('Retained text is full. New text could not be retained.');
+      return;
+    }
+    const item = { text };
+    session.pending.push(item);
+    session.pendingChars += text.length;
+    if (this.state.waitingForInput) return;
+    const accepted = new Promise((resolve, reject) => { Object.assign(item, { resolve, reject }); });
+    void this.drainOutput(session);
+    return accepted;
+  }
+
+  outputWarning(message) {
+    if (this.state.outputWarning !== message) this.update({ outputWarning: message });
+  }
+
+  focusAvailable(id) {
+    const session = this.current;
+    if (!session?.admitted || session.id !== id || !session.pending.length || this.state.phase === 'stopping') return;
+    session.focusRevision++;
+    void this.drainOutput(session);
+  }
+
+  drainOutput(session) {
+    if (session.drain || !session.pending.length) return session.drain;
+    clearTimeout(session.focusPoll);
+    session.drain = Promise.resolve().then(async () => {
+      try {
+        while (session.admitted && session.pending.length) {
+          const item = session.dispatching = session.pending[0], revision = session.focusRevision;
+          const result = await this.target.request('insert', session.id, item.text, this.state.waitingForInput);
+          session.dispatching = null;
+          item.resolve?.();
+          if (!session.admitted) return;
+          if (result?.outcome === 'unavailable') {
+            // Admission completes as soon as there is no destination. The
+            // graph can keep processing while the session owns these chunks.
+            for (const buffered of session.pending) {
+              buffered.resolve?.();
+              delete buffered.resolve;
+              delete buffered.reject;
+            }
+            if (!this.state.waitingForInput) this.update({ waitingForInput: true });
+            // Android can report a new connection while the old request is in flight.
+            if (revision !== session.focusRevision) continue;
+            if (this.focusPollMs && this.state.phase !== 'stopping') {
+              session.focusPoll = setTimeout(() => this.focusAvailable(session.id), this.focusPollMs);
+            }
+            return;
+          }
+          session.pending.shift();
+          session.pendingChars -= item.text.length;
+          if (result?.outcome === 'ambiguous') this.outputWarning('An insertion could not be confirmed. Check the receiving field.');
+        }
+        if (session.admitted && this.state.waitingForInput) this.update({ waitingForInput: false });
+      } catch (error) {
+        session.dispatching?.reject?.(error);
+        void this.cancel(error.message, session.id);
+      }
+      finally { session.drain = session.dispatching = null; }
     });
-    session.queue = pending.catch(error => { void this.cancel(error.message, id); });
-    return pending;
+    return session.drain;
   }
 
   captureState(id, microphone, error) {

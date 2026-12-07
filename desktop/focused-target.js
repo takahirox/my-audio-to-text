@@ -32,7 +32,7 @@ export class FocusedTarget {
     return worker;
   }
 
-  request(action, token, text) {
+  request(action, token, text, retained) {
     if (['release', 'stop-selection'].includes(action) && (!this.worker || this.closing)) return Promise.resolve();
     if (this.closing) return Promise.reject(Error('Accessibility session closed.'));
     if (this.draining) return Promise.reject(Error(timeoutError));
@@ -41,7 +41,7 @@ export class FocusedTarget {
     if (action === 'authorize') worker.token = token;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => this.disconnect(worker, timeoutError, process.platform === 'darwin'), 7000);
-      this.pending.set(request, ({ error, waiting }) => {
+      this.pending.set(request, ({ error, waiting, outcome }) => {
         if (waiting) {
           timer.refresh();
           return;
@@ -50,9 +50,9 @@ export class FocusedTarget {
         this.pending.delete(request);
         if (action === 'release' && worker.token === token) worker.token = null;
         if (error) reject(Error(error));
-        else resolve();
+        else resolve(outcome && { outcome });
       });
-      worker.process.stdin.write(JSON.stringify({ request, action, token, text }) + '\n');
+      worker.process.stdin.write(JSON.stringify({ request, action, token, text, retained }) + '\n');
     });
   }
 

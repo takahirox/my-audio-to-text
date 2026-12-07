@@ -111,20 +111,28 @@ enable assistive technology in the session and reopen the target application.
 ### Focused fields
 
 Each nonempty TEXT chunk delivered to the focused output follows the current
-focus. A chunk can go to the new field even if you began speaking before
-switching focus. Recording continues through focus changes. Stop drains
-accepted chunks using the same rule. Cancel or Quit discards pending chunks
-and finishes any clipboard cleanup for a Paste already sent.
+focus. When the target is unavailable, recording and other graph branches
+continue while the indicator shows **Waiting for an input field**. The session
+holds up to 128 chunks or 1,000,000 UTF-16 code units in memory and reports
+if additional text cannot be retained. On return to a usable field, the app
+automatically sends the pending chunks in order, even during a pause in speech.
+Stop finishes capture and sends what it can. Use **Review focused output** in
+the tray menu to review and manually copy any remaining text from Live before
+starting another session. Cancel or Quit discards pending chunks and finishes
+clipboard cleanup for any Paste already sent.
 
 On macOS, the helper waits for the shortcut and modifiers to be released,
 stages the text on the system clipboard, and checks the current focus just
 before sending Command+V. The helper stages Unicode, whitespace, line breaks,
 and tabs as plain text. The current app handles Paste normally, including
 selection replacement, formatting, truncation, or rejection. Fields with
-incomplete Accessibility editing metadata can receive Paste. Secure Keyboard
-Entry, a missing foreground app, an identified menu, or a field identified as
-protected, disabled, or read-only causes the helper to skip the chunk. Skipped
-chunks are discarded and delivery resumes with the next chunk in a usable field.
+incomplete Accessibility editing metadata can receive ordinary Paste. Secure
+Keyboard Entry, a missing foreground app, and controls identified as protected,
+disabled, read-only, or non-editable cause text to wait. While text waits, the
+helper checks the foreground field roughly every 350 ms and looks for evidence
+of editable text before staging the clipboard. Some custom editors expose too
+little Accessibility metadata for automatic flush. Use a detected editor or
+recover the text from Live after Stop.
 
 The helper gives each Paste 250 ms to read the clipboard before attempting
 to restore the previous clipboard and starting the next chunk. It preserves
@@ -134,7 +142,8 @@ If the helper cannot read the existing clipboard at all, it stops before
 staging text.
 Restoration checks the clipboard generation to preserve a newer copy. macOS
 provides neither an atomic clipboard swap nor confirmation that a field
-completed Paste. An app that reads very late or during a concurrent copy
+completed Paste. Once the helper posts a paste, it consumes that chunk even if
+the app rejects the edit. An app that reads very late or during a concurrent copy
 can receive different clipboard contents. Dictation stages text and restores
 clipboard items for the current Mac only. It marks the temporary text as
 transient. Clipboard history or clipboard managers can still record the
@@ -147,8 +156,9 @@ field.
 On X11, the helper resolves the current focused field for each chunk. The
 control must expose AT-SPI `Text` and `EditableText` interfaces. Place a
 caret in an editable span and clear any selection. AT-SPI inserts at the
-caret offset and can apply the field's native constraints. It skips chunks
-while the focus is unavailable, protected, or unsupported. A browser or
+caret offset and can apply the field's native constraints. Text waits while
+focus is unavailable, protected, or unsupported. The helper consumes an edit
+with an uncertain result and reports the uncertainty. A browser or
 custom editor may expose text for reading without an editing interface. In
 the Debian X11 fixture, Chromium 156 exposes its tested web fields that way.
 The shortcut starts or stops on key release. The desktop app supports macOS

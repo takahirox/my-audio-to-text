@@ -95,19 +95,20 @@
   let composing = new WeakSet();
   document.addEventListener('compositionstart', event => { const element = field(event.composedPath()[0]); if (element) composing.add(element); }, true);
   document.addEventListener('compositionend', event => composing.delete(field(event.composedPath()[0])), true);
-  async function insert(owner, text, authorized = () => true, { allowInactiveNative = false, appendNative = false, changeEvent = false } = {}) {
+  async function insert(owner, text, authorized = () => true, { allowInactiveNative = false, appendNative = false, changeEvent = false, targetFocused = () => true } = {}) {
     const element = owner.element;
-    if (!element) return notInserted('Focus a visible writable field in the toolbar tab and Retry, or copy the retained text.');
+    if (!element) return notInserted('Waiting for a writable field in the toolbar tab.');
     const valid = () => authorized() && editable(element);
     if (!valid()) return notInserted('Original field is unavailable. Reselect it to retry, or copy the retained text.');
+    const focused = () => targetFocused(element) && (allowInactiveNative && native(element) || document.hasFocus() && active() === element);
     // These editors reconcile native multiline DOM edits as text-leaf changes,
     // losing blocks/content. Their public paste handlers instead update the
-    // model transactionally. This untrusted event has no browser default edit;
-    // ignored handlers with no effects remain uninserted. See web-voice-377.md.
+    // model transactionally. This untrusted event has no browser default edit,
+    // but a handler can schedule an edit after reconciliation. See web-voice-377.md.
     const modelPaste = !native(element) && /[\r\n]/.test(text) && element.matches('[data-lexical-editor],.public-DraftEditor-content');
     if (modelPaste && (typeof DataTransfer !== 'function' || typeof ClipboardEvent !== 'function')) return notInserted('This editor cannot safely accept multiline browser edits. Copy the retained text.');
     if (composing.has(element)) return notInserted('Finish composing, then reselect the insertion point and retry.');
-    if (!(allowInactiveNative && native(element)) && (!document.hasFocus() || active() !== element)) return notInserted('Reselect the original field to retry.');
+    if (!focused()) return notInserted('Reselect the original field to retry.');
     try {
       // Use the current caret only in the verified original field. Inactive
       // native fields may use their saved caret for the toolbar's separate grant.
@@ -119,7 +120,8 @@
         if (current.startContainer !== owner.range.startContainer || current.startOffset !== owner.range.startOffset || current.endContainer !== owner.range.endContainer || current.endOffset !== owner.range.endOffset) return notInserted('Selection changed. Reselect the insertion point and retry.');
       }
     } catch (error) { return notInserted(error.message); }
-    let changed = false, input = false, attempted = false;
+    let changed = false, input = false, textDispatched = false;
+    const interrupted = reason => textDispatched ? ambiguous(reason) : notInserted(reason);
     const observer = new MutationObserver(() => { changed = true; });
     observer.observe(element, { subtree: true, childList: true, characterData: true });
     const onInput = () => { input = true; };
@@ -143,26 +145,29 @@
       // Lexical interprets a literal newline in beforeinput as an edit itself.
       // For model paste, preflight carries no text; only the paste below may
       // deliver it. Cancellation and all asynchronous safety checks still apply.
-      const accepted = element.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, composed: true, cancelable: true, inputType: 'insertText', data: modelPaste ? null : text }));
+      const preflight = new InputEvent('beforeinput', { bubbles: true, composed: true, cancelable: true, inputType: 'insertText', data: modelPaste ? null : text });
+      // A handler can apply the supplied text later even if it accepts the event.
+      textDispatched = !modelPaste;
+      const accepted = element.dispatchEvent(preflight);
+      if (!accepted && textDispatched) return ambiguous('The editor canceled insertion.');
       await new Promise(resolve => setTimeout(resolve, 60));
       // Native value changes are not MutationObserver records. An input event
       // also records a preflight edit that application reconciliation reverted.
       const preflightChanged = input || value(element) !== before || observer.takeRecords().length || changed;
-      if (!valid()) return preflightChanged ? ambiguous('Field changed during insertion.') : notInserted('Field became unavailable.');
-      // No edit has been attempted yet. Even matching text could come from
-      // concurrent user input, so it cannot confirm delivery of this segment.
+      // Even matching text could come from concurrent user input, so it
+      // cannot confirm delivery of this segment.
       if (preflightChanged) return ambiguous('Field changed during insertion.');
+      if (!valid()) return interrupted('Field became unavailable.');
       if (!accepted) return notInserted('The editor rejected insertion.');
-      if (!(allowInactiveNative && native(element)) && (!document.hasFocus() || active() !== element)) return notInserted('Field focus changed.');
+      if (!focused()) return interrupted('Field focus changed.');
       if (!native(element)) {
         const current = range(element);
-        if (current.startContainer !== owner.range.startContainer || current.startOffset !== owner.range.startOffset || current.endContainer !== owner.range.endContainer || current.endOffset !== owner.range.endOffset) return notInserted('Selection changed during insertion.');
-      } else if (!appendNative && active() === element && (element.selectionStart !== owner.start || element.selectionEnd !== owner.end)) return notInserted('Selection changed during insertion.');
+        if (current.startContainer !== owner.range.startContainer || current.startOffset !== owner.range.startOffset || current.endContainer !== owner.range.endContainer || current.endOffset !== owner.range.endOffset) return interrupted('Selection changed during insertion.');
+      } else if (!appendNative && active() === element && (element.selectionStart !== owner.start || element.selectionEnd !== owner.end)) return interrupted('Selection changed during insertion.');
       // Composition can start during the asynchronous preflight even when a
       // controlled field consumes its input event and restores its prior value.
-      if (composing.has(element)) return notInserted('Finish composing, then reselect the insertion point and retry.');
+      if (composing.has(element)) return interrupted('Composition started during insertion.');
       if (native(element)) {
-        attempted = true;
         const prototype = element instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
         Object.getOwnPropertyDescriptor(prototype, 'value').set.call(element, expected);
         element.setSelectionRange(owner.start + text.length, owner.start + text.length);
@@ -171,13 +176,12 @@
       } else if (modelPaste) {
         const clipboardData = new DataTransfer();
         clipboardData.setData('text/plain', text.replace(/\r\n?/g, '\n'));
-        attempted = true;
+        textDispatched = true;
         element.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, composed: true, cancelable: true, clipboardData }));
       } else {
-        if (typeof document.execCommand !== 'function') return notInserted('Browser text editing is unavailable. Copy the retained text.');
+        if (typeof document.execCommand !== 'function') return interrupted('Browser text editing is unavailable.');
         // Browser editing notifies the editor and preserves its undo path. Never
         // fall back to Range mutations, even when execCommand returns false.
-        attempted = true;
         document.execCommand('insertText', false, text);
       }
       // Give input handlers, MutationObservers and scheduled framework renders
@@ -186,17 +190,6 @@
       changed ||= observer.takeRecords().length > 0;
       const actual = native(element) ? value(element) : canonical(richText(element));
       if (!valid() || actual !== expected || (!native(element) && !input && !changed)) {
-        // A paste handler can consume a same-text replacement and move only
-        // the caret. Without a DOM/input signal that is uncertain, not a safe
-        // no-op to replay at the now-collapsed selection.
-        let sameSelection = true;
-        if (modelPaste) {
-          try {
-            const current = range(element), saved = owner.range;
-            sameSelection = current.startContainer === saved.startContainer && current.startOffset === saved.startOffset && current.endContainer === saved.endContainer && current.endOffset === saved.endOffset;
-          } catch { sameSelection = false; }
-        }
-        if (!input && !changed && sameSelection && value(element) === before && valid()) return notInserted('Browser editing had no observable effect.');
         return ambiguous('The editor did not confirm insertion.');
       }
       if (modelPaste) {
@@ -208,11 +201,11 @@
       }
       try { saveCaret(owner); } catch { owner.expected = value(element); }
       return { outcome: 'inserted', inserted: true };
-    } catch (error) { return attempted || input || changed || observer.takeRecords().length ? ambiguous('Insertion could not be confirmed.') : notInserted(error.message); }
+    } catch (error) { return textDispatched || input || changed || observer.takeRecords().length ? ambiguous('Insertion could not be confirmed.') : notInserted(error.message); }
     finally { observer.disconnect(); element.removeEventListener('input', onInput); }
   }
-  // Queues are owned by a single authorized output session. A failed head blocks
-  // later segments. Ambiguous edits are never retried, including by Retry.
+  // Each authorized session retains ambiguous edits for manual review.
+  // Only known-undelivered segments participate in the delivery FIFO.
   class Delivery {
     constructor(element, authorized, onChange = () => {}, options) {
       this.owner = { element }; this.authorized = authorized; this.onChange = onChange; this.options = options;
@@ -230,54 +223,104 @@
       }, listenerOptions);
     }
     append(sequence, text) {
-      if (this.disposed) return Promise.resolve(notInserted('Output session ended.'));
+      if (this.disposed || this.finishing) return Promise.resolve(notInserted('Output session ended.'));
       if (sequence <= this.last) return Promise.resolve({ duplicate: true });
       this.last = sequence;
       // Saturation is destination backpressure, not a broken output transport.
       // A rejected RPC closes the toolbar port and destroys retained recovery.
-      if (this.pending.length >= 128 || this.chars + text.length > 1000000) return Promise.resolve({
-        ...notInserted('Retained text capacity reached. This segment was not retained. Stop this output and copy retained text.'), backpressure: true,
-      });
+      if (this.pending.length >= 128 || this.chars + text.length > 1000000) {
+        this.capacityReached = true;
+        this.onChange(this);
+        return Promise.resolve({ ...notInserted('Retained text capacity reached. This segment was not retained.'), backpressure: true });
+      }
       const item = { sequence, text, outcome: 'not-inserted' };
       this.pending.push(item); this.chars += text.length;
-      // Admission must not wait for Retry to drain older segments: that can
-      // outlast the output RPC timeout and disconnect this recovery session.
-      // Retry remains the sole editor while new text joins its bounded queue.
-      if (this.pending[0] !== item || this.retrying) {
-        this.onChange(this); return Promise.resolve(notInserted('Text retained; earlier delivery or recovery is pending.'));
+      // A drain can outlast the output RPC timeout. Acknowledge retained text
+      // immediately while the serialized editor handles the older segments.
+      if (this.nextPending !== item || this.retrying) {
+        this.onChange(this); return Promise.resolve(notInserted('Text retained; earlier delivery is pending.'));
       }
       return this.run(async () => {
-        if (this.pending[0] !== item) { this.onChange(this); return notInserted('Delivery paused; earlier text needs recovery.'); }
+        if (this.nextPending !== item) { this.onChange(this); return notInserted('Delivery paused; earlier text needs recovery.'); }
+        this.selectTarget(this.options?.focusedTarget?.());
         return this.deliver(item);
       });
     }
+    get nextPending() { return this.pending.find(item => item.outcome === 'not-inserted'); }
     run(task) { const result = this.chain.then(task); this.chain = result.catch(() => {}); return result; }
-    async deliver(item) {
+    selectTarget(element) {
+      if (element && element !== this.owner.element) this.owner = { element };
+    }
+    async deliver(item, requireFocus = false) {
       if (this.disposed) return notInserted('Output session ended.');
       const revision = this.revision;
       this.delivering = true;
       let result;
-      try { result = await insert(this.owner, item.text, () => !this.disposed && revision === this.revision && this.authorized(), this.options); }
+      const options = requireFocus ? { ...this.options, allowInactiveNative: false } : this.options;
+      try { result = await insert(this.owner, item.text, () => !this.disposed && revision === this.revision && this.authorized(), options); }
       finally { this.delivering = false; }
       if (this.disposed || revision !== this.revision) return result;
       item.outcome = result.outcome; item.reason = result.skipped;
-      if (result.inserted) { this.pending.shift(); this.chars -= item.text.length; }
+      if (result.inserted) { this.pending.splice(this.pending.indexOf(item), 1); this.chars -= item.text.length; }
       this.onChange(this); return result;
     }
     retry(element) {
+      if (this.finishing || this.disposed) return Promise.resolve(notInserted('Output session ended. Copy the retained text.'));
       this.retrying++;
       return this.run(async () => {
         // Only the toolbar caller opts into authorizing a first target through
         // explicit recovery. An existing target identity is never replaced here.
         const initial = !this.owner.element && this.options?.allowInitialTarget;
-        if (this.disposed || (!initial && element !== this.owner.element) || active() !== element || !document.hasFocus() || !editable(element) || !this.authorized(element)) return notInserted('Reselect the original field. Replacement fields require a new session; copy retained text.');
+        if (this.disposed || (!initial && element !== this.owner.element) || active() !== element || !document.hasFocus() || !editable(element) || !this.authorized(element)) return notInserted('Reselect the original field or copy the retained text.');
         if (initial) this.owner = { element };
-        try { saveCaret(this.owner); } catch (error) { return notInserted(error.message); }
-        while (this.pending.length && this.pending[0].outcome === 'not-inserted') {
-          const result = await this.deliver(this.pending[0]); if (!result.inserted) return result;
-        }
-        return this.pending.length ? ambiguous('Review the uncertain edit before continuing.') : { inserted: true };
+        return this.drain();
       }).finally(() => { this.retrying--; });
+    }
+    async drain() {
+      try { saveCaret(this.owner); } catch (error) { return notInserted(error.message); }
+      let item;
+      while ((item = this.nextPending)) {
+        const result = await this.deliver(item, true);
+        if (!result.inserted) return result;
+      }
+      return this.pending.length ? ambiguous('Review the uncertain edit.') : { inserted: true };
+    }
+    async drainFocused() {
+      while (!this.disposed && this.nextPending && document.hasFocus()) {
+        const element = active();
+        if (!editable(element) || !this.authorized(element)) return;
+        const target = this.options?.focusedTarget ? this.options.focusedTarget() : this.owner.element;
+        if (element !== target) return;
+        this.selectTarget(element);
+        const result = await this.drain();
+        // Recheck focus and authorization if the editor changed or an
+        // uncertain segment moved out of the delivery FIFO.
+        if (result.outcome !== 'ambiguous' && active() === element) return;
+      }
+    }
+    wake() {
+      if (this.finishing || this.disposed || !this.nextPending || !document.hasFocus()) return;
+      const element = active();
+      if (!editable(element)) return;
+      this.wakeTarget = element;
+      if (this.waking) return;
+      this.waking = true;
+      return this.run(async () => {
+        try {
+          let target;
+          do {
+            target = this.wakeTarget;
+            await this.drainFocused();
+          } while (target !== this.wakeTarget && !this.finishing && !this.disposed);
+        } finally { this.waking = false; }
+      });
+    }
+    finish() {
+      return this.finishing ??= this.run(async () => {
+        await this.drainFocused();
+        this.listeners.abort();
+        this.onChange(this);
+      });
     }
     text() { return this.pending.map(item => item.text).join(''); }
     clear() { this.revision++; this.pending = []; this.chars = 0; this.onChange(this); }
@@ -353,9 +396,13 @@
     for (const name of ['scroll', 'resize']) window.addEventListener(name, position, true);
     host.update = () => {
       const uncertain = delivery.pending.some(item => item.outcome === 'ambiguous');
-      retry.disabled = uncertain;
+      retry.hidden = !!delivery.finishing;
+      retry.disabled = !delivery.nextPending || retry.hidden;
       retry.textContent = delivery.owner.element ? 'Retry in original field' : 'Retry in selected field';
-      status.textContent = uncertain ? 'Insertion uncertain. Review text before copying; Retry is disabled to avoid duplicates.' : delivery.owner.element ? 'Text retained. Reselect the original field and Retry, or copy for review.' : 'Text retained. Select a writable field and Retry, or copy for review.';
+      const message = uncertain ? 'Insertion uncertain. Review text before copying.'
+        : delivery.finishing ? 'Stopped. Review or copy retained text.'
+          : delivery.options?.waitingMessage || (delivery.owner.element ? 'Text retained. Reselect the original field and Retry, or copy for review.' : 'Text retained. Select a writable field and Retry, or copy for review.');
+      status.textContent = [message, delivery.capacityReached && 'Retained text capacity reached. Additional text was not retained.'].filter(Boolean).join(' ');
       if (!preview.hidden) preview.value = delivery.text();
       position();
     };

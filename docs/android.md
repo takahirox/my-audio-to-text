@@ -63,10 +63,18 @@ time. Model weights are prepared on demand in the installed app.
    use the verified files on the device. Inference sends no audio, selections
    or transcript over the network.
 
-If focus moves to another editable field while the keyboard is active, later
-deliveries go to the new field. A delivery for an unavailable connection is
-skipped. Android can tear down the keyboard, microphone service or app process.
-Use **Stop** or **Cancel** before closing the editor if your session is finished.
+If the voice keyboard temporarily has no usable input connection, the session
+keeps text in order in memory and shows **Waiting for an input field**. Focusing
+an editable field automatically sends the queue through the new connection,
+even if the graph emits no more text. Protected fields leave the queue pending.
+The keyboard reports capacity at 128 chunks or 1,000,000 UTF-16 code units, and
+warns if Android cannot confirm a commit. It sends each attempted commit once.
+Stop finishes capture and sends what it can. Review and manually copy any text
+left over in **My Audio to Text → Live → Review retained text** before the
+next session. Cancel and keyboard replacement discard pending text. Android
+can tear down the keyboard, microphone service or process, including when
+foreground capture requirements are no longer met. The queue lives only for
+the current app and IME session.
 Android shows microphone use while recording. Enable **Show recording
 notifications** in app Settings if you want the notification's Cancel action in
 the notification shade.
