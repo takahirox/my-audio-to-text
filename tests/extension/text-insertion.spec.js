@@ -68,13 +68,13 @@ for (const id of ['pm', 'lexical', 'draft', 'quill']) test(`${id}: editor Undo/R
   } finally { await page.close(); }
 });
 
-test('definite rejection is retained in order; only explicit same-target retry delivers once', async () => {
+test('text blocked by the field length limit is retained in order and retried once in that field', async () => {
   const page = await fixture();
   try {
     await select(page, 'react');
     expect(await page.evaluate(async () => {
       const element = document.querySelector('#react textarea');
-      window.reject = event => event.preventDefault(); element.addEventListener('beforeinput', reject);
+      element.maxLength = element.value.length;
       window.delivery = new LocalTextInsertion.Delivery(element, () => true);
       const first = await delivery.append(0, 'one'); const second = await delivery.append(1, 'two');
       const duplicate = await delivery.append(0, 'one');
@@ -84,7 +84,7 @@ test('definite rejection is retained in order; only explicit same-target retry d
     expect(await page.evaluate(() => delivery.retry(LocalTextInsertion.active()))).toMatchObject({ outcome: 'not-inserted' });
     expect(await page.evaluate(() => editors.pm.read())).toBe('hello world');
     await select(page, 'react');
-    await page.evaluate(() => document.querySelector('#react textarea').removeEventListener('beforeinput', reject));
+    await page.locator('#react textarea').evaluate(element => element.removeAttribute('maxlength'));
     expect(await page.evaluate(() => delivery.retry(LocalTextInsertion.active()))).toMatchObject({ inserted: true });
     expect(await page.evaluate(() => editors.react.read())).toBe('hello onetwoworld');
     expect(await page.evaluate(() => delivery.text())).toBe('');
@@ -329,7 +329,7 @@ for (const shadow of [false, true]) test(`modal recovery supports Review, Copy, 
       const root = shadow ? wrapper.attachShadow({ mode: 'open' }) : wrapper;
       window.modal = document.createElement('dialog'); modal.innerHTML = '<textarea>original</textarea>'; root.append(modal); modal.showModal();
       window.modalField = modal.querySelector('textarea'); modalField.focus(); modalField.setSelectionRange(8, 8);
-      window.reject = event => event.preventDefault(); modalField.addEventListener('beforeinput', reject);
+      modalField.maxLength = modalField.value.length;
       window.delivery = new LocalTextInsertion.Delivery(modalField, () => true, () => { if (!delivery.pending.length) recovery.remove(); });
       await delivery.append(0, ' retained');
       window.recovery = LocalTextInsertion.recoveryView(delivery, () => modalField);
@@ -339,7 +339,7 @@ for (const shadow of [false, true]) test(`modal recovery supports Review, Copy, 
     expect(await ui('Review text')).toMatchObject({ previewHidden: false, previewFocused: true, preview: ' retained' });
     await click('Copy for review');
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(' retained');
-    await page.evaluate(() => { modalField.removeEventListener('beforeinput', reject); modalField.focus(); modalField.setSelectionRange(8, 8); });
+    await page.evaluate(() => { modalField.removeAttribute('maxlength'); modalField.focus(); modalField.setSelectionRange(8, 8); });
     expect((await ui('Retry in original field', true)).focused).toBe(true);
     await page.keyboard.press('Enter');
     await expect.poll(() => page.evaluate(() => modalField.value)).toBe('original retained');
@@ -348,7 +348,7 @@ for (const shadow of [false, true]) test(`modal recovery supports Review, Copy, 
     // A retained panel also follows later modal changes while capture/output
     // is idle. Closing a dialog must not hide the user's only recovery path.
     await page.evaluate(async () => {
-      modalField.addEventListener('beforeinput', reject); modalField.focus();
+      modalField.maxLength = modalField.value.length; modalField.focus();
       await delivery.append(1, ' discard'); recovery = LocalTextInsertion.recoveryView(delivery, () => modalField);
       modal.close(); window.nextModal = document.createElement('dialog'); nextModal.textContent = 'Next dialog'; document.body.append(nextModal); nextModal.showModal();
     });

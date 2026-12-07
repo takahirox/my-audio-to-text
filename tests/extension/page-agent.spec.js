@@ -177,6 +177,33 @@ test('IME commit drains buffered toolbar text in the still-focused field', async
   } finally { await cdp.detach(); await page.close(); }
 });
 
+test('making the focused toolbar field writable drains queued text without another focus or TEXT event', async () => {
+  const page = await fixture();
+  const first = page.locator('#first');
+  try {
+    await first.click();
+    expect(await append(page, 0, ' A')).toMatchObject({ inserted: true });
+    await first.evaluate(element => {
+      window.states = [];
+      window.outputEvent = event => states.push(event.waiting);
+      window.focusChanges = 0;
+      document.addEventListener('focusin', () => { focusChanges++; });
+      element.readOnly = true;
+    });
+    expect(await append(page, 1, ' B')).toMatchObject({ outcome: 'not-inserted' });
+    expect(await append(page, 2, ' C')).toMatchObject({ outcome: 'not-inserted' });
+    await expect(first).toHaveValue('manual A');
+    await expect(page.locator('[data-local-text-recovery]')).toBeVisible();
+    await first.evaluate(element => { element.readOnly = false; });
+    await expect(first).toHaveValue('manual A B C');
+    await expect(first).toBeFocused();
+    await expect(page.locator('[data-local-text-recovery]')).toHaveCount(0);
+    expect(await page.evaluate(() => ({ focusChanges, states }))).toEqual({ focusChanges: 0, states: [true, false] });
+    expect(await append(page, 3, ' D')).toMatchObject({ inserted: true });
+    await expect(first).toHaveValue('manual A B C D');
+  } finally { await page.close(); }
+});
+
 for (const keyboard of [false, true]) test(`initial targetless text drains in order on ${keyboard ? 'keyboard' : 'pointer'} focus`, async () => {
   const page = await fixture();
   try {
@@ -266,11 +293,11 @@ test('incoming toolbar output is acknowledged during a focus drain longer than t
       await node.start(context);
       for (const text of segments) await node.receive('text', text, context);
       window.retryStarted = 0; window.retryAttempts = 0;
-      window.rejectLast = event => {
+      const first = document.querySelector('#first');
+      first.maxLength = first.value.length + segments.slice(0, -1).join('').length;
+      first.addEventListener('beforeinput', () => {
         retryStarted ||= performance.now(); retryAttempts++;
-        if (event.data === segments.at(-1)) event.preventDefault();
-      };
-      document.querySelector('#first').addEventListener('beforeinput', rejectLast);
+      });
     }, segments);
     await page.locator('#first').click();
     await expect.poll(() => page.evaluate(() => retryAttempts)).toBeGreaterThan(0);
@@ -282,15 +309,15 @@ test('incoming toolbar output is acknowledged during a focus drain longer than t
     expect(receipt).toMatchObject({ failed: false, closed: 0 });
     expect(receipt.elapsed).toBeLessThan(2000);
     expect(receipt.attempts).toBeLessThan(100);
-    await expect.poll(() => page.evaluate(() => retryAttempts), { timeout: 20000 }).toBe(100);
+    await expect.poll(() => page.evaluate(() => retryAttempts), { timeout: 20000 }).toBe(99);
+    await expect(page.locator('#first')).toHaveValue('manual' + segments.slice(0, -1).join(''));
     await expect.poll(async () => (await recovery(page)).status).toContain('Waiting for an input field');
     expect(await page.evaluate(() => performance.now() - retryStarted)).toBeGreaterThan(10000);
     expect(await page.evaluate(() => ({ failed: !!node.failed, closed: outputDisconnects, attempts: retryAttempts })))
-      .toEqual({ failed: false, closed: 0, attempts: 100 });
-    await expect(page.locator('#first')).toHaveValue('manual' + segments.slice(0, -1).join(''));
+      .toEqual({ failed: false, closed: 0, attempts: 99 });
     await recovery(page, 'Review text'); expect((await recovery(page)).text).toBe(segments.at(-1) + incoming);
     expect(await append(page, 100, incoming)).toEqual({ duplicate: true });
-    await page.evaluate(() => document.querySelector('#first').removeEventListener('beforeinput', rejectLast));
+    await page.locator('#first').evaluate(element => element.removeAttribute('maxlength'));
     await page.locator('#first').click(); await recovery(page, 'Retry in original field');
     await expect(page.locator('#first')).toHaveValue('manual' + segments.join('') + incoming);
     await expect(page.locator('[data-local-text-recovery]')).toHaveCount(0);
@@ -364,6 +391,35 @@ test('toolbar Stop retains a deferred paste for review after a single dispatch',
     expect((await recovery(page)).text).toBe('\nvoice');
     await page.evaluate(() => { for (const paste of deferredPastes) paste(); });
     expect(await editor.textContent()).toBe('notes\nvoice');
+  } finally { await page.close(); }
+});
+
+test('a canceled beforeinput that edits later is never replayed into a second toolbar field', async () => {
+  const page = await fixture();
+  const first = page.locator('#first'), second = page.locator('#second');
+  try {
+    await first.click();
+    await first.evaluate(element => {
+      const deferred = new Promise(resolve => { window.releaseEdit = resolve; });
+      element.addEventListener('beforeinput', async event => {
+        event.preventDefault();
+        const text = event.data;
+        await deferred;
+        element.value += text;
+      }, { once: true });
+    });
+    const result = await append(page, 0, ' deferred');
+    await expect(first).toHaveValue('manual');
+    await page.evaluate(() => releaseEdit());
+    await expect(first).toHaveValue('manual deferred');
+    await second.click();
+    // Serialize behind the focus wakeup before checking for a duplicate.
+    await page.evaluate(() => command('stop'));
+    await expect(second).toHaveValue('notes');
+    expect(result).toMatchObject({ outcome: 'ambiguous' });
+    expect((await recovery(page)).status).toContain('Insertion uncertain');
+    await recovery(page, 'Review text');
+    expect((await recovery(page)).text).toBe(' deferred');
   } finally { await page.close(); }
 });
 

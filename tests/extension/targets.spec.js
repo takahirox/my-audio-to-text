@@ -407,11 +407,13 @@ for (const selector of ['#focused', '#chosen']) test(`disabled fieldset, hidden 
   await emit(t, 3, 'controlled'); await expect(t.website.locator(selector)).toHaveValue(original + 'disabledhiddencontrolled');
   expect(await t.website.evaluate(() => window.controlled)).toBe(original + 'disabledhiddencontrolled');
   await t.website.locator(selector).evaluate(e => e.addEventListener('beforeinput', event => event.preventDefault(), { once: true }));
-  await emit(t, 4, 'rejected'); await expect(t.page.locator('#output-status')).toContainText('editor rejected');
+  await emit(t, 4, 'rejected'); await expect(t.page.locator('#output-status')).toContainText('Review before copying');
   await expect(t.website.locator(selector)).toHaveValue(original + 'disabledhiddencontrolled');
   await emit(t, 5, 'recovered');
   await t.website.bringToFront(); await t.website.locator(selector).click();
-  await expect(t.website.locator(selector)).toHaveValue(original + 'disabledhiddencontrolledrejectedrecovered'); await stop(t);
+  await stop(t);
+  await expect(t.website.locator(selector)).toHaveValue(original + 'disabledhiddencontrolled');
+  await expect(t.website.locator('[data-local-text-recovery]')).toBeVisible();
 });
 
 test('no cross-tab grants or output; toolbar retargets only after Stop; navigation expires the authorized document', async ({ targets: t }) => {

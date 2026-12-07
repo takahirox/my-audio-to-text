@@ -1975,9 +1975,10 @@ for (const reason of ['rejected insertion', 'target removed', 'focus change', 'a
   if (reason === 'rejected insertion') {
     await t.website.locator('#first').evaluate(e => e.removeEventListener('beforeinput', rejectVoice));
     await t.website.locator('#first').focus();
-    await recoveryAction(t, 'Retry in original field');
-    await expect(t.website.locator('#first')).toHaveValue('before retained finalafter');
-    await expect(t.website.locator('[data-local-text-recovery]')).toHaveCount(0);
+    expect((await recoveryUI(t, 'Retry in original field')).disabled).toBe(true);
+    await recoveryAction(t, 'Review text');
+    expect((await recoveryUI(t, 'Review text')).text).toBe('retained final');
+    await expect(t.website.locator('#first')).toHaveValue('before after');
     await recording(t);
   }
   if (reason === 'focus change') {
@@ -2062,9 +2063,10 @@ for (const [id, selector] of Object.entries({ react: '#react textarea', pm: '#pm
   await t.library.evaluate(async () => toolbarOutput.receive('text', 'retained', toolbarOutputContext));
   expect(await t.library.evaluate(() => ({ failed: !!toolbarOutput.failed, severity: toolbarOutputStates.at(-1)[2] }))).toEqual({ failed: false, severity: 'warning' });
   await expect(t.website.locator('[data-local-text-recovery]')).toBeVisible();
-  await recoveryAction(t, 'Retry in original field');
-  await expect(t.website.locator('[data-local-text-recovery]')).toHaveCount(0);
-  expect(await t.website.evaluate(id => editors[id].read(), id)).toBe(id === 'react' ? 'hello worldconfirmedretained' : 'hello confirmedretainedworld');
+  expect((await recoveryUI(t, 'Retry in original field')).disabled).toBe(true);
+  await recoveryAction(t, 'Review text');
+  expect((await recoveryUI(t, 'Review text')).text).toBe('retained');
+  expect(await t.website.evaluate(id => editors[id].read(), id)).toBe(id === 'react' ? 'hello worldconfirmed' : 'hello confirmedworld');
   await t.library.evaluate(() => toolbarOutput.dispose());
 });
 

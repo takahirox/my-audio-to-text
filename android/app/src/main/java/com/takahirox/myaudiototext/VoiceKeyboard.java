@@ -139,9 +139,13 @@ public final class VoiceKeyboard extends InputMethodService {
     }
 
     String commit(String text) {
-        InputConnection connection = acceptsVoiceText ? editor() : null;
+        return commit(acceptsVoiceText ? editor() : null, text);
+    }
+
+    static String commit(InputConnection connection, String text) {
         if (connection == null) return "unavailable";
-        try { return connection.commitText(text, 1) ? "dispatched" : "ambiguous"; }
+        // commitText returns false when the input connection is no longer valid.
+        try { return connection.commitText(text, 1) ? "dispatched" : "unavailable"; }
         catch (RuntimeException failure) { return "ambiguous"; }
     }
 

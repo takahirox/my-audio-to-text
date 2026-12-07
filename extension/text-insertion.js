@@ -145,6 +145,8 @@
       // For model paste, preflight carries no text; only the paste below may
       // deliver it. Cancellation and all asynchronous safety checks still apply.
       const accepted = element.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, composed: true, cancelable: true, inputType: 'insertText', data: modelPaste ? null : text }));
+      // A handler can cancel the default edit and apply the supplied text later.
+      if (!accepted && !modelPaste) return ambiguous('The editor canceled insertion.');
       await new Promise(resolve => setTimeout(resolve, 60));
       // Native value changes are not MutationObserver records. An input event
       // also records a preflight edit that application reconciliation reverted.

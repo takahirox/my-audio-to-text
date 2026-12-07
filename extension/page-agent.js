@@ -115,7 +115,16 @@
           output?.listeners.abort(); output?.delivery.dispose();
           for (const discard of stoppedRecoveries) discard();
           const owner = output = { selectionRevision, listeners: new AbortController() };
-          let recovery, waiting = false;
+          let recovery, eligibilityTimer, waiting = false;
+          const eligibleFocus = () => {
+            const element = active();
+            return document.hasFocus() && editable(element) ? element : null;
+          };
+          function stopEligibilityCheck() {
+            clearInterval(eligibilityTimer);
+            eligibilityTimer = undefined;
+          }
+          owner.listeners.signal.addEventListener('abort', stopEligibilityCheck, { once: true });
           function discard() {
             owner.delivery.dispose();
             stoppedRecoveries.delete(discard);
@@ -123,6 +132,18 @@
           owner.discard = discard;
           owner.delivery = new Delivery(null, () => !disposed && output === owner, delivery => {
             const pending = !!delivery.pending.length;
+            // A field can become writable while staying focused. Sample only
+            // with retryable text pending; wake still enforces target authorization.
+            if (owner.listeners.signal.aborted || delivery.pending[0]?.outcome !== 'not-inserted') stopEligibilityCheck();
+            else if (eligibilityTimer === undefined) {
+              let previous = eligibleFocus();
+              eligibilityTimer = setInterval(() => {
+                const current = eligibleFocus();
+                const becameEligible = current && current !== previous;
+                previous = current;
+                if (becameEligible) void delivery.wake();
+              }, 250);
+            }
             if (pending !== waiting) {
               waiting = pending;
               post({ event: 'output-waiting', waiting });
