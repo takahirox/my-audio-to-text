@@ -143,11 +143,12 @@ test('focused output ignores cancellation deliveries even with a fresh cleanup s
   assert.deepEqual(output, []);
 });
 
-test('Stop drains and blocks new starts, then rejects the old runtime token', async () => {
+for (const platform of ['darwin', 'linux']) test(`${platform}: Stop drains and blocks new starts, then rejects the old runtime token`, async () => {
   const inserted = [], shown = [];
   const nodeId = 'floating-display';
   let id;
   const controller = new DesktopSession({
+    platform,
     target: { request: async (action, token, text) => { if (action === 'insert') inserted.push([token, text]); } },
     run: async (action, token) => {
       if (action === 'start') id = token;
@@ -181,10 +182,11 @@ test('Stop drains and blocks new starts, then rejects the old runtime token', as
   await cancel;
 });
 
-test('fatal helper failure discards queued output and cannot overlap cleanup with a new session', async () => {
+for (const platform of ['darwin', 'linux']) test(`${platform}: fatal helper failure discards queued output and cannot overlap cleanup with a new session`, async () => {
   let complete, id;
   const writes = [];
   const controller = new DesktopSession({
+    platform,
     target: { request: async (action, _token, text) => {
       if (action === 'insert') {
         writes.push(text);
@@ -210,10 +212,11 @@ test('fatal helper failure discards queued output and cannot overlap cleanup wit
   assert.deepEqual(writes, ['in flight']);
 });
 
-test('focused TEXT is buffered in order across interrupted drains and session boundaries', async () => {
+for (const platform of ['linux', 'android']) test(`${platform}: focused TEXT is buffered in order across interrupted drains and session boundaries`, async () => {
   const attempts = [], writes = [];
   let eligible = true;
   const controller = new DesktopSession({
+    platform,
     target: { request: async (action, _, text) => {
       if (action !== 'insert') return;
       attempts.push(text);
@@ -274,6 +277,7 @@ test('focused TEXT is buffered in order across interrupted drains and session bo
 
 test('focused output reports saturation while preserving the accepted queue', async () => {
   const controller = new DesktopSession({
+    platform: 'linux',
     target: { request: async () => ({ outcome: 'unavailable' }) }, run: async () => {}, onChange() {}, onDisplay() {},
   });
   await controller.start(plan());
@@ -290,6 +294,7 @@ test('authorization and microphone denial fail visibly, then a new Start succeed
   let starts = 0, releases = 0, cancels = 0;
   let failAuthorization = true;
   const controller = new DesktopSession({
+    platform: 'darwin',
     target: { request: async action => {
       if (action === 'authorize' && failAuthorization) throw Error('Accessibility permission denied');
       if (action === 'release') releases++;

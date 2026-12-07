@@ -1,7 +1,7 @@
 // The main process authorizes focused TEXT delivery from Start through the Stop drain.
 export class DesktopSession {
-  constructor({ target, run, onChange, onDisplay, onFloatingDisplay, onSelection, focusPollMs = 0 }) {
-    Object.assign(this, { target, run, onChange, onDisplay, onFloatingDisplay, onSelection, focusPollMs });
+  constructor({ platform, target, run, onChange, onDisplay, onFloatingDisplay, onSelection, focusPollMs = 0 }) {
+    Object.assign(this, { platform, target, run, onChange, onDisplay, onFloatingDisplay, onSelection, focusPollMs });
     this.state = { phase: 'idle', error: '', microphone: false };
   }
 
@@ -12,7 +12,8 @@ export class DesktopSession {
 
   async start(plan) {
     if (this.current) return;
-    const session = { id: crypto.randomUUID(), plan, pending: [], pendingChars: 0, focusRevision: 0,
+    const session = { id: crypto.randomUUID(), plan,
+      ...(this.platform === 'darwin' ? { queue: Promise.resolve() } : { pending: [], pendingChars: 0, focusRevision: 0 }),
       admitted: false, displays: new Map(), status: new Map() };
     this.current = session;
     this.update({ phase: 'preparing', error: '', waitingForInput: false, outputWarning: '', retainedText: '',
@@ -42,9 +43,8 @@ export class DesktopSession {
       const selectionStopped = this.stopSelection(session);
       await this.run('stop', session.id);
       await selectionStopped;
-      await session.drain;
-      if (!session.admitted) return;
-      await this.drainOutput(session);
+      await (session.queue ?? session.drain);
+      if (session.admitted && session.pending) await this.drainOutput(session);
       if (session.admitted) await this.finish(session, 'stopping');
     } catch (error) { await this.cancel(error.message, session.id); }
   }
@@ -55,10 +55,12 @@ export class DesktopSession {
     const started = session.admitted;
     session.admitted = false;
     clearTimeout(session.focusPoll);
-    for (const item of session.pending) {
-      if (item !== session.dispatching) item.reject?.(Error('The voice typing session is no longer authorized.'));
+    if (session.pending) {
+      for (const item of session.pending) {
+        if (item !== session.dispatching) item.reject?.(Error('The voice typing session is no longer authorized.'));
+      }
+      session.pending.length = 0;
     }
-    session.pending.length = 0;
     // Restore the last committed snapshot before publishing cancellation.
     // Cleanup and ordinary deliveries from the canceled runtime stay closed.
     for (const { node, port, committed, provisional } of session.displays.values()) {
@@ -71,7 +73,7 @@ export class DesktopSession {
       const results = await Promise.allSettled([
         this.stopSelection(session),
         this.release(session),
-        session.drain,
+        session.queue ?? session.drain,
         started ? this.run('cancel', session.id) : undefined,
       ]);
       await this.finish(session, 'canceling', error || results.find(result => result.status === 'rejected')?.reason?.message || '');
@@ -122,7 +124,7 @@ export class DesktopSession {
     await this.release(session).catch(failure => { error ||= failure.message; });
     if (this.current !== session || this.state.phase !== phase) return;
     this.current = null;
-    const retainedText = phase === 'stopping' ? session.pending.map(item => item.text).join('') : '';
+    const retainedText = phase === 'stopping' && session.pending ? session.pending.map(item => item.text).join('') : '';
     this.update({ phase: 'idle', error, waitingForInput: false, retainedText, microphone: false, actions: [], id: null });
   }
 
@@ -135,6 +137,15 @@ export class DesktopSession {
       return Promise.reject(Error('Focused output requires well-formed TEXT of up to 32,768 characters.'));
     }
     if (!text) return;
+    if (session.queue) {
+      // Serialize native Paste and clipboard cleanup. Each delivery gets one attempt.
+      const pending = session.queue.then(() => {
+        if (!session.admitted) throw Error('The voice typing session is no longer authorized.');
+        return this.target.request('insert', id, text);
+      });
+      session.queue = pending.catch(error => { void this.cancel(error.message, id); });
+      return pending;
+    }
     if (session.pending.length >= 128 || session.pendingChars + text.length > 1000000) {
       this.outputWarning('Retained text is full. New text could not be retained.');
       return;
@@ -154,7 +165,7 @@ export class DesktopSession {
 
   focusAvailable(id) {
     const session = this.current;
-    if (!session?.admitted || session.id !== id || !session.pending.length || this.state.phase === 'stopping') return;
+    if (!session?.admitted || session.id !== id || !session.pending?.length || this.state.phase === 'stopping') return;
     session.focusRevision++;
     void this.drainOutput(session);
   }

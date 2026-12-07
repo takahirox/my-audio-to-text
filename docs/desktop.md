@@ -111,28 +111,20 @@ enable assistive technology in the session and reopen the target application.
 ### Focused fields
 
 Each nonempty TEXT chunk delivered to the focused output follows the current
-focus. When the target is unavailable, recording and other graph branches
-continue while the indicator shows **Waiting for an input field**. The session
-holds up to 128 chunks or 1,000,000 UTF-16 code units in memory and reports
-if additional text cannot be retained. On return to a usable field, the app
-automatically sends the pending chunks in order, even during a pause in speech.
-Stop finishes capture and sends what it can. Use **Review focused output** in
-the tray menu to review and manually copy any remaining text from Live before
-starting another session. Cancel or Quit discards pending chunks and finishes
-clipboard cleanup for any Paste already sent.
+focus. Recording and other graph branches continue when a destination is
+unavailable.
 
 On macOS, the helper waits for the shortcut and modifiers to be released,
 stages the text on the system clipboard, and checks the current focus just
 before sending Command+V. The helper stages Unicode, whitespace, line breaks,
 and tabs as plain text. The current app handles Paste normally, including
 selection replacement, formatting, truncation, or rejection. The helper
-attempts Paste for immediate and buffered text when the destination's
-editability is unknown. Editors can receive Paste even when their Accessibility
-value is read-only or their editing metadata is incomplete. Secure Keyboard
-Entry, a missing destination, and controls identified as protected, disabled,
-read-only, or non-editable cause text to wait. While text waits, the helper
-checks the current focus roughly every 350 ms and sends the queued chunks in
-order when the same policy allows Paste.
+attempts Paste even when editors expose incomplete Accessibility metadata or
+an Accessibility value that cannot be set. If there is no usable destination
+or Secure Keyboard Entry is on, the app skips that delivery. The helper also
+skips secure text fields and controls marked disabled, read-only, or
+non-editable. The next chunk uses the focus at its own delivery. To keep a
+transcript, connect the TEXT stream to a Text accumulator and Display in the graph.
 
 The helper gives each Paste 250 ms to read the clipboard before attempting
 to restore the previous clipboard and starting the next chunk. It preserves
@@ -143,8 +135,9 @@ staging text.
 Restoration checks the clipboard generation to preserve a newer copy. macOS
 provides neither an atomic clipboard swap nor confirmation that a field
 completed Paste. Posting Command+V consumes that chunk even if the app ignores
-the shortcut or rejects the edit. Stop recovery covers only text that is still
-waiting to be sent. An app that reads very late or during a concurrent copy
+the shortcut or rejects the edit. Stop drains accepted deliveries. Cancel or
+Quit discards pending deliveries and finishes clipboard cleanup for any Paste
+already sent. An app that reads very late or during a concurrent copy
 can receive different clipboard contents. Dictation stages text and restores
 clipboard items for the current Mac only. It marks the temporary text as
 transient. Clipboard history or clipboard managers can still record the
@@ -157,9 +150,15 @@ field.
 On X11, the helper resolves the current focused field for each chunk. The
 control must expose AT-SPI `Text` and `EditableText` interfaces. Place a
 caret in an editable span and clear any selection. AT-SPI inserts at the
-caret offset and can apply the field's native constraints. Text waits while
-focus is unavailable, protected, or unsupported. The helper consumes an edit
-with an uncertain result and reports the uncertainty. A browser or
+caret offset and can apply the field's native constraints. While focus is
+unavailable, protected, or unsupported, the indicator shows **Waiting for an
+input field**. The session holds up to 128 chunks or 1,000,000 UTF-16 code units
+in memory and reports if additional text cannot be retained. On return to a
+usable field, the app sends pending chunks in order, even during a pause in
+speech. Stop finishes capture and sends what it can. Use **Review focused
+output** in the tray menu to review and manually copy remaining text from Live
+before starting another session. Cancel or Quit discards pending chunks.
+The helper consumes an edit with an uncertain result and reports it. A browser or
 custom editor may expose text for reading without an editing interface. In
 the Debian X11 fixture, Chromium 156 exposes its tested web fields that way.
 The shortcut starts or stops on key release. The desktop app supports macOS
@@ -195,16 +194,16 @@ using the [Apple Silicon build commands](#apple-silicon-macos).
 1. Prepare **Moonshine Small Streaming Japanese** in **Models** and wait
    for **Ready**. Select the default voice typing graph as the shortcut
    graph.
-2. Copy a short sample in the editor or browser so you can check clipboard
-   restoration. Focus an ordinary text field and place the caret or select
-   text to replace.
+2. Copy a short sample so you can check clipboard restoration. Focus an
+   ordinary text field in a native app such as TextEdit and place the caret
+   or select text to replace.
 3. Press **Control+Option+Command+D** and wait for **Recording**. Dictate
    a few short phrases with pauses, such as `こんにちは` and `ありがとう`.
    Check that successive chunks appear while you are still recording.
 4. While still recording, move to a second field in the same app and dictate
-   another phrase. Switch to a second app, focus a text field, and dictate
-   again. Check that the chunks appear in the fields focused at delivery
-   and that the indicator stays on **Recording** throughout.
+   another phrase. Switch to a browser and try the ChatGPT and Twitter/X
+   compose fields. Check that successive chunks appear in the fields focused
+   at delivery and that the indicator stays on **Recording** throughout.
 5. Press the shortcut again to Stop. When the session finishes, use Paste in
    a scratch field to confirm the original sample is still on the clipboard.
    In a separate run, choose **Cancel voice typing** to discard pending chunks.
@@ -399,8 +398,9 @@ draft recovery. A controlled AppKit editor uses its native pasteboard
 reader with a private pasteboard and simulated delayed consumption. The tests
 exercise ordered provisional and final chunks during recording, multi-item
 clipboard preservation, intervening copies, held modifiers, protection, focus
-changes, automatic buffered delivery with incomplete Accessibility metadata,
-Stop, and cancellation without external keyboard-event authorization.
+changes, Paste with incomplete Accessibility metadata, skipping unavailable
+destinations without replay, Stop, and cancellation without external
+keyboard-event authorization.
 The real-model smoke routes the licensed fixture through BlackHole 2ch and
 the app's microphone input. It temporarily selects BlackHole as the default
 input and restores the prior device.
