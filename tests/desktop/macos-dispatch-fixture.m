@@ -15,7 +15,7 @@ static pid_t systemFieldPID;
 static BOOL trusted = YES, canPost = YES;
 static BOOL secureInput, protectedField, disabledField, readOnly, notEditable;
 static BOOL modifiers, noField, systemField, noRole, menu, button, missingField;
-static BOOL editorValueMetadata;
+static BOOL appFieldNoValue, selectionRange, valueNotSettable;
 static CGEventFlags postedModifiers;
 static BOOL failSnapshot, failStage, failRestore, copyAfterStage, pauseAfterStage;
 static BOOL switchDuringProtection, switchLayoutAfterStage;
@@ -97,7 +97,7 @@ static AXError copyAttribute(AXUIElementRef element, CFStringRef attribute, CFTy
     }
     id result = nil;
     if ([key isEqual:@"AXFocusedUIElement"]) {
-        if (missingField) return kAXErrorNoValue;
+        if (missingField || (appFieldNoValue && object != systemElement)) return kAXErrorNoValue;
         if (object == systemElement ? systemField : !noField) result = fields[focused];
     } else if ([key isEqual:@"AXRole"] && !noRole) {
         if (button) result = @"AXButton";
@@ -115,7 +115,7 @@ static AXError copyAttribute(AXUIElementRef element, CFStringRef attribute, CFTy
     else if ([key isEqual:@"AXFocused"]) result = @(object == fields[focused]);
     else if ([key isEqual:@"AXReadOnly"] && readOnly) result = @YES;
     else if ([key isEqual:@"AXEditable"] && notEditable) result = @NO;
-    else if ([key isEqual:@"AXSelectedTextRange"] && editorValueMetadata) {
+    else if ([key isEqual:@"AXSelectedTextRange"] && selectionRange) {
         NSRange selected = editors[focused].selectedRange;
         CFRange range = CFRangeMake(selected.location, selected.length);
         *value = AXValueCreate(kAXValueCFRangeType, &range);
@@ -141,10 +141,11 @@ static AXError copyAttribute(AXUIElementRef element, CFStringRef attribute, CFTy
     return result ? kAXErrorSuccess : kAXErrorAttributeUnsupported;
 }
 
-static AXError isAttributeSettable(AXUIElementRef element, CFStringRef attribute, Boolean *settable) {
+// Used when running the fixture against the helper before #429.
+static __attribute__((unused)) AXError isAttributeSettable(AXUIElementRef element, CFStringRef attribute, Boolean *settable) {
     assert((__bridge id)element == fields[focused] && CFEqual(attribute, kAXValueAttribute));
-    if (!editorValueMetadata) return kAXErrorAttributeUnsupported;
-    *settable = [editors[focused] isAccessibilitySelectorAllowed:@selector(setAccessibilityValue:)];
+    if (!valueNotSettable) return kAXErrorAttributeUnsupported;
+    *settable = false;
     return kAXErrorSuccess;
 }
 
@@ -311,6 +312,7 @@ static void handleFixture(NSDictionary *message) {
     if (options[@"frontPid"]) frontPid = [options[@"frontPid"] intValue];
     if (options[@"noField"]) noField = [options[@"noField"] boolValue];
     if (options[@"missingField"]) missingField = [options[@"missingField"] boolValue];
+    if (options[@"appFieldNoValue"]) appFieldNoValue = [options[@"appFieldNoValue"] boolValue];
     if (options[@"systemField"]) systemField = [options[@"systemField"] boolValue];
     if (options[@"systemFieldPID"]) systemFieldPID = [options[@"systemFieldPID"] intValue];
     if (options[@"menu"]) menu = [options[@"menu"] boolValue];
@@ -319,7 +321,8 @@ static void handleFixture(NSDictionary *message) {
     if (options[@"axFailure"]) axFailure = options[@"axFailure"];
     if (options[@"selection"]) fixtureSelection = options[@"selection"];
     if (options[@"editorEditable"]) editors[0].editable = [options[@"editorEditable"] boolValue];
-    if (options[@"editorValueMetadata"]) editorValueMetadata = [options[@"editorValueMetadata"] boolValue];
+    if (options[@"selectionRange"]) selectionRange = [options[@"selectionRange"] boolValue];
+    if (options[@"valueNotSettable"]) valueNotSettable = [options[@"valueNotSettable"] boolValue];
     if (options[@"failSnapshot"]) failSnapshot = [options[@"failSnapshot"] boolValue];
     if (options[@"failStage"]) failStage = [options[@"failStage"] boolValue];
     if (options[@"failRestore"]) failRestore = [options[@"failRestore"] boolValue];

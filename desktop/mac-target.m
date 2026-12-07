@@ -41,7 +41,7 @@ static id elementAttribute(AXUIElementRef element, CFStringRef key, BOOL *queryF
     return value;
 }
 
-static BOOL allowsPaste(AXUIElementRef field, BOOL retained, BOOL *queryFailed) {
+static BOOL allowsPaste(AXUIElementRef field, BOOL *queryFailed) {
     id role = attribute(field, kAXRoleAttribute, queryFailed);
     id subrole = attribute(field, kAXSubroleAttribute, queryFailed);
     id editable = attribute(field, CFSTR("AXEditable"), queryFailed);
@@ -57,29 +57,12 @@ static BOOL allowsPaste(AXUIElementRef field, BOOL retained, BOOL *queryFailed) 
         ![attribute(field, CFSTR("AXProtectedContent"), queryFailed) isEqual:@YES] &&
         ![editable isEqual:@NO];
     if (!allowed || [editable isEqual:@YES]) return allowed;
-    if ([role isEqual:(__bridge NSString *)kAXButtonRole] ||
-        [role isEqual:(__bridge NSString *)kAXStaticTextRole] ||
-        [role isEqual:@"AXLink"] ||
-        [role isEqual:(__bridge NSString *)kAXCheckBoxRole] ||
-        [role isEqual:(__bridge NSString *)kAXRadioButtonRole]) return NO;
-    if (!field || *queryFailed) return !retained;
-    // Selectable read-only text views can have both a text role and a selection.
-    Boolean valueSettable = false;
-    AXError status = AXUIElementIsAttributeSettable(field, kAXValueAttribute, &valueSettable);
-    if (status == kAXErrorSuccess) {
-        if (!valueSettable) return NO;
-    } else if (retained && status != kAXErrorAttributeUnsupported && status != kAXErrorNoValue &&
-               status != kAXErrorNotImplemented) {
-        *queryFailed = YES;
-        return NO;
-    }
-    // Ordinary native paste also works in apps with incomplete AX metadata.
-    // Releasing buffered text needs a field with some evidence of text editing.
-    if (!retained) return YES;
-    return [role isEqual:(__bridge NSString *)kAXTextFieldRole] ||
-        [role isEqual:(__bridge NSString *)kAXTextAreaRole] ||
-        [role isEqual:(__bridge NSString *)kAXComboBoxRole] ||
-        attribute(field, kAXSelectedTextRangeAttribute, queryFailed) != nil;
+    // The foreground app can handle Paste without exposing editable AX attributes.
+    return ![role isEqual:(__bridge NSString *)kAXButtonRole] &&
+        ![role isEqual:(__bridge NSString *)kAXStaticTextRole] &&
+        ![role isEqual:@"AXLink"] &&
+        ![role isEqual:(__bridge NSString *)kAXCheckBoxRole] &&
+        ![role isEqual:(__bridge NSString *)kAXRadioButtonRole];
 }
 
 static NSString *token;
@@ -142,7 +125,8 @@ static id focusedField(AXUIElementRef application, pid_t pid, BOOL *unverifiedOw
     field = elementAttribute(system, kAXFocusedUIElementAttribute, queryFailed, &systemStatus);
     CFRelease(system);
     if (!field) {
-        if (missingField) *missingField = appStatus == kAXErrorNoValue || systemStatus == kAXErrorNoValue;
+        // Treat focus as absent when both AX lookups report no focused element.
+        if (missingField) *missingField = appStatus == kAXErrorNoValue && systemStatus == kAXErrorNoValue;
         return nil;
     }
     pid_t owner = 0;
@@ -268,7 +252,7 @@ static void pollSelection(void) {
     }
 }
 
-static pid_t pasteTarget(BOOL retained) {
+static pid_t pasteTarget(void) {
     // A system-wide object sets the process default, including for newly
     // returned field objects. An application timeout only covers that object.
     AXUIElementRef system = AXUIElementCreateSystemWide();
@@ -287,7 +271,7 @@ static pid_t pasteTarget(BOOL retained) {
         id field = focusedField((__bridge AXUIElementRef)application, pid, &unverifiedOwner, &queryFailed, &missingField);
         if (queryFailed) return 0;
         if (unverifiedOwner) continue;
-        BOOL allowed = !missingField && allowsPaste((__bridge AXUIElementRef)field, retained, &queryFailed);
+        BOOL allowed = !missingField && allowsPaste((__bridge AXUIElementRef)field, &queryFailed);
         if (queryFailed) return 0;
         id latest = focusedField((__bridge AXUIElementRef)application, pid, &latestUnverifiedOwner, &queryFailed, &latestMissingField);
         if (queryFailed) return 0;
@@ -379,7 +363,8 @@ static NSString *restoreClipboard(NSPasteboard *board, NSInteger generation, NSA
 
 static void pasteText(void) {
     NSString *error = permissionFailure();
-    if (error || IsSecureEventInputEnabled() || foregroundPID() <= 0 || (pendingRetained && !pasteTarget(YES))) {
+    // Probe queued retries before they stage the clipboard while focus is unavailable.
+    if (error || IsSecureEventInputEnabled() || foregroundPID() <= 0 || (pendingRetained && !pasteTarget())) {
         finishWriteWithOutcome(error, @"unavailable");
         return;
     }
@@ -405,7 +390,7 @@ static void pasteText(void) {
 
     NSInteger generation = [board prepareForNewContentsWithOptions:NSPasteboardContentsCurrentHostOnly];
     error = [board writeObjects:@[item]] ? nil : clipboardError;
-    pid_t pid = !error && !releaseRequested() ? pasteTarget(pendingRetained) : 0;
+    pid_t pid = !error && !releaseRequested() ? pasteTarget() : 0;
     if (!error) error = permissionFailure();
 
     CGEventRef down = NULL, up = NULL;

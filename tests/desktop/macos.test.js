@@ -324,7 +324,7 @@ test('macOS clipboard paste', async t => {
 
   await t.test('drains successive TEXT despite Command flags left by synthetic Paste', async t => {
     const { target, controller, configure, dispatched, start, waiting } = dispatchFixture(t, tool);
-    await configure({ frontPid: 200, noRole: true, noField: true });
+    await configure({ frontPid: 200, noRole: true, appFieldNoValue: true });
     const id = await start();
     assert.ok(id);
     let source;
@@ -524,20 +524,40 @@ test('macOS clipboard paste', async t => {
     assert.equal(controller.state.phase, 'idle');
   });
 
-  await t.test('lets the native editor reject Paste when Accessibility exposes no editing metadata', async t => {
+  await t.test('pastes immediately when AXValue is not settable and editability is unknown', async t => {
     const { controller, configure, dispatched, start } = dispatchFixture(t, tool);
-    await configure({ noRole: true, editorEditable: false });
+    await configure({ noRole: true, valueNotSettable: true });
+    const id = await start();
+    const text = 'immediate paste';
+    const pending = controller.insert(id, text);
+    await dispatched(1);
+    const settled = await configure({ advance: 250 });
+    await pending;
+    assert.equal(settled.text, `left${text}right`);
+    assert.equal(settled.keyUps, 1);
+    assert.deepEqual(settled.clipboard, originalClipboard);
+    assert.deepEqual(controller.current.pending, []);
+    await controller.stop();
+    assert.equal((await configure()).keyDowns, 1);
+    assert.equal(controller.state.retainedText, '');
+  });
+
+  await t.test('consumes a posted Paste even when the native editor ignores it', async t => {
+    const { controller, configure, dispatched, start } = dispatchFixture(t, tool);
+    await configure({ noRole: true, editorEditable: false, valueNotSettable: true });
     const id = await start();
     assert.ok(id);
     const pending = controller.insert(id, 'native constraint');
     await dispatched(1);
     const settled = await configure({ advance: 250 });
     await pending;
+    assert.deepEqual(controller.current.pending, []);
     await controller.stop();
     assert.equal(settled.text, 'left|right');
     assert.deepEqual(settled.reads, ['native constraint']);
     assert.deepEqual(settled.clipboard, originalClipboard);
     assert.equal((await configure()).keyDowns, 1);
+    assert.equal(controller.state.retainedText, '');
     assert.equal(controller.state.error, '');
   });
 
@@ -564,7 +584,7 @@ test('macOS clipboard paste', async t => {
 
   await t.test('buffers the first chunk for Stop recovery in a selectable read-only text area', async t => {
     const { controller, configure, start } = dispatchFixture(t, tool);
-    await configure({ editorEditable: false, editorValueMetadata: true });
+    await configure({ editorEditable: false, readOnly: true, selectionRange: true });
     const id = await start();
     assert.ok(id);
     assert.equal(controller.state.waitingForInput, false);
@@ -594,7 +614,7 @@ test('macOS clipboard paste', async t => {
     await controller.insert(id, 'buffered text');
     assert.equal(controller.state.waitingForInput, true);
 
-    await configure({ button: false, editorEditable: false, editorValueMetadata: true });
+    await configure({ button: false, editorEditable: false, readOnly: true, selectionRange: true });
     const stopped = controller.stop();
     await eventually(async () => !controller.current || (await configure()).keyDowns > 0,
       'Stop neither finished nor dispatched a Paste');
@@ -606,7 +626,7 @@ test('macOS clipboard paste', async t => {
     assert.equal(controller.state.retainedText, 'buffered text');
   });
 
-  await t.test('polls only pending text and resumes an interrupted drain without a new value', async t => {
+  await t.test('automatically drains buffered text with inconclusive AX metadata across focus changes', async t => {
     const { controller, configure, dispatched, start } = dispatchFixture(t, tool, 25);
     const id = await start();
     await configure({ button: true });
@@ -617,21 +637,25 @@ test('macOS clipboard paste', async t => {
     assert.equal(blocked.keyDowns, 0);
     assert.deepEqual(blocked.clipboard, originalClipboard);
 
-    await configure({ button: false, focused: 1, editorValueMetadata: true });
+    await configure({ button: false, focused: 1, noRole: true, valueNotSettable: true });
     await dispatched(1);
-    await configure({ advance: 250, menu: true });
+    await configure({ advance: 250, menu: true, noRole: false });
     await eventually(() => !controller.current.drain, 'The drain did not pause at the menu');
     assert.equal(controller.state.waitingForInput, true);
     assert.equal((await configure()).keyDowns, 1);
-    await configure({ menu: false, focused: 2, frontPid: 200 });
+    assert.deepEqual(controller.current.pending.map(item => item.text), ['C']);
+    await configure({ menu: false, focused: 2, frontPid: 200, noRole: true, valueNotSettable: false });
     await dispatched(2);
     const state = await configure({ advance: 250 });
     await eventually(() => !controller.state.waitingForInput, 'The waiting status did not clear');
+    assert.deepEqual(controller.current.pending, []);
     await controller.stop();
     assert.deepEqual(state.reads, ['B', 'C']);
     assert.match(state.other, /B/);
     assert.match(state.external, /C/);
     assert.deepEqual(state.clipboard, originalClipboard);
+    assert.equal((await configure()).keyDowns, 2);
+    assert.equal(controller.state.retainedText, '');
   });
 
   await t.test('reports unavailable when Accessibility focus or protection queries time out', async t => {
