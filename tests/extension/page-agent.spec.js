@@ -177,30 +177,35 @@ test('IME commit drains buffered toolbar text in the still-focused field', async
   } finally { await cdp.detach(); await page.close(); }
 });
 
-test('making the focused toolbar field writable drains queued text without another focus or TEXT event', async () => {
+for (const sameField of [true, false]) test(`making the ${sameField ? 'original' : 'newly selected'} toolbar field writable drains queued text without another focus or TEXT event`, async () => {
   const page = await fixture();
   const first = page.locator('#first');
+  const target = sameField ? first : page.locator('#second');
+  const initial = sameField ? 'manual A' : 'notes';
   try {
     await first.click();
     expect(await append(page, 0, ' A')).toMatchObject({ inserted: true });
-    await first.evaluate(element => {
+    await target.evaluate(element => { element.readOnly = true; });
+    if (!sameField) await target.click();
+    await expect(target).toBeFocused();
+    await target.evaluate(() => {
       window.states = [];
       window.outputEvent = event => states.push(event.waiting);
       window.focusChanges = 0;
       document.addEventListener('focusin', () => { focusChanges++; });
-      element.readOnly = true;
     });
     expect(await append(page, 1, ' B')).toMatchObject({ outcome: 'not-inserted' });
     expect(await append(page, 2, ' C')).toMatchObject({ outcome: 'not-inserted' });
-    await expect(first).toHaveValue('manual A');
+    await expect(target).toHaveValue(initial);
     await expect(page.locator('[data-local-text-recovery]')).toBeVisible();
-    await first.evaluate(element => { element.readOnly = false; });
-    await expect(first).toHaveValue('manual A B C');
-    await expect(first).toBeFocused();
+    await target.evaluate(element => { element.readOnly = false; });
+    await expect(target).toHaveValue(initial + ' B C');
+    await expect(target).toBeFocused();
     await expect(page.locator('[data-local-text-recovery]')).toHaveCount(0);
     expect(await page.evaluate(() => ({ focusChanges, states }))).toEqual({ focusChanges: 0, states: [true, false] });
     expect(await append(page, 3, ' D')).toMatchObject({ inserted: true });
-    await expect(first).toHaveValue('manual A B C D');
+    await expect(target).toHaveValue(initial + ' B C D');
+    if (!sameField) await expect(first).toHaveValue('manual A');
   } finally { await page.close(); }
 });
 
@@ -394,27 +399,28 @@ test('toolbar Stop retains a deferred paste for review after a single dispatch',
   } finally { await page.close(); }
 });
 
-test('a canceled beforeinput that edits later is never replayed into a second toolbar field', async () => {
+for (const cancel of [true, false]) test(`an ${cancel ? 'explicitly canceled' : 'uncanceled'} beforeinput that edits later is never replayed into a second toolbar field`, async () => {
   const page = await fixture();
   const first = page.locator('#first'), second = page.locator('#second');
   try {
     await first.click();
-    await first.evaluate(element => {
+    await first.evaluate((element, cancel) => {
       const deferred = new Promise(resolve => { window.releaseEdit = resolve; });
       element.addEventListener('beforeinput', async event => {
-        event.preventDefault();
+        if (cancel) event.preventDefault();
         const text = event.data;
+        document.querySelector('#second').focus();
         await deferred;
         element.value += text;
       }, { once: true });
-    });
+    }, cancel);
     const result = await append(page, 0, ' deferred');
     await expect(first).toHaveValue('manual');
-    await page.evaluate(() => releaseEdit());
-    await expect(first).toHaveValue('manual deferred');
     await second.click();
     // Serialize behind the focus wakeup before checking for a duplicate.
     await page.evaluate(() => command('stop'));
+    await page.evaluate(() => releaseEdit());
+    await expect(first).toHaveValue('manual deferred');
     await expect(second).toHaveValue('notes');
     expect(result).toMatchObject({ outcome: 'ambiguous' });
     expect((await recovery(page)).status).toContain('Insertion uncertain');

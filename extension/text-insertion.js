@@ -120,7 +120,8 @@
         if (current.startContainer !== owner.range.startContainer || current.startOffset !== owner.range.startOffset || current.endContainer !== owner.range.endContainer || current.endOffset !== owner.range.endOffset) return notInserted('Selection changed. Reselect the insertion point and retry.');
       }
     } catch (error) { return notInserted(error.message); }
-    let changed = false, input = false, attempted = false;
+    let changed = false, input = false, textDispatched = false;
+    const interrupted = reason => textDispatched ? ambiguous(reason) : notInserted(reason);
     const observer = new MutationObserver(() => { changed = true; });
     observer.observe(element, { subtree: true, childList: true, characterData: true });
     const onInput = () => { input = true; };
@@ -144,28 +145,29 @@
       // Lexical interprets a literal newline in beforeinput as an edit itself.
       // For model paste, preflight carries no text; only the paste below may
       // deliver it. Cancellation and all asynchronous safety checks still apply.
-      const accepted = element.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, composed: true, cancelable: true, inputType: 'insertText', data: modelPaste ? null : text }));
-      // A handler can cancel the default edit and apply the supplied text later.
-      if (!accepted && !modelPaste) return ambiguous('The editor canceled insertion.');
+      const preflight = new InputEvent('beforeinput', { bubbles: true, composed: true, cancelable: true, inputType: 'insertText', data: modelPaste ? null : text });
+      // A handler can apply the supplied text later even if it accepts the event.
+      textDispatched = !modelPaste;
+      const accepted = element.dispatchEvent(preflight);
+      if (!accepted && textDispatched) return ambiguous('The editor canceled insertion.');
       await new Promise(resolve => setTimeout(resolve, 60));
       // Native value changes are not MutationObserver records. An input event
       // also records a preflight edit that application reconciliation reverted.
       const preflightChanged = input || value(element) !== before || observer.takeRecords().length || changed;
-      if (!valid()) return preflightChanged ? ambiguous('Field changed during insertion.') : notInserted('Field became unavailable.');
-      // No edit has been attempted yet. Even matching text could come from
-      // concurrent user input, so it cannot confirm delivery of this segment.
+      // Even matching text could come from concurrent user input, so it
+      // cannot confirm delivery of this segment.
       if (preflightChanged) return ambiguous('Field changed during insertion.');
+      if (!valid()) return interrupted('Field became unavailable.');
       if (!accepted) return notInserted('The editor rejected insertion.');
-      if (!focused()) return notInserted('Field focus changed.');
+      if (!focused()) return interrupted('Field focus changed.');
       if (!native(element)) {
         const current = range(element);
-        if (current.startContainer !== owner.range.startContainer || current.startOffset !== owner.range.startOffset || current.endContainer !== owner.range.endContainer || current.endOffset !== owner.range.endOffset) return notInserted('Selection changed during insertion.');
-      } else if (!appendNative && active() === element && (element.selectionStart !== owner.start || element.selectionEnd !== owner.end)) return notInserted('Selection changed during insertion.');
+        if (current.startContainer !== owner.range.startContainer || current.startOffset !== owner.range.startOffset || current.endContainer !== owner.range.endContainer || current.endOffset !== owner.range.endOffset) return interrupted('Selection changed during insertion.');
+      } else if (!appendNative && active() === element && (element.selectionStart !== owner.start || element.selectionEnd !== owner.end)) return interrupted('Selection changed during insertion.');
       // Composition can start during the asynchronous preflight even when a
       // controlled field consumes its input event and restores its prior value.
-      if (composing.has(element)) return notInserted('Finish composing, then reselect the insertion point and retry.');
+      if (composing.has(element)) return interrupted('Composition started during insertion.');
       if (native(element)) {
-        attempted = true;
         const prototype = element instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
         Object.getOwnPropertyDescriptor(prototype, 'value').set.call(element, expected);
         element.setSelectionRange(owner.start + text.length, owner.start + text.length);
@@ -174,13 +176,12 @@
       } else if (modelPaste) {
         const clipboardData = new DataTransfer();
         clipboardData.setData('text/plain', text.replace(/\r\n?/g, '\n'));
-        attempted = true;
+        textDispatched = true;
         element.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, composed: true, cancelable: true, clipboardData }));
       } else {
-        if (typeof document.execCommand !== 'function') return notInserted('Browser text editing is unavailable. Copy the retained text.');
+        if (typeof document.execCommand !== 'function') return interrupted('Browser text editing is unavailable.');
         // Browser editing notifies the editor and preserves its undo path. Never
         // fall back to Range mutations, even when execCommand returns false.
-        attempted = true;
         document.execCommand('insertText', false, text);
       }
       // Give input handlers, MutationObservers and scheduled framework renders
@@ -189,8 +190,6 @@
       changed ||= observer.takeRecords().length > 0;
       const actual = native(element) ? value(element) : canonical(richText(element));
       if (!valid() || actual !== expected || (!native(element) && !input && !changed)) {
-        // A dispatched model paste can still take effect after this check.
-        if (!modelPaste && !input && !changed && value(element) === before && valid()) return notInserted('Browser editing had no observable effect.');
         return ambiguous('The editor did not confirm insertion.');
       }
       if (modelPaste) {
@@ -202,7 +201,7 @@
       }
       try { saveCaret(owner); } catch { owner.expected = value(element); }
       return { outcome: 'inserted', inserted: true };
-    } catch (error) { return attempted || input || changed || observer.takeRecords().length ? ambiguous('Insertion could not be confirmed.') : notInserted(error.message); }
+    } catch (error) { return textDispatched || input || changed || observer.takeRecords().length ? ambiguous('Insertion could not be confirmed.') : notInserted(error.message); }
     finally { observer.disconnect(); element.removeEventListener('input', onInput); }
   }
   // Queues are owned by a single authorized output session. A failed head blocks

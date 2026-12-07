@@ -155,6 +155,13 @@ async function openSettingsEditor() {
   await expect.poll(() => /mIsInputViewShown=true/.test(shell('dumpsys', 'input_method'))).toBe(true);
 }
 
+async function leaveSettingsEditor() {
+  shell('input', 'keyevent', 'KEYCODE_HOME');
+  // The keyboard can hide before the IME releases the Settings input connection.
+  await expect.poll(() => /^\s*mStartedInputConnection=null$/m.test(
+    shell('dumpsys', 'activity', 'service', keyboard))).toBe(true);
+}
+
 function keyboardButton(x) {
   // Default portrait Google APIs/Play Store emulator with gesture navigation.
   const height = Number(shell('wm', 'size').match(/\d+x(\d+)/g).at(-1).split('x')[1]);
@@ -239,8 +246,7 @@ test('voice keyboard flushes buffered generic TEXT on an editor connection witho
   await phase(page, 'running');
   await expect.poll(editorText).toBe('A');
 
-  shell('input', 'keyevent', 'KEYCODE_HOME');
-  await expect.poll(() => /mInputShown=false/.test(shell('dumpsys', 'input_method'))).toBe(true);
+  await leaveSettingsEditor();
   await press('B'); await press('C');
   await expect.poll(async () => (await view(page)).session.waitingForInput).toBe(true);
   await expect.poll(async () => (await view(page)).items.some(item => item.item === 'ABC')).toBe(true);
@@ -250,8 +256,7 @@ test('voice keyboard flushes buffered generic TEXT on an editor connection witho
   await press('D');
   await expect.poll(editorText).toMatch(/ABABCABCD/);
 
-  shell('input', 'keyevent', 'KEYCODE_HOME');
-  await expect.poll(() => /mInputShown=false/.test(shell('dumpsys', 'input_method'))).toBe(true);
+  await leaveSettingsEditor();
   await press('E');
   await expect.poll(async () => (await view(page)).session.waitingForInput).toBe(true);
   await page.evaluate(async () => (await import('/android/management-host.js')).host.stop());
@@ -262,8 +267,7 @@ test('voice keyboard flushes buffered generic TEXT on an editor connection witho
 
   keyboardButton(50);
   await phase(page, 'running');
-  shell('input', 'keyevent', 'KEYCODE_HOME');
-  await expect.poll(() => /mInputShown=false/.test(shell('dumpsys', 'input_method'))).toBe(true);
+  await leaveSettingsEditor();
   await press('B');
   await expect.poll(async () => (await view(page)).session.waitingForInput).toBe(true);
   await page.evaluate(async () => (await import('/android/management-host.js')).host.cancel());

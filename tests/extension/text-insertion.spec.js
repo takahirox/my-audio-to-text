@@ -154,7 +154,9 @@ test('IME, focus loss, target replacement, no-op browser editing and revoked aut
       const revoked = await LocalTextInsertion.insert(owner, 'text', () => false);
       return { ime, noop, focus, removed, revoked };
     });
-    for (const value of Object.values(result)) expect(value.outcome).toBe('not-inserted');
+    const { noop, ...blocked } = result;
+    expect(noop.outcome).toBe('ambiguous');
+    for (const value of Object.values(blocked)) expect(value.outcome).toBe('not-inserted');
     expect(await page.evaluate(() => editors.react.read())).toBe('hello world');
   } finally { await page.close(); }
 });
@@ -243,7 +245,7 @@ test('trusted IME starting during preflight pauses delivery even when a controll
     await cdp.send('Input.imeSetComposition', { text: 'あ', selectionStart: 1, selectionEnd: 1 });
     await page.clock.runFor(120);
     expect(await page.evaluate(() => ({ result, composition, inputs, retained: delivery.text(), value: delivery.owner.element.value }))).toMatchObject({
-      result: { outcome: 'not-inserted', skipped: expect.stringContaining('composing') },
+      result: { outcome: 'ambiguous', skipped: expect.stringContaining('Composition started') },
       composition: [{ type: 'compositionstart', trusted: true }],
       inputs: [{ trusted: true, composing: true, data: 'あ' }], retained: 'VOICE', value: '',
     });
@@ -282,7 +284,7 @@ test('selection changes during asynchronous preflight cannot redirect a rich edi
       }, 10), { once: true });
       return LocalTextInsertion.insert(owner, 'wrong caret');
     });
-    expect(result.outcome).toBe('not-inserted'); expect(await page.evaluate(() => editors.pm.read())).toBe('hello world');
+    expect(result.outcome).toBe('ambiguous'); expect(await page.evaluate(() => editors.pm.read())).toBe('hello world');
   } finally { await page.close(); }
 });
 

@@ -11,7 +11,9 @@
   let previousFocus = editable(active()) ? active() : null;
   let selectedField = null, selectionRevision = 0;
   function selectField(element) {
-    selectedField = editable(element) ? element : null;
+    // Preserve the trusted selection while the field is temporarily read-only.
+    // Delivery still requires current focus and editability.
+    selectedField = element;
     selectionRevision++;
   }
   document.addEventListener('focusin', event => {
