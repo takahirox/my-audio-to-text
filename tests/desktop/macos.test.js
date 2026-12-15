@@ -482,6 +482,126 @@ test('macOS Selected Text falls back across AX providers after optional query fa
   }
 });
 
+test('macOS Selected Text keeps a readable descendant when the web area times out', async t => {
+  const tool = await compileDispatchFixture(t);
+  for (const bundle of ['com.google.Chrome', 'com.apple.Safari']) {
+    await t.test(bundle, async t => {
+      const { configure, controller, selections, warnings } = dispatchFixture(t, tool);
+      await configure({ selection: 'previous' });
+      await controller.start({ selectedText: true, displays: [], graph: {} });
+      const { id } = controller.current;
+      assert.equal(await controller.observeSelection(id), 'previous');
+      const childDirect = '  か\u3099 東京🙂\t\n';
+      const page = { bundle, webParent: true, childDirect };
+      await configure({ fieldRole: 'AXStaticText', provider: page, axFailure: 'AXSelectedTextRange' });
+      for (let poll = 0; poll < 4; poll++) {
+        await configure({ advance: 1000 });
+        assert.equal(await controller.observeSelection(id), childDirect);
+      }
+      // A slow preferred representation still gets a longer attempt, even
+      // when the initial timeout produced usable text and no warning.
+      const text = childDirect + '  café\n🙂'.repeat(1024);
+      const full = { ...page, marker: 'opaque', text, delay: 1.5 };
+      await configure({ axFailure: '', provider: full, advance: 1000 });
+      await configure({ advance: 1000 });
+      assert.equal(await controller.observeSelection(id), text);
+
+      const fallback = { ...full, childDirect: text + '\t', delay: 2.5, range: 'late', rangeDelay: 2.5 };
+      await configure({ provider: { ...fallback, moveFocus: true }, advance: 1000 });
+      assert.equal(await controller.observeSelection(id), text);
+      const retry = await configure({ focused: 0, provider: fallback, advance: 1000 });
+      assert.equal(retry.globalAXTimeout, 2);
+      assert.ok(retry.pollMs <= 3000);
+      assert.equal(await controller.observeSelection(id), fallback.childDirect);
+      await configure({ provider: { ...full, text: '短🙂', delay: 0 }, advance: 1000 });
+      assert.deepEqual(selections.map(update => update.text), ['previous', childDirect, text, fallback.childDirect, '短🙂']);
+      assert.deepEqual(warnings, []);
+      // Even the descendant may need a full retry after the web reads fail.
+      const slowChild = { ...fallback, childDirect: '  slow\t東京🙂 ', directDelay: 1.5 };
+      await configure({ provider: slowChild, advance: 1000 });
+      assert.match(controller.state.selectionWarning, /timed out/);
+      assert.equal(await controller.observeSelection(id), '短🙂');
+      const recovered = await configure({ advance: 1000 });
+      assert.ok(recovered.pollMs <= 3000);
+      assert.equal(await controller.observeSelection(id), slowChild.childDirect);
+      assert.equal(controller.state.selectionWarning, '');
+      const slowPage = { ...page, direct: text, directDelay: 1.9 };
+      await configure({ provider: slowPage, axFailure: 'AXSelectedTextRange', advance: 1000 });
+      assert.equal(await controller.observeSelection(id), text);
+      await controller.stop();
+    });
+  }
+});
+
+test('macOS Selected Text budgets a range retry after a persistent direct timeout', async t => {
+  const tool = await compileDispatchFixture(t);
+  for (const [name, fieldRole, app] of [
+    ['Chrome field', 'AXTextField', { bundle: 'com.google.Chrome' }],
+    ['Terminal area', 'AXTextArea', { bundle: 'com.apple.Terminal' }],
+    ['Terminal window', 'AXWindow', { bundle: 'com.apple.Terminal', terminal: true, styled: true }],
+    ['TextEdit', 'AXTextArea', { bundle: 'com.apple.TextEdit' }],
+  ]) {
+    await t.test(name, async t => {
+      const { configure, controller, selections, warnings } = dispatchFixture(t, tool);
+      await configure({ selection: 'previous' });
+      await controller.start({ selectedText: true, displays: [], graph: {} });
+      const { id } = controller.current;
+      assert.equal(await controller.observeSelection(id), 'previous');
+      const range = '  café 東京🙂\n\tか\u3099  ';
+      const provider = { ...app, directDelay: 2.5, rangeDelay: 1.5, range };
+      await configure({ fieldRole, provider, advance: 1000 });
+      assert.match(controller.state.selectionWarning, /timed out/);
+      assert.equal(await controller.observeSelection(id), 'previous');
+      for (let poll = 1; poll < 4; poll++) {
+        const state = await configure({ advance: 1000 });
+        assert.ok(state.pollMs <= 3000, `poll took ${state.pollMs} ms`);
+        assert.equal(await controller.observeSelection(id), range);
+        assert.equal(controller.state.selectionWarning, '');
+      }
+      const long = { ...provider, range: range.repeat(1024), focusDelay: 0.2 };
+      await configure({ provider: { ...long, moveOnRange: true }, advance: 1000 });
+      assert.equal(await controller.observeSelection(id), range);
+      const state = await configure({ focused: 0, provider: long, advance: 1000 });
+      assert.ok(state.pollMs <= 3000);
+      assert.equal(await controller.observeSelection(id), long.range);
+      await configure({ provider: { ...app, direct: 'recovered', directDelay: 1.5 }, advance: 1000 });
+      await configure({ provider: { ...app, direct: '' }, advance: 1000 });
+      assert.equal(await controller.observeSelection(id), 'recovered');
+      assert.deepEqual(selections.map(update => update.text), ['previous', range, long.range, 'recovered']);
+      const slowDirect = { ...provider, direct: '  direct 東京🙂 ', directDelay: 1.5, rangeDelay: 2.5 };
+      await configure({ provider: slowDirect, advance: 1000 });
+      await configure({ advance: 1000 });
+      assert.equal(await controller.observeSelection(id), slowDirect.direct);
+      assert.equal(controller.state.selectionWarning, '');
+      assert.equal(warnings.length, 1);
+      await controller.stop();
+    });
+  }
+});
+
+test('macOS Selected Text reserves a complete retry when Chrome activation also times out', async t => {
+  const { configure, controller, selections, warnings } = dispatchFixture(t, await compileDispatchFixture(t));
+  const chrome = { bundle: 'com.google.Chrome', activationDelay: 2.5 };
+  const field = { ...chrome, directDelay: 2.5, rangeDelay: 1.5, range: '  field\t東京🙂 ' };
+  await configure({ fieldRole: 'AXTextField', provider: field });
+  await controller.start({ selectedText: true, displays: [], graph: {} });
+  const { id } = controller.current;
+  await controller.observeSelection(id);
+  for (let poll = 0; poll < 3; poll++) await configure({ advance: 1000 });
+  assert.equal(await controller.observeSelection(id), field.range);
+
+  const page = { ...chrome, webParent: true, marker: 'opaque', delay: 1.5, text: 'first\nsecond' };
+  await configure({ fieldRole: 'AXStaticText', provider: { ...page, childRangeDelay: 2.5 }, advance: 1000 });
+  await configure({ advance: 1000 });
+  assert.equal(await controller.observeSelection(id), page.text);
+  for (let poll = 0; poll < 4; poll++) {
+    await configure({ provider: { ...page, childDirect: 'first' }, advance: 1000 });
+  }
+  assert.deepEqual(selections.map(update => update.text), [field.range, page.text]);
+  assert.equal(warnings.length, 1);
+  await controller.stop();
+});
+
 test('macOS Selected Text preserves web selections across slow and unsupported AX reads', async t => {
   const tool = await compileDispatchFixture(t);
   for (const bundle of ['com.google.Chrome', 'com.apple.Safari']) {

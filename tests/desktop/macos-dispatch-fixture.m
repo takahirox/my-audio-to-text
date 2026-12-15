@@ -26,14 +26,15 @@ static NSString *fixtureSelection;
 static NSDictionary *provider;
 static NSUInteger markerReads, chromeEnables, chromeDisables;
 static NSUInteger selectionReads;
-static float globalAXTimeout;
+static float globalAXTimeout, elementAXTimeout;
+static AXUIElementRef timedElement;
 static BOOL currentHostOnly;
 static CGKeyCode layoutPasteKey = kVK_ANSI_Period;
 static dispatch_semaphore_t resumeFocus;
 static int64_t focusStallMs;
 static NSString *quitReport;
 static dispatch_block_t consumePaste, settlePaste;
-static uint64_t timeMs, consumeAt, settleAt;
+static uint64_t timeMs, consumeAt, settleAt, pollMs;
 static const uint64_t targetReadDelayMs = 150;
 static NSMutableArray<NSString *> *reads;
 static NSMutableArray<NSNumber *> *keyCodes;
@@ -94,10 +95,11 @@ static void copyText(NSString *text) {
 }
 @end
 
-static BOOL providerTimedOut(NSString *key) {
+static BOOL providerTimedOut(AXUIElementRef element, NSString *key) {
     float delay = [provider[key] floatValue];
-    timeMs += MIN(delay, globalAXTimeout) * 1000;
-    return delay > globalAXTimeout;
+    float timeout = element == timedElement ? elementAXTimeout : globalAXTimeout;
+    timeMs += MIN(delay, timeout) * 1000;
+    return delay > timeout;
 }
 
 static AXError copyAttribute(AXUIElementRef element, CFStringRef attribute, CFTypeRef *value) {
@@ -108,6 +110,7 @@ static AXError copyAttribute(AXUIElementRef element, CFStringRef attribute, CFTy
     }
     id result = nil;
     if ([key isEqual:@"AXFocusedUIElement"]) {
+        if (providerTimedOut(element, @"focusDelay")) return kAXErrorCannotComplete;
         if (missingField || (appFieldNoValue && object != systemElement)) return kAXErrorNoValue;
         if (object == systemElement ? systemField : !noField) result = fields[focused];
     } else if ([key isEqual:@"AXFocusedWindow"] && provider[@"terminal"]) {
@@ -137,6 +140,7 @@ static AXError copyAttribute(AXUIElementRef element, CFStringRef attribute, CFTy
     else if ([key isEqual:@"AXProtectedContent"] && protectedContent) result = @YES;
     else if ([key isEqual:@"AXSelectedText"]) {
         selectionReads++;
+        if (providerTimedOut(element, @"directDelay")) return kAXErrorCannotComplete;
         if (provider[@"noValue"]) return kAXErrorNoValue;
         if (provider[@"childDirect"] && object != fields[2]) result = provider[@"childDirect"];
         else if (!button) result = provider ? provider[@"direct"] : fixtureSelection;
@@ -144,10 +148,12 @@ static AXError copyAttribute(AXUIElementRef element, CFStringRef attribute, CFTy
                (!provider[@"webParent"] || object == fields[2])) {
         result = provider[@"marker"];
     } else if ([key isEqual:@"AXSelectedTextRange"] && provider[@"webParent"] &&
-               object != fields[2] && providerTimedOut(@"childRangeDelay")) {
+               object != fields[2] && providerTimedOut(element, @"childRangeDelay")) {
         return kAXErrorCannotComplete;
     } else if ([key isEqual:@"AXSelectedTextRange"] && provider[@"range"] &&
                (!provider[@"terminal"] || object == fields[2])) {
+        if (providerTimedOut(element, @"rangeDelay")) return kAXErrorCannotComplete;
+        if (provider[@"moveOnRange"]) focused = 1;
         CFRange range = CFRangeMake(123, [provider[@"range"] length]);
         result = CFBridgingRelease(AXValueCreate(kAXValueCFRangeType, &range));
     }
@@ -175,7 +181,7 @@ static AXError copyParameterized(AXUIElementRef element, CFStringRef attribute, 
         markerReads++;
         if (provider[@"unresolved"]) return kAXErrorParameterizedAttributeUnsupported;
         if (provider[@"moveFocus"]) focused = 1;
-        if (providerTimedOut(@"delay")) return kAXErrorCannotComplete;
+        if (providerTimedOut(element, @"delay")) return kAXErrorCannotComplete;
         *value = CFBridgingRetain(provider[@"text"]);
     } else {
         CFRange range;
@@ -194,12 +200,11 @@ static AXError copyParameterized(AXUIElementRef element, CFStringRef attribute, 
 }
 
 static AXError setAttribute(AXUIElementRef element, CFStringRef attribute, CFTypeRef value) {
-    (void)element;
     assert(CFEqual(attribute, CFSTR("AXEnhancedUserInterface")));
     if (value == kCFBooleanTrue) {
         chromeEnables++;
         if (provider[@"activationUnsupported"]) return kAXErrorAttributeUnsupported;
-        if (providerTimedOut(@"activationDelay")) return kAXErrorCannotComplete;
+        if (providerTimedOut(element, @"activationDelay")) return kAXErrorCannotComplete;
     } else chromeDisables++;
     return kAXErrorSuccess;
 }
@@ -214,6 +219,11 @@ static __attribute__((unused)) AXError isAttributeSettable(AXUIElementRef elemen
 
 static AXError setMessagingTimeout(AXUIElementRef element, float timeout) {
     if ((__bridge id)element == systemElement) globalAXTimeout = timeout;
+    else {
+        assert(timeout ? !timedElement : element == timedElement);
+        timedElement = timeout ? element : NULL;
+        elementAXTimeout = timeout;
+    }
     return kAXErrorSuccess;
 }
 
@@ -339,6 +349,7 @@ static void advanceTime(uint64_t ms) {
 #undef NSPasteboard
 
 static NSDictionary *fixtureState(void) {
+    assert(!timedElement);
     NSMutableArray *items = [NSMutableArray array];
     for (NSPasteboardItem *item in clipboard.pasteboardItems) {
         NSMutableDictionary *formats = [NSMutableDictionary dictionary];
@@ -351,7 +362,8 @@ static NSDictionary *fixtureState(void) {
     return @{@"text": editors[0].string, @"other": editors[1].string, @"external": editors[2].string, @"reads": reads,
              @"keyDowns": @(keyDowns), @"keyUps": @(keyUps), @"keyCodes": keyCodes, @"clipboard": items,
              @"currentHostOnly": @(currentHostOnly), @"globalAXTimeout": @(globalAXTimeout), @"selectionReads": @(selectionReads),
-             @"markerReads": @(markerReads), @"chromeEnables": @(chromeEnables), @"chromeDisables": @(chromeDisables)};
+             @"pollMs": @(pollMs), @"markerReads": @(markerReads),
+             @"chromeEnables": @(chromeEnables), @"chromeDisables": @(chromeDisables)};
 }
 
 static void reportQuit(void) {
@@ -407,7 +419,9 @@ static void handleFixture(NSDictionary *message) {
     if (options[@"advance"]) {
         advanceTime([options[@"advance"] unsignedLongLongValue]);
         insertWhenReleased();
+        uint64_t start = timeMs;
         pollSelection();
+        pollMs = timeMs - start;
     }
 
     emitMessage(@{@"request": message[@"request"], @"fixture": fixtureState()});

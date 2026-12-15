@@ -20,20 +20,30 @@ static const int64_t pasteSettleTime = 250 * NSEC_PER_MSEC;
 typedef struct {
     AXError error;
     CFAbsoluteTime deadline;
+    float messageTimeout;
     BOOL noValue;
 } AXQuery;
 
 static id queryValue(AXUIElementRef element, CFStringRef key, id parameter, AXQuery *query) {
     if (!element || query->error) return nil;
     // A chain of individually slow replies must also yield to Stop and shortcuts.
-    if (query->deadline && CFAbsoluteTimeGetCurrent() >= query->deadline) {
+    CFTimeInterval remaining = query->deadline ? query->deadline - CFAbsoluteTimeGetCurrent() : 0;
+    if (query->deadline && remaining <= 0) {
         query->error = kAXErrorCannotComplete;
         return nil;
+    }
+    // The process default applies to each message, not the entire poll.
+    // Limit just this AX object and restore its default before reusing it.
+    BOOL limit = query->messageTimeout && remaining < query->messageTimeout;
+    if (limit) {
+        query->error = AXUIElementSetMessagingTimeout(element, (float)remaining);
+        if (query->error) return nil;
     }
     CFTypeRef value = NULL;
     AXError status = parameter
         ? AXUIElementCopyParameterizedAttributeValue(element, key, (__bridge CFTypeRef)parameter, &value)
         : AXUIElementCopyAttributeValue(element, key, &value);
+    if (limit) AXUIElementSetMessagingTimeout(element, 0);
     if (status == kAXErrorSuccess) return CFBridgingRelease(value);
     if (status == kAXErrorNoValue) query->noValue = YES;
     else if (status != kAXErrorAttributeUnsupported &&
@@ -155,6 +165,7 @@ static NSMutableDictionary<NSNumber *, id> *chromeApplications;
 static NSMutableSet<NSNumber *> *chromeActivationUnsupported;
 static pid_t deferredActivationPID;
 static pid_t slowSelectionPID;
+static id retryDirectFocus;
 static AXObserverRef selectionObserver;
 static id selectionElement;
 static CFAbsoluteTime nextSelectionRead;
@@ -182,6 +193,7 @@ static void stopSelection(void) {
     watchSelection(nil, 0);
     [selections removeAllObjects];
     slowSelectionPID = 0;
+    retryDirectFocus = nil;
     deferredActivationPID = 0;
     for (id application in chromeApplications.allValues) {
         // Balance Chrome's reference-counted request, including on pipe closure.
@@ -212,7 +224,11 @@ static BOOL protectedElement(AXUIElementRef field, id role, AXQuery *query) {
         [attribute(field, CFSTR("AXProtectedContent"), query) isEqual:@YES];
 }
 
-static NSString *directSelection(AXUIElementRef field, AXQuery *query) {
+static NSString *directSelection(AXUIElementRef field, AXQuery *query, BOOL reserveRange) {
+    // A web-first retry has 2.25 seconds before yielding to the child.
+    // Probe briefly so either a range or a direct-only provider can still
+    // use the two-second timeout.
+    if (reserveRange) query->deadline = MIN(query->deadline, CFAbsoluteTimeGetCurrent() + 0.2);
     id text = attribute(field, kAXSelectedTextAttribute, query);
     return [text isKindOfClass:NSString.class] ? text : nil;
 }
@@ -222,12 +238,12 @@ static AXError selectionError(AXError first, AXError next) {
     return !first || next == kAXErrorCannotComplete ? next : first;
 }
 
-static NSString *readSelectedText(AXUIElementRef field, BOOL webArea, BOOL retry, AXQuery *query,
+static NSString *readSelectedText(AXUIElementRef field, BOOL webArea, BOOL retry, BOOL reserveRange, AXQuery *query,
                                   BOOL *unresolvedRange) {
     // Optional representations share a deadline, but a failure in one must
     // not short-circuit another. Only nonempty text overrides a read error.
     AXQuery directQuery = *query;
-    NSString *direct = webArea ? nil : directSelection(field, &directQuery);
+    NSString *direct = webArea ? nil : directSelection(field, &directQuery, reserveRange);
     if (direct.length) return direct;
 
     // Web areas prefer markers for selections spanning DOM nodes, but either
@@ -246,31 +262,39 @@ static NSString *readSelectedText(AXUIElementRef field, BOOL webArea, BOOL retry
         query->error = markerQuery.error;
         return nil;
     }
-    if (webArea) direct = directSelection(field, &directQuery);
+    if (webArea) direct = directSelection(field, &directQuery, reserveRange);
     if (direct.length) return direct;
-    AXError error = selectionError(directQuery.error, markerQuery.error);
-    id rangeValue = attribute(field, kAXSelectedTextRangeAttribute, query);
+    AXQuery rangeQuery = *query;
+    id rangeValue = attribute(field, kAXSelectedTextRangeAttribute, &rangeQuery);
     CFRange range;
+    BOOL emptyRange = NO;
     if (rangeValue && CFGetTypeID((__bridge CFTypeRef)rangeValue) == AXValueGetTypeID() &&
         AXValueGetValue((__bridge AXValueRef)rangeValue, kAXValueCFRangeType, &range) && range.location >= 0) {
-        if (!range.length && !error && (!markers || markerText)) return @"";
+        emptyRange = !range.length;
         if (range.length > 0) {
             AXQuery plainQuery = *query;
             id text = queryValue(field, kAXStringForRangeParameterizedAttribute, rangeValue, &plainQuery);
             if ([text isKindOfClass:NSString.class] && [text length]) return text;
-            error = selectionError(error, plainQuery.error);
-            id styled = queryValue(field, kAXAttributedStringForRangeParameterizedAttribute, rangeValue, query);
+            id styled = queryValue(field, kAXAttributedStringForRangeParameterizedAttribute, rangeValue, &rangeQuery);
             if ([styled isKindOfClass:NSAttributedString.class] && [styled length]) return [styled string];
+            rangeQuery.error = selectionError(plainQuery.error, rangeQuery.error);
         }
     }
+    // A direct-only provider may itself need the longer timeout.
+    if (reserveRange && directQuery.error == kAXErrorCannotComplete) {
+        directQuery = *query;
+        direct = directSelection(field, &directQuery, NO);
+        if (direct.length) return direct;
+    }
     // An unresolved range or failed query is not evidence of a clear.
-    query->error = selectionError(error, query->error);
+    query->error = selectionError(directQuery.error, selectionError(markerQuery.error, rangeQuery.error));
     if (query->error) return nil;
+    if (emptyRange && (!markers || markerText)) return @"";
     if (rangeValue || (markers && !markerText)) {
         *unresolvedRange = YES;
         return nil;
     }
-    if (!markers && (directQuery.noValue || markerQuery.noValue || query->noValue)) return @"";
+    if (!markers && (directQuery.noValue || markerQuery.noValue || rangeQuery.noValue)) return @"";
     return markers ? markerText : direct;
 }
 
@@ -324,13 +348,14 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, 
             chromeApplications[@(pid)] = application;
         } else if (status == kAXErrorAttributeUnsupported || status == kAXErrorNotImplemented) {
             [chromeActivationUnsupported addObject:@(pid)];
-        } else if (status == kAXErrorCannotComplete && !retry) {
+        } else if (status == kAXErrorCannotComplete) {
+            // Don't spend a web/range retry on the fraction of a poll left
+            // after slow activation. Chrome may already expose the selection.
+            if (retry) deferredActivationPID = pid;
             query->error = status;
             return nil;
         } else {
-            // Keep retrying activation, but Chrome may already expose the field.
             activationError = status;
-            if (status == kAXErrorCannotComplete) deferredActivationPID = pid;
         }
     }
     id field = selectionFocus(app, front, query);
@@ -339,6 +364,7 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, 
         return nil;
     }
     id element = field;
+    BOOL preferFallbacks = retry && ![field isEqual:retryDirectFocus];
     id terminalArea = nil;
     id webArea = nil, textField = nil;
     NSMutableArray *candidates = [NSMutableArray array];
@@ -375,7 +401,7 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, 
         // timeout could otherwise starve the complete web selection and focus
         // recheck. Keep descendants available if the web area has no text.
         if ([role isEqual:@"AXWebArea"]) webArea = element;
-        if (retry && webArea) [candidates insertObject:element atIndex:0];
+        if (preferFallbacks && webArea) [candidates insertObject:element atIndex:0];
         else [candidates addObject:element];
         if (webArea || [role isEqual:@"AXWindow"] || [role isEqual:@"AXApplication"]) break;
         // An editable control owns its selection even when it cannot be read.
@@ -386,20 +412,24 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, 
     id textElement = nil;
     NSString *text = nil;
     AXError readError = kAXErrorSuccess;
-    BOOL unresolvedRange = NO;
+    BOOL unresolvedRange = NO, webTimeout = NO;
     for (id item in candidates) {
         if (query->error) break;
         if (text.length && item != webArea && item != textField) continue;
-        AXQuery attempt = { .deadline = query->deadline };
-        NSString *selection = readSelectedText((__bridge AXUIElementRef)item, item == webArea, retry,
+        // Keep time for focus and, on web-first retries, a fresh descendant.
+        AXQuery attempt = { .deadline = query->deadline - 0.25, .messageTimeout = retry ? 2.0 : 1.0 };
+        if (preferFallbacks && item == webArea && candidates.count > 1) attempt.deadline -= 0.5;
+        NSString *selection = readSelectedText((__bridge AXUIElementRef)item, item == webArea, retry, preferFallbacks,
                                                &attempt, &unresolvedRange);
-        readError = selection.length ? kAXErrorSuccess : selectionError(readError, attempt.error);
+        if (item == webArea && attempt.error == kAXErrorCannotComplete) webTimeout = YES;
+        readError = selection.length || (item == webArea && text.length)
+            ? kAXErrorSuccess : selectionError(readError, attempt.error);
         // Unsupported ancestors must not erase a confirmed empty selection.
         if (selection && (!text.length || selection.length)) {
             text = selection;
             textElement = item;
         }
-        if (item == webArea && (selection.length || attempt.error)) break;
+        if (item == webArea && selection.length) break;
     }
     // A reported range without readable text contradicts a clear on another element.
     if (unresolvedRange && !text.length) text = nil;
@@ -416,7 +446,11 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, 
         return nil;
     }
     if (!text.length && !query->error) query->error = activationError;
+    // If the web/range-first budget also failed, give the focused item and
+    // its direct representation a full attempt next time. Never cache text.
+    retryDirectFocus = preferFallbacks && query->error == kAXErrorCannotComplete ? field : nil;
     if (query->error) return nil;
+    if (webTimeout) slowSelectionPID = pid;
     if (text) watchSelection(textElement, provider);
     return text;
 }
