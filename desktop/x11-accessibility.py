@@ -54,8 +54,6 @@ class Focus:
         self.selection_token = None
         self.selection_listener = None
         self.selection_timer = None
-        self.selection_window = None
-        self.selection_focus = None
         self.last_selection = None
         self.next_selection_read = 0
         self.unadvanced_carets = {}
@@ -175,7 +173,7 @@ class Focus:
                 listener.deregister("object:text-selection-changed")
             except GLib.Error:
                 pass
-        self.selection_window = self.selection_focus = self.last_selection = None
+        self.last_selection = None
         self.next_selection_read = 0
 
     @staticmethod
@@ -208,24 +206,12 @@ class Focus:
         try:
             _, node = self.locate(window, now + 0.5, selection=True)
             text = self.read_selection(node)
-        except (TargetError, GLib.Error, error.XError):
-            node = text = None
-        try:
-            if self.window(allow_own=True) != window:
+            if not text or text == self.last_selection or self.window(allow_own=True) != window:
                 return True
-        except (TargetError, error.XError):
+        except (TargetError, GLib.Error, error.XError):
             return True
-        window_changed = self.selection_window not in (None, window)
-        focus_changed = node is not None and self.selection_focus not in (None, node)
-        # A non-text control can take focus as the external selection clears.
-        if text is None and (window_changed or focus_changed):
-            text = ""
-        if node is not None or window_changed:
-            self.selection_focus = node
-        self.selection_window = window
-        if text is not None and text != self.last_selection:
-            self.last_selection = text
-            send({"selection": self.selection_token, "text": text})
+        self.last_selection = text
+        send({"selection": self.selection_token, "text": text})
         return True
 
     def focus_is_settling(self):

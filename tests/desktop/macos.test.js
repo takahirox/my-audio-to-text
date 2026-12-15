@@ -276,7 +276,7 @@ function dispatchFixture(t, tool) {
   return { target, controller, configure, dispatched, start, runtime, selections, resumeFocus, waiting: () => waiting, focusReadPaused: () => focusReadPaused };
 }
 
-test('macOS reads AX selection from read-only text and keeps it across Live focus without posting keys', async t => {
+test('macOS keeps the last nonempty AX selection across app switches and clears without posting keys', async t => {
   const { configure, controller, selections } = dispatchFixture(t, await compileDispatchFixture(t));
   const initial = '  東京🙂\n next  ';
   const plan = { selectedText: true, displays: [], graph: {} };
@@ -290,27 +290,30 @@ test('macOS reads AX selection from read-only text and keeps it across Live focu
   let state = await configure({ frontPid: process.pid, selection: 'own controls', advance: 500 });
   assert.equal(state.selectionReads, 1);
   assert.equal(await controller.observeSelection(id), initial);
-  await configure({ frontPid: 100, selection: 'new external text', advance: 500 });
+  await configure({ frontPid: 200, focused: 1, button: true, selection: '', advance: 500 });
+  assert.equal(await controller.observeSelection(id), initial);
+  assert.equal(selections.length, 1);
+  await configure({ focused: 2, button: false, selection: 'new external text', advance: 500 });
+  assert.deepEqual(selections.map(update => update.text), [initial, 'new external text']);
   await configure({ selection: '', advance: 500 });
-  await configure({ selection: 'text before button click', advance: 500 });
+  assert.equal(await controller.observeSelection(id), 'new external text');
+  await configure({ selection: 'new external text', advance: 500 });
   state = await configure({ focused: 1, button: true, selection: '', advance: 500 });
-  assert.equal(state.selectionReads, 5);
-  assert.equal(await controller.observeSelection(id), '');
+  assert.equal(state.selectionReads, 6);
+  assert.equal(await controller.observeSelection(id), 'new external text');
   await configure({ focused: 0, button: false, selection: 'text before protected field', advance: 500 });
   state = await configure({ protected: true, selection: 'secret', advance: 500 });
-  assert.equal(state.selectionReads, 6);
-  assert.deepEqual(selections.map(update => update.text), [
-    initial, 'new external text', '', 'text before button click', '', 'text before protected field', '',
-  ]);
+  assert.equal(state.selectionReads, 7);
+  assert.deepEqual(selections.map(update => update.text), [initial, 'new external text', 'text before protected field']);
   await configure({ protected: false, axFailure: 'AXFocusedUIElement', advance: 500 });
-  assert.equal(selections.length, 7);
+  assert.equal(selections.length, 3);
   await controller.stop();
   controller.selection(id, 'late');
   state = await configure({ axFailure: '', selection: 'after stop', advance: 500 });
-  assert.equal(state.selectionReads, 6);
+  assert.equal(state.selectionReads, 7);
   assert.equal(state.keyDowns, 0);
   assert.deepEqual(state.clipboard, originalClipboard);
-  assert.equal(selections.length, 7);
+  assert.equal(selections.length, 3);
 
   await configure({ trusted: false });
   await controller.start(plan);
