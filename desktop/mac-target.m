@@ -173,7 +173,7 @@ static id focusedField(AXUIElementRef application, pid_t pid, BOOL *unverifiedOw
 @implementation SelectionSubscriber
 @end
 
-// Remember the last verified child and whether its page superseded it.
+// Keep the verified page text and its child separate from the next retry.
 // This association survives observer timeouts and completed retry passes.
 @interface WebSelection : NSObject
 @property pid_t frontPID;
@@ -181,7 +181,7 @@ static id focusedField(AXUIElementRef application, pid_t pid, BOOL *unverifiedOw
 @property(strong) id focus;
 @property(strong) id area;
 @property(copy) NSString *descendant;
-@property BOOL complete;
+@property(copy) NSString *completeText;
 @property BOOL hasPageFallback;
 @end
 @implementation WebSelection
@@ -508,6 +508,14 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, 
         }
         if (item == webArea && selection.length) break;
     }
+    BOOL complete = webArea && field != webArea && textElement == webArea && text.length;
+    BOOL newPage = complete && ![text isEqualToString:webSelection.completeText];
+    if (newPage && webFirst && !webFallback) {
+        // A web-first marker read skipped the child. Take a short, optional
+        // sample before validating focus, without spending the recheck budget.
+        AXQuery probe = *query;
+        descendant = directSelection((__bridge AXUIElementRef)field, &probe, YES);
+    }
     // A reported range without readable text contradicts a clear on another element.
     if (unresolvedRange && !text.length) text = nil;
     if (!query->error) query->error = readError;
@@ -550,9 +558,14 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, 
     if (query->error) return nil;
     if (webTimeout) {
         slowSelectionPID = pid;
-        // Once page retries run out, only a changed child can replace the page.
-        if (text.length && webSelection.complete &&
-            ((retryPage && retryFocus) || [text isEqualToString:webSelection.descendant])) return @"";
+        if (text.length && webSelection.completeText) {
+            // Markers can recover before we ever read the child. Associate
+            // the first verified fragment, then compare only that exact child
+            // so a change to another part of the page can still be delivered.
+            if (!webSelection.descendant && [webSelection.completeText containsString:text])
+                webSelection.descendant = text;
+            if ((retryPage && retryFocus) || [text isEqualToString:webSelection.descendant]) return @"";
+        }
     }
     if (webArea && field != webArea && text.length) {
         if (!webSelection) {
@@ -562,9 +575,14 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, 
             webSelection.focus = field;
             webSelection.area = webArea;
         }
-        if (descendant) webSelection.descendant = descendant;
-        webSelection.complete = textElement == webArea;
-        webSelection.hasPageFallback = webSelection.complete && (webFallback || retryPage);
+        // A child can arrive before the first complete read. Don't carry it
+        // from one complete selection to another, even on the same web area.
+        if (newPage && !webSelection.completeText && !descendant && webSelection.descendant &&
+            [text containsString:webSelection.descendant])
+            descendant = webSelection.descendant;
+        if (descendant || newPage) webSelection.descendant = descendant;
+        webSelection.completeText = complete ? text : nil;
+        webSelection.hasPageFallback = complete && (webFallback || retryPage);
     } else {
         webSelection = nil;
     }

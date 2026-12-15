@@ -595,11 +595,15 @@ test('macOS Selected Text keeps a complete page across slow, recovered and slow 
   for (const bundle of ['com.google.Chrome', 'com.apple.Safari']) {
     for (const path of ['direct', 'range']) {
       for (const focusDelay of [0.5, 0.7]) {
-        await t.test(`${bundle} ${path} focus=${focusDelay}`, async t => {
+        const label = `${bundle} ${path} focus=${focusDelay}`;
+        const text = 'first\nsecond';
+        const page = { bundle, webParent: true, childDirect: 'first', marker: 'opaque',
+          text, [path]: text, [path + 'Delay']: 1.5, focusDelay, delay: 2.5 };
+        // Let the child answer quickly while every page route times out.
+        const unavailable = { bundle, webParent: true, childDirect: 'first', marker: 'opaque',
+          delay: 2.5, range: 'late', rangeDelay: 2.5, focusDelay: 0.1 };
+        const start = async (t, initial) => {
           const { configure, controller, selections } = dispatchFixture(t, tool);
-          const text = 'first\nsecond';
-          const page = { bundle, webParent: true, childDirect: 'first', marker: 'opaque',
-            text, [path]: text, [path + 'Delay']: 1.5, focusDelay, delay: 2.5 };
           const poll = async (provider, count, options = {}) => {
             for (let i = 0; i < count; i++) {
               const state = await configure({ provider, advance: 1000, ...options });
@@ -607,18 +611,65 @@ test('macOS Selected Text keeps a complete page across slow, recovered and slow 
             }
           };
           const emitted = () => selections.map(update => update.text);
-          await configure({ fieldRole: 'AXStaticText', provider: page });
+          await configure({ fieldRole: 'AXStaticText', provider: initial });
           await controller.start({ selectedText: true, displays: [], graph: {} });
           await controller.observeSelection(controller.current.id); // First slow poll.
+          return { controller, emitted, poll };
+        };
+
+        await t.test(`${label} recovers before the first verified child`, async t => {
+          const slow = { ...page, directDelay: 1.5 };
+          const { controller, emitted, poll } = await start(t, slow);
+          assert.deepEqual(emitted(), []);
+          await poll({ ...slow, delay: 0.1 }, 1);
+          assert.deepEqual(emitted(), [text]);
+          await poll(slow, 8);
+          assert.deepEqual(emitted(), [text]);
+          await controller.stop();
+        });
+
+        for (const childDirect of ['two', 'first']) {
+          await t.test(`${label} new page followed by child "${childDirect}"`, async t => {
+            const { controller, emitted, poll } = await start(t, page);
+            await poll(page, 3);
+            assert.deepEqual(emitted(), ['first', text]);
+            const next = { ...page, childDirect: 'two', text: 'two\nmore', [path]: 'two\nmore', delay: 0.1 };
+            await poll(next, 3);
+            assert.deepEqual(emitted(), ['first', text, next.text]);
+            const fallback = { ...unavailable, childDirect };
+            await poll(fallback, 4);
+            const expected = ['first', text, next.text];
+            if (childDirect !== next.childDirect) expected.push(childDirect);
+            assert.deepEqual(emitted(), expected);
+            await poll(fallback, 8);
+            assert.deepEqual(emitted(), expected);
+            await controller.stop();
+          });
+        }
+
+        await t.test(`${label} delivers changes to another part of the same selection`, async t => {
+          const { controller, emitted, poll } = await start(t, page);
+          await poll(page, 3);
+          await poll({ ...page, delay: 0.1 }, 3);
+          await poll({ ...unavailable, childDirect: 'second' }, 4);
+          assert.deepEqual(emitted(), ['first', text, 'second']);
+
+          const next = { bundle, webParent: true, focusDelay, marker: 'opaque',
+            childDirect: 'two', text: 'two\nmore', delay: 0 };
+          await poll(next, 3);
+          await poll({ ...unavailable, childDirect: 'more' }, 4);
+          assert.deepEqual(emitted(), ['first', text, 'second', next.text, 'more']);
+          await controller.stop();
+        });
+
+        await t.test(`${label} recovers after the page fallback`, async t => {
+          const { controller, emitted, poll } = await start(t, page);
           await poll(page, 3);
           assert.deepEqual(emitted(), ['first', text]);
           await poll({ ...page, delay: 0.1 }, 1);
           await poll(page, 4);
           assert.deepEqual(emitted(), ['first', text]);
 
-          // Let the child answer quickly while every page route times out.
-          const unavailable = { bundle, webParent: true, childDirect: 'first', marker: 'opaque',
-            delay: 2.5, range: 'late', rangeDelay: 2.5, focusDelay: 0.1 };
           await poll(unavailable, 8);
           assert.deepEqual(emitted(), ['first', text]);
           const changed = { ...unavailable, childDirect: 'changed' };
