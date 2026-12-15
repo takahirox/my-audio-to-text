@@ -83,12 +83,25 @@ export function expandSubgraphs(graph, definitions = []) {
   function definition(node) {
     const contract = nodeDefinition(node, graph, definitions);
     if (node.type !== 'Subgraph') return contract;
-    const sampledOutputs = Object.keys(contract.outputs).filter(output => {
+    const byProducer = new Map();
+    for (const output of Object.keys(contract.outputs)) {
       const [id, port] = endpoints.get(key([node.id, 'outputs', output]));
+      if (!byProducer.has(id)) byProducer.set(id, new Map());
+      byProducer.get(id).set(port, output);
+    }
+    const sampledOutputs = [], outputGroups = [];
+    for (const [id, exposed] of byProducer) {
       const child = resolved.nodes.find(child => child.id === id);
-      return nodeDefinition(child, resolved).sampledOutputs?.includes(port);
-    });
-    return { ...contract, sampledOutputs };
+      const producer = nodeDefinition(child, resolved);
+      for (const [port, output] of exposed) {
+        if (producer.sampledOutputs?.includes(port)) sampledOutputs.push(output);
+      }
+      for (const group of producer.outputGroups || []) {
+        const outputs = group.map(port => exposed.get(port)).filter(Boolean);
+        if (outputs.length) outputGroups.push(outputs);
+      }
+    }
+    return { ...contract, sampledOutputs, outputGroups };
   }
   return { graph: resolved, translate, definition };
 }

@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { DesktopLibrary } from '../desktop/library.js';
 import { desktopHost, desktopTools } from '../desktop/graph-tools.js';
 import { serveGraphs } from '../desktop/graph-socket.js';
-import { GRAPH_VERSION, NODE_TYPES, assertGraph, graphNode, nodeDefinition } from '../extension/graph.js';
+import { GRAPH_VERSION, NODE_TYPES, assertGraph, defaultGraph, graphNode, nodeDefinition } from '../extension/graph.js';
 import { GraphLibrary, openLibrary, readLibrary } from '../extension/graph-library.js';
 import { callGraphTool, catalog, extensionHost, graphTools } from '../extension/graph-tools.js';
 import { registerGraphTools } from '../extension/graph-webmcp.js';
@@ -65,6 +65,24 @@ test('catalog tracks every canonical port, compatible output, group and factory 
 });
 
 for (const host of [desktopHost, extensionHost]) {
+  test(`validate_graph maps atomic Subgraph outputs separately for each producer on ${host.name}`, async () => {
+    const { shared, parent, instance } = extractSubgraph(defaultGraph(), ['speech'], 'asr');
+    const exposed = Object.fromEntries(shared.interface.outputs.map(({ port, id }) => [port, id]));
+    shared.nodes.push({ ...shared.nodes[0], id: 'second' });
+    shared.interface.outputs.push(
+      { id: 'otherId', name: 'Other ID', node: 'second', port: 'finalId' },
+      { id: 'otherText', name: 'Other text', node: 'second', port: 'final' },
+    );
+    const graph = { format: 'graph-bundle', version: 1, root: 'root', graphs: [
+      { id: 'root', name: 'Speech', description: '', kind: 'graph', graph: parent },
+      { id: 'asr', name: 'ASR', description: '', kind: 'subgraph', graph: shared },
+    ] };
+    const report = await callGraphTool(host, 'validate_graph', { graph });
+    assert.deepEqual(report.nodes.find(node => node.id === instance.id).outputGroups, [
+      [exposed.provisional, exposed.provisionalId], [exposed.final, exposed.finalId], ['otherText', 'otherId'],
+    ]);
+  });
+
   test(`validate_graph reports exposed Hold delivery per Subgraph instance on ${host.name}`, async () => {
     const { shared, parent, instance } = extractSubgraph(read(example), ['held'], 'hold');
     const untriggered = { ...instance, id: 'untriggered' };
