@@ -11,11 +11,13 @@ globalThis.fetch = async input => {
   }
   return new Response(await readFile(url));
 };
-const catalogs = {};
+const catalogs = {}, assets = {};
 for (const model of desktopModels) {
-  catalogs[model.key] = Object.fromEntries((await model.manifest()).files.map(file => {
+  const { files } = await model.manifest();
+  assets[model.key] = files.map(({ url, sourceURL, bytes }) => ({ url, sourceURL, bytes }));
+  catalogs[model.key] = Object.fromEntries(files.map(file => {
     if (new URL(file.sourceURL).protocol !== 'https:') throw Error('Expected an HTTPS model source.');
     return [file.sourceURL, file.bytes];
   }));
 }
-console.log(JSON.stringify(catalogs, null, 2));
+console.log(JSON.stringify(process.argv.includes('--files') ? assets : catalogs, null, 2));

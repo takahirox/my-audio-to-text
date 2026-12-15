@@ -112,8 +112,15 @@ export class ModelAssetCache {
   // serializes callers in environments without Web Locks (e.g. unit fixtures).
   async exclusive(action, signal) {
     const { id, revision, files } = this.manifest;
-    const run = () => this.locks ? this.locks.request(
-      `model-assets:${new URL(files[0].url).origin}:${id}:${revision}`, { signal }, action) : action();
+    // Desktop dispatches one file at a time. Its renderers and inference
+    // Workers must agree on the locks for both subsets and full manifests.
+    // Acquire in canonical order before scanning or deleting any file.
+    const keys = globalThis.location?.protocol === 'local-voice:'
+      ? files.map(file => `model-assets:${file.url}`).sort()
+      : [`model-assets:${new URL(files[0].url).origin}:${id}:${revision}`];
+    const acquire = index => index === keys.length ? action()
+      : this.locks.request(keys[index], { signal }, () => acquire(index + 1));
+    const run = () => this.locks ? acquire(0) : action();
     const result = this.queue.then(run);
     this.queue = result.catch(() => {});
     return result;

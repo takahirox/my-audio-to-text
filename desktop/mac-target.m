@@ -68,13 +68,21 @@ static BOOL allowsPaste(AXUIElementRef field, AXQuery *query) {
         ![attribute(field, CFSTR("AXEditable"), query) isEqual:@NO];
 }
 
+// Only the transaction at the head of the host queue may stage a Paste.
 static NSString *token;
-static EventHotKeyRef hotkey;
+static NSMutableSet<NSString *> *authorized;
+
+@interface Shortcut : NSObject
+@property EventHotKeyRef hotkey;
+@property UInt32 identifier;
+@property(copy) NSString *value;
+@property(strong) NSNumber *context;
+@property(strong) NSNumber *heldContext;
+@end
+@implementation Shortcut
+@end
+static NSMutableDictionary<NSString *, Shortcut *> *shortcuts;
 static UInt32 hotkeyID;
-static NSString *shortcut;
-static BOOL held;
-static NSNumber *shortcutContext;
-static NSNumber *heldContext;
 static BOOL waitingForRelease;
 static NSString *pendingText;
 static NSNumber *pendingRequest;
@@ -103,6 +111,7 @@ static void finishWrite(NSString *error) {
     // to an already posted Paste, and keep the queue blocked through cleanup.
     if (pasteInFlight) return;
     NSNumber *request = pendingRequest;
+    token = nil;
     pendingRequest = nil;
     pendingText = nil;
     waitingForRelease = NO;
@@ -131,13 +140,18 @@ static id focusedField(AXUIElementRef application, pid_t pid, BOOL *unverifiedOw
     return field;
 }
 
-static NSString *selectionToken;
-static NSString *lastSelection;
+// The AX observer is shared. Each execution retains its own value and warnings.
+@interface SelectionSubscriber : NSObject
+@property(copy) NSString *lastSelection;
+@property(strong) NSMutableSet<NSString *> *warnings;
+@property BOOL showingWarning;
+@end
+@implementation SelectionSubscriber
+@end
+static NSMutableDictionary<NSString *, SelectionSubscriber *> *selections;
 static NSMutableDictionary<NSNumber *, id> *chromeApplications;
 static NSMutableSet<NSNumber *> *chromeActivationUnsupported;
 static pid_t deferredActivationPID;
-static NSMutableSet<NSString *> *selectionWarnings;
-static BOOL showingSelectionWarning;
 static pid_t slowSelectionPID;
 static AXObserverRef selectionObserver;
 static id selectionElement;
@@ -164,10 +178,7 @@ static void watchSelection(id element, pid_t pid) {
 
 static void stopSelection(void) {
     watchSelection(nil, 0);
-    selectionToken = nil;
-    lastSelection = nil;
-    selectionWarnings = nil;
-    showingSelectionWarning = NO;
+    [selections removeAllObjects];
     slowSelectionPID = 0;
     deferredActivationPID = 0;
     for (id application in chromeApplications.allValues) {
@@ -184,10 +195,13 @@ static void warnSelection(AXError error) {
         ? @"Selected Text timed out or could not reach the app. Retrying."
         : error ? @"Selected Text could not read the focused item. Retrying."
                 : @"The focused item does not expose Selected Text.";
-    if ([selectionWarnings containsObject:warning]) return;
-    [selectionWarnings addObject:warning];
-    showingSelectionWarning = YES;
-    emitMessage(@{@"selection": selectionToken, @"warning": warning});
+    for (NSString *owner in selections) {
+        SelectionSubscriber *subscriber = selections[owner];
+        if ([subscriber.warnings containsObject:warning]) continue;
+        [subscriber.warnings addObject:warning];
+        subscriber.showingWarning = YES;
+        emitMessage(@{@"selection": owner, @"warning": warning});
+    }
 }
 
 static BOOL protectedElement(AXUIElementRef field, id role, AXQuery *query) {
@@ -372,10 +386,10 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, 
 }
 
 static void pollSelection(void) {
-    if (!selectionToken || pasteInFlight || CFAbsoluteTimeGetCurrent() < nextSelectionRead) return;
+    if (!selections.count || pasteInFlight || CFAbsoluteTimeGetCurrent() < nextSelectionRead) return;
     nextSelectionRead = CFAbsoluteTimeGetCurrent() + 0.35;
     if (!AXIsProcessTrusted()) {
-        emitMessage(@{@"selection": selectionToken, @"error": permissionError});
+        for (NSString *owner in selections) emitMessage(@{@"selection": owner, @"error": permissionError});
         stopSelection();
         return;
     }
@@ -403,14 +417,16 @@ static void pollSelection(void) {
             return;
         }
     }
-    if (showingSelectionWarning) {
-        showingSelectionWarning = NO;
-        emitMessage(@{@"selection": selectionToken, @"warning": @""});
-    }
     // Keep the last nonempty snapshot across clears and protected input.
-    if (text.length && ![lastSelection isEqualToString:text]) {
-        lastSelection = text;
-        emitMessage(@{@"selection": selectionToken, @"text": text});
+    for (NSString *owner in selections) {
+        SelectionSubscriber *subscriber = selections[owner];
+        if (subscriber.showingWarning) {
+            subscriber.showingWarning = NO;
+            emitMessage(@{@"selection": owner, @"warning": @""});
+        }
+        if (!text.length || [subscriber.lastSelection isEqualToString:text]) continue;
+        subscriber.lastSelection = text;
+        emitMessage(@{@"selection": owner, @"text": text});
     }
 }
 
@@ -454,7 +470,8 @@ static BOOL shortcutHeld(void) {
     // modifiers so flags from that Paste cannot hold up the next one.
     const CGEventFlags modifiers = kCGEventFlagMaskCommand | kCGEventFlagMaskShift |
         kCGEventFlagMaskAlternate | kCGEventFlagMaskControl;
-    return held || (CGEventSourceFlagsState(kCGEventSourceStateHIDSystemState) & modifiers);
+    for (Shortcut *binding in shortcuts.allValues) if (binding.heldContext) return YES;
+    return (CGEventSourceFlagsState(kCGEventSourceStateHIDSystemState) & modifiers);
 }
 
 static void notifyWriteWaiting(CFAbsoluteTime now) {
@@ -633,8 +650,9 @@ static NSDictionary<NSString *, NSNumber *> *keys(void) {
     };
 }
 
-static NSString *setShortcut(NSString *value) {
-    if ([value isEqual:shortcut]) return nil;
+static NSString *setShortcut(NSString *graph, NSString *value) {
+    Shortcut *previous = shortcuts[graph];
+    if ([value isEqual:previous.value]) return nil;
     NSArray<NSString *> *parts = [value componentsSeparatedByString:@"+"];
     NSNumber *key = keys()[parts.lastObject];
     NSDictionary *modifiers = @{@"Control": @(controlKey), @"Alt": @(optionKey), @"Shift": @(shiftKey), @"Super": @(cmdKey)};
@@ -645,14 +663,17 @@ static NSString *setShortcut(NSString *value) {
     if (value.length && (!key || !mask ||
         RegisterEventHotKey(key.unsignedIntValue, mask, (EventHotKeyID){'matt', hotkeyID + 1},
                             GetApplicationEventTarget(), kEventHotKeyExclusive, &replacement) != noErr)) {
-        return @"The shortcut is unavailable. Choose a different combination in Settings.";
+        return @"The shortcut is unavailable. Choose a different combination in Graph Library.";
     }
-    if (hotkey) UnregisterEventHotKey(hotkey);
-    hotkey = replacement;
-    hotkeyID++;
-    shortcut = value;
-    held = NO;
-    heldContext = nil;
+    if (previous.hotkey) UnregisterEventHotKey(previous.hotkey);
+    [shortcuts removeObjectForKey:graph];
+    if (replacement) {
+        Shortcut *binding = [Shortcut new];
+        binding.hotkey = replacement;
+        binding.identifier = ++hotkeyID;
+        binding.value = value;
+        shortcuts[graph] = binding;
+    }
     return nil;
 }
 
@@ -661,21 +682,21 @@ static OSStatus shortcutEvent(EventHandlerCallRef call, EventRef event, void *co
     (void)context;
     EventHotKeyID eventID;
     if (GetEventParameter(event, kEventParamDirectObject, typeEventHotKeyID, NULL,
-                          sizeof(eventID), NULL, &eventID) != noErr || eventID.id != hotkeyID) {
+                          sizeof(eventID), NULL, &eventID) != noErr || eventID.signature != 'matt') {
         return eventNotHandledErr;
     }
-    if (GetEventKind(event) == kEventHotKeyPressed) {
-        if (!held) {
-            held = YES;
-            heldContext = shortcutContext;
+    for (Shortcut *binding in shortcuts.allValues) {
+        if (binding.identifier != eventID.id) continue;
+        if (GetEventKind(event) == kEventHotKeyPressed) {
+            if (!binding.heldContext) binding.heldContext = binding.context ?: @0;
+        } else if (binding.heldContext) {
+            writeAfter = CFAbsoluteTimeGetCurrent() + 0.08;
+            emitMessage(@{@"shortcut": binding.value, @"context": binding.heldContext});
+            binding.heldContext = nil;
         }
-    } else if (held) {
-        held = NO;
-        writeAfter = CFAbsoluteTimeGetCurrent() + 0.08;
-        emitMessage(@{@"shortcut": shortcut, @"context": heldContext ?: @0});
-        heldContext = nil;
+        return noErr;
     }
-    return noErr;
+    return eventNotHandledErr;
 }
 
 static void handle(NSDictionary *message) {
@@ -683,29 +704,33 @@ static void handle(NSDictionary *message) {
     NSString *id = message[@"token"];
     NSNumber *request = message[@"request"];
     if ([action isEqualToString:@"set-shortcut"]) {
-        respond(request, setShortcut(message[@"text"]));
+        respond(request, setShortcut(id ?: @"", message[@"text"]));
     } else if ([action isEqualToString:@"shortcut-context"]) {
-        shortcutContext = message[@"text"];
+        shortcuts[id ?: @""].context = message[@"text"];
         respond(request, nil);
     } else if ([action isEqualToString:@"observe-selection"]) {
-        if (selectionToken || ![id isKindOfClass:NSString.class]) {
+        if ([selections objectForKey:id] || ![id isKindOfClass:NSString.class]) {
             respond(request, @"A selection observer is already active.");
         } else if (!AXIsProcessTrusted()) {
             respond(request, permissionError);
         } else {
-            chromeApplications = [NSMutableDictionary dictionary];
-            chromeActivationUnsupported = [NSMutableSet set];
-            selectionWarnings = [NSMutableSet set];
-            selectionToken = id;
+            if (!selections.count) {
+                chromeApplications = [NSMutableDictionary dictionary];
+                chromeActivationUnsupported = [NSMutableSet set];
+            }
+            SelectionSubscriber *subscriber = [SelectionSubscriber new];
+            subscriber.warnings = [NSMutableSet set];
+            selections[id] = subscriber;
             nextSelectionRead = 0;
             pollSelection();
             respond(request, nil);
         }
     } else if ([action isEqualToString:@"stop-selection"]) {
-        if ([id isEqual:selectionToken]) stopSelection();
+        [selections removeObjectForKey:id];
+        if (!selections.count) stopSelection();
         respond(request, nil);
     } else if ([action isEqualToString:@"authorize"]) {
-        if (token || pendingRequest || ![id isKindOfClass:NSString.class]) {
+        if ([authorized containsObject:id] || ![id isKindOfClass:NSString.class]) {
             respond(request, authorizationError);
             return;
         }
@@ -715,9 +740,10 @@ static void handle(NSDictionary *message) {
             return;
         }
         NSString *error = permissionFailure();
-        if (!error) token = id;
+        if (!error) [authorized addObject:id];
         respond(request, error);
     } else if ([action isEqualToString:@"release"]) {
+        [authorized removeObject:id];
         if ([id isEqual:token]) {
             token = nil;
             finishWrite(authorizationError);
@@ -728,7 +754,8 @@ static void handle(NSDictionary *message) {
             }
         }
         respond(request, nil);
-    } else if ([action isEqualToString:@"insert"] && [id isEqual:token] && !pendingRequest) {
+    } else if ([action isEqualToString:@"insert"] && [authorized containsObject:id] && !pendingRequest) {
+        token = id;
         pendingRequest = request;
         pendingText = message[@"text"];
         waitingForRelease = YES;
@@ -739,6 +766,9 @@ static void handle(NSDictionary *message) {
 }
 
 static void readRequests(void (^receive)(NSDictionary *)) {
+    authorized = [NSMutableSet set];
+    selections = [NSMutableDictionary dictionary];
+    shortcuts = [NSMutableDictionary dictionary];
     releaseRequests = [NSMutableSet set];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         char *line = NULL;
@@ -780,8 +810,9 @@ int main(void) {
         dispatch_source_t poll = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
         dispatch_source_set_timer(poll, dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC), 50 * NSEC_PER_MSEC, 5 * NSEC_PER_MSEC);
         dispatch_source_set_event_handler(poll, ^{
-            if (token && !AXIsProcessTrusted()) {
-                emitMessage(@{@"failed": token, @"error": permissionError});
+            if (authorized.count && !AXIsProcessTrusted()) {
+                for (NSString *owner in authorized) emitMessage(@{@"failed": owner, @"error": permissionError});
+                [authorized removeAllObjects];
                 token = nil;
                 finishWrite(permissionError);
             }

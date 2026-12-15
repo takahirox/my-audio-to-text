@@ -69,6 +69,27 @@ class InsertTest(unittest.TestCase):
             self.focus.handle({"request": 1, "action": action, "token": "dictation", **fields})
         self.assertEqual(json.loads(output.getvalue()), {"request": 1, **({"outcome": outcome} if outcome else {})})
 
+    def test_repeat_after_modifier_change_stays_with_original_binding(self):
+        x = helper["X"]
+        key = 48
+        original = x.ControlMask | x.Mod1Mask | x.ShiftMask
+        changed = original & ~x.ShiftMask
+        self.focus.shortcuts = {
+            "a": Mock(grabs={(key, original)}, value="Control+Alt+Shift+D", context=1),
+            "b": Mock(grabs={(key, changed)}, value="Control+Alt+D", context=2),
+        }
+        events = [
+            Mock(type=x.KeyPress, send_event=False, detail=key, state=original),
+            Mock(type=x.KeyPress, send_event=False, detail=key, state=changed),
+            Mock(type=x.KeyRelease, send_event=False, detail=key, state=changed),
+        ]
+        connection = Mock()
+        connection.pending_events.side_effect = lambda: bool(events)
+        connection.next_event.side_effect = lambda: events.pop(0)
+        with patch.object(self.focus, "x", connection), redirect_stdout(io.StringIO()) as output:
+            self.focus.x_event()
+        self.assertEqual(json.loads(output.getvalue()), {"shortcut": "Control+Alt+Shift+D", "context": 1})
+
     def test_focus_changes_during_final_caret_query(self):
         previous, current = self.field, Field()
         focus_by_query = iter((previous, current))

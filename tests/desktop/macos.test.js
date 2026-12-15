@@ -1,3 +1,4 @@
+import { latestView } from './execution-view.js';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -66,7 +67,7 @@ async function launch(t, existingProfile) {
       .some(window => window.webContents.getURL().endsWith('/management.html') && window.isVisible())),
     'The packaged app did not show the management window',
   );
-  const view = () => management.evaluate(() => window.desktop.get());
+  const view = () => latestView(management);
   return { desktop, management, view, profile };
 }
 
@@ -121,7 +122,10 @@ function testGraph(output, text) {
 async function selectFocusedGraph({ desktop, management }, name, literal = '') {
   await management.evaluate(async ({ graph, name }) => {
     const entry = await window.desktop.add(name, graph);
-    await window.desktop.select(entry.id);
+    const { library } = await window.desktop.get();
+    const key = library.shortcuts[library.selected];
+    await window.desktop.shortcut(library.selected, '');
+    await window.desktop.shortcut(entry.id, key);
   }, { graph: testGraph(FOCUSED_OUTPUT, literal), name });
   await desktop.evaluate(({ BrowserWindow }) => {
     BrowserWindow.getAllWindows().find(win => win.webContents.getURL().endsWith('/management.html')).close();
@@ -1004,22 +1008,25 @@ test('macOS package launches, retains its shortcut after closing management, and
 }, async t => {
   const { desktop, management, view } = await launch(t);
   const reserve = shortcutClient(t);
-  assert.equal((await view()).library.shortcut, defaultShortcut);
-  assert.equal((await view()).shortcutError, '');
+  const { selected } = (await view()).library;
+  assert.equal((await view()).library.shortcuts[selected], defaultShortcut);
+  assert.deepEqual((await view()).shortcutErrors, {});
   assert.match(await reserve(defaultShortcut), /unavailable/);
   assert.equal(await reserve(conflictingShortcut), undefined);
-  await assert.rejects(management.evaluate(value => window.desktop.shortcut(value), conflictingShortcut), /unavailable/);
-  assert.equal((await view()).library.shortcut, defaultShortcut);
+  await assert.rejects(management.evaluate(async value => window.desktop.shortcut((await window.desktop.get()).library.selected, value), conflictingShortcut), /unavailable/);
+  assert.equal((await view()).library.shortcuts[(await view()).library.selected], defaultShortcut);
   await reserve('');
 
   const graph = testGraph('Display', ' 東京🙂\n');
-  await management.evaluate(async graph => {
+  await management.evaluate(async ({ graph, key }) => {
     const entry = await window.desktop.add('Packaged display test', graph);
+    await window.desktop.shortcut(entry.id, key);
     await window.desktop.startLive(entry.id);
-  }, graph);
+  }, { graph, key: conflictingShortcut });
+  assert.match(await reserve(conflictingShortcut), /unavailable/);
   await eventually(async () => (await view()).items.some(item => JSON.stringify(item).includes('東京🙂')),
     'Packaged Pipeline did not reach Live display');
-  await management.evaluate(() => window.desktop.stop());
+  await management.evaluate(async () => window.desktop.stop((await window.desktop.get()).executions.at(-1).session.id));
   await eventually(async () => (await view()).session.phase === 'idle', 'Desktop did not finish the graph');
 
   assert.equal(await desktop.evaluate(({ BrowserWindow }) => {
@@ -1030,6 +1037,7 @@ test('macOS package launches, retains its shortcut after closing management, and
   assert.match(await reserve(defaultShortcut), /unavailable/);
   await desktop.close();
   assert.equal(await reserve(defaultShortcut), undefined);
+  assert.equal(await reserve(conflictingShortcut), undefined);
 });
 
 test('macOS Quit waits for clipboard restoration when the helper is stalled after staging', {
@@ -1093,7 +1101,7 @@ test('macOS Live Cancel clears unfinished text, keeps committed text, and ignore
     const entry = await window.desktop.add('Preview cancellation', graph);
     await window.desktop.startLive(entry.id);
   }, testGraph('Display', ''));
-  await management.getByRole('button', { name: 'Live', exact: true }).click();
+  await management.getByRole('button', { name: 'Run graphs', exact: true }).click();
   await eventually(async () => (await view()).session.phase === 'running', 'Live did not start');
   const display = management.locator('#displays');
   const cancel = management.getByRole('button', { name: 'Cancel', exact: true });
@@ -1202,7 +1210,7 @@ test('macOS Floating Display opens two independent inactive windows and closes t
   await emit('a', 'Before Cancel');
   const fresh = await eventually(() => displays()[0], 'New session did not open a Floating Display');
   await fresh.getByText('Before Cancel', { exact: true }).waitFor();
-  await management.evaluate(() => window.desktop.cancel());
+  await management.evaluate(async () => window.desktop.cancel((await window.desktop.get()).executions.at(-1).session.id));
   assert.equal((await idle(view)).error, '');
   await eventually(() => !displays().length, 'Cancel did not close the Floating Display');
   await emit('a', 'Stale after Cancel');
@@ -1283,15 +1291,22 @@ test('macOS host ignores a shortcut release from an ended Display-only session',
   });
   const entry = await management.evaluate(graph => window.desktop.add('Held Live shortcut', graph),
     testGraph('Display', 'Live output'));
+  await management.evaluate(async id => {
+    const { library } = await window.desktop.get();
+    const key = library.shortcuts[library.selected];
+    await window.desktop.shortcut(library.selected, '');
+    await window.desktop.shortcut(id, key);
+  }, entry.id);
   const startLive = async () => {
     await management.evaluate(id => window.desktop.startLive(id), entry.id);
     await eventually(async () => (await view()).session.phase === 'running', 'Live did not start');
   };
   const release = () => desktop.evaluate((_electron, value) => globalThis.releaseTestShortcut(value), defaultShortcut);
   await startLive();
-  await management.evaluate(() => window.desktop.stop());
+  await desktop.evaluate(() => { globalThis.heldRelease = globalThis.releaseTestShortcut; });
+  await management.evaluate(async () => window.desktop.stop((await window.desktop.get()).executions.at(-1).session.id));
   assert.equal((await idle(view)).error, '');
-  await release();
+  await desktop.evaluate((_electron, key) => globalThis.heldRelease(key), defaultShortcut);
   await wait(250);
   const { session } = await view();
   assert.equal(session.phase, 'idle');
@@ -1329,16 +1344,16 @@ test('native shortcut and menu insert ordered Unicode at the TextEdit caret with
   assert.equal(text(), prefix + ' held right');
 
   const tray = label => run('tray', String(desktop.process().pid), label);
-  tray('Start voice typing');
+  tray('Start · TextEdit OS target · Ready · ' + defaultShortcut);
   await runningWithExternalFocus(app, run, pid);
   await emit('tray ');
   await eventually(() => text() === prefix + ' held tray right', 'Native menu Start did not authorize the caret');
-  tray('Stop voice typing');
+  tray('Stop · TextEdit OS target · Running · ' + defaultShortcut);
   assert.equal((await idle(view)).error, '');
   assert.equal(Number(run('front-pid')), pid);
   assert.equal(text(), prefix + ' held tray right');
 
-  tray('Start voice typing');
+  tray('Start · TextEdit OS target · Ready · ' + defaultShortcut);
   await runningWithExternalFocus(app, run, pid);
   const reserve = shortcutClient(t);
   assert.match(await reserve(defaultShortcut), /unavailable/);
@@ -1366,7 +1381,7 @@ test('held macOS shortcut respects ended sessions and drains to the current app 
   await runningWithExternalFocus(app, run, first.pid);
   run('shortcut-down');
   try {
-    await management.evaluate(() => window.desktop.stop());
+    await management.evaluate(async () => window.desktop.stop((await window.desktop.get()).executions.at(-1).session.id));
     assert.equal((await idle(view)).error, '');
   } finally { run('shortcut-up'); }
   await wait(250);
@@ -1381,7 +1396,7 @@ test('held macOS shortcut respects ended sessions and drains to the current app 
     await emit('must never be inserted🙂\n');
     await wait(250);
     assert.equal(first.text(), 'left|right');
-    await management.evaluate(() => window.desktop.cancel());
+    await management.evaluate(async () => window.desktop.cancel((await window.desktop.get()).executions.at(-1).session.id));
     assert.equal((await idle(view)).error, '');
   } finally { run('shortcut-up'); }
   await wait(250);
@@ -1536,7 +1551,7 @@ test('macOS package captures a virtual microphone and delivers a real offline Ja
       return session.phase === 'running' && session.microphone;
     }, 'The packaged app did not start recording from the virtual input', 90000);
     run('play', audioFixture);
-    await management.evaluate(() => window.desktop.stop());
+    await management.evaluate(async () => window.desktop.stop((await window.desktop.get()).executions.at(-1).session.id));
     await eventually(async () => (await view()).session.phase === 'idle', 'The recording did not stop', 90000);
   } finally {
     if (run('input') === loopback && previousInput !== loopback) run('set-input', previousInput);
@@ -1548,4 +1563,41 @@ test('macOS package captures a virtual microphone and delivers a real offline Ja
   assert.match(transcript, /\S/);
   console.log(JSON.stringify({ model: manifest.id, revision: manifest.revision,
     fixture: 'tests/desktop/fixtures/konnichiwa.wav', transcript, output: 'Live Display', network: 'HTTP(S) blocked' }));
+});
+
+test('macOS concurrent authorizations serialize Paste through cleanup and release selection independently', async t => {
+  const { target, configure, dispatched } = dispatchFixture(t, await compileDispatchFixture(t));
+  const selections = [];
+  target.onSelection = (id, text) => selections.push([id, text]);
+  await configure({ selection: 'first', frontPid: 200 });
+  for (const id of ['A', 'B']) {
+    await target.request('authorize', id);
+    await target.request('observe-selection', id);
+  }
+  assert.deepEqual(selections, [['A', 'first'], ['B', 'first']]);
+  const first = target.request('insert', 'A', 'A1');
+  const second = target.request('insert', 'B', 'B1');
+  const canceled = assert.rejects(target.request('insert', 'A', 'A2'), /no longer authorized/);
+  const third = target.request('insert', 'B', 'B2');
+  await dispatched(1);
+  await target.request('release', 'A');
+  await target.request('stop-selection', 'A');
+  await canceled;
+  const waiting = await configure({ advance: 200 });
+  assert.equal(waiting.keyDowns, 1);
+  assert.deepEqual(waiting.reads, ['A1']);
+  assert.deepEqual((await configure({ advance: 50 })).clipboard, originalClipboard);
+  await first;
+  await dispatched(2);
+  await configure({ selection: 'new', advance: 500 });
+  await second;
+  await dispatched(3);
+  const done = await configure({ advance: 500 });
+  await third;
+  assert.deepEqual(done.clipboard, originalClipboard);
+  assert.deepEqual(done.reads, ['A1', 'B1', 'B2']);
+  assert.deepEqual(selections, [['A', 'first'], ['B', 'first'], ['B', 'new']]);
+  await assert.rejects(target.request('insert', 'A', 'late'), /no longer authorized/);
+  await target.request('release', 'B');
+  await target.request('stop-selection', 'B');
 });

@@ -14,7 +14,7 @@ export class DesktopSession {
     if (this.current) return;
     const session = { id: crypto.randomUUID(), plan,
       ...(this.platform === 'darwin' ? { queue: Promise.resolve() } : { pending: [], pendingChars: 0, focusRevision: 0 }),
-      admitted: false, displays: new Map(), status: new Map() };
+      admitted: false, displays: new Map() };
     this.current = session;
     this.update({ phase: 'preparing', error: '', waitingForInput: false, outputWarning: '', retainedText: '',
       microphone: false, displays: plan.displays, actions: plan.actions, id: session.id });
@@ -220,6 +220,7 @@ export class DesktopSession {
   captureState(id, microphone, error) {
     const session = this.current;
     if (!session || session.id !== id || !(session.plan.microphone || session.plan.playback)) return;
+    if (microphone && !session.admitted) return;
     const patch = { microphone, ...(session.admitted && error && { error }) };
     if (microphone !== this.state.microphone || patch.error) this.update(patch);
   }

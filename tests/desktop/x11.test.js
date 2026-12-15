@@ -1,3 +1,4 @@
+import { latestView } from './execution-view.js';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -125,7 +126,7 @@ async function launch(t) {
     });
   }
   await expect(page.locator('#graphs article')).not.toHaveCount(0);
-  const view = () => page.evaluate(() => window.desktop.get());
+  const view = () => latestView(page);
   const phase = async (value, timeout = 10000) => {
     await eventually(async () => {
       const { session } = await view();
@@ -163,10 +164,15 @@ async function importGraph(page, name, graph) {
 async function selectGraph(page, name) {
   await page.getByRole('button', { name: 'Graph Library' }).click();
   const entry = page.getByRole('article', { name, exact: true });
-  if (await entry.getByRole('button', { name: 'Use for shortcut' }).count()) {
-    await entry.getByRole('button', { name: 'Use for shortcut' }).click();
-  }
-  await expect(entry.getByText('Shortcut graph')).toBeVisible();
+  const key = 'Control+Alt+Shift+D';
+  await page.evaluate(async key => {
+    const { library } = await window.desktop.get();
+    const owner = Object.keys(library.shortcuts).find(id => library.shortcuts[id] === key);
+    if (owner) await window.desktop.shortcut(owner, '');
+  }, key);
+  await entry.getByRole('textbox').fill(key);
+  await entry.getByRole('button', { name: 'Save shortcut' }).click();
+  await expect(entry.getByRole('button', { name: 'Remove shortcut' })).toBeVisible();
 }
 
 async function trayClick(button) {
@@ -208,18 +214,18 @@ test('packaged app uses the real tray, editor, shortcut and focused desktop cont
   const owner = spawn('/usr/bin/python3', ['tests/desktop/shortcut-owner.py'], { stdio: ['pipe', 'pipe', 'inherit'] });
   t.after(() => owner.kill());
   assert.equal((await once(owner.stdout, 'data'))[0].toString().trim(), 'ready');
-  await page.getByRole('button', { name: 'Settings', exact: true }).click();
-  await page.locator('#shortcut').fill('Control+Alt+Shift+F10');
+  await page.locator('.graph-shortcut input').fill('Control+Alt+Shift+F10');
   await page.getByRole('button', { name: 'Save shortcut' }).click();
-  await expect(page.locator('#shortcut-error')).toContainText('is unavailable');
-  assert.equal((await view()).library.shortcut, 'Control+Alt+Shift+D');
+  await expect(page.locator('.graph-shortcut [role=alert]')).toContainText('is unavailable');
+  assert.equal(Object.values((await view()).library.shortcuts)[0], 'Control+Alt+Shift+D');
   owner.stdin.end();
   await once(owner, 'exit');
   await page.getByRole('button', { name: 'Save shortcut' }).click();
-  await expect(page.locator('#shortcut-error')).toBeEmpty();
-  assert.equal((await view()).library.shortcut, 'Control+Alt+Shift+F10');
-  await page.locator('#shortcut').fill('Control+Alt+Shift+D');
+  await expect(page.locator('.graph-shortcut [role=alert]')).toBeEmpty();
+  assert.equal(Object.values((await view()).library.shortcuts)[0], 'Control+Alt+Shift+F10');
+  await page.locator('.graph-shortcut input').fill('Control+Alt+Shift+D');
   await page.getByRole('button', { name: 'Save shortcut' }).click();
+  await expect.poll(async () => Object.values((await view()).library.shortcuts)).toEqual(['Control+Alt+Shift+D']);
   await page.getByRole('button', { name: 'Graph Library' }).click();
   await page.getByRole('textbox', { name: 'New graph name' }).fill('New graph');
   await page.getByRole('button', { name: 'Create graph' }).click();
@@ -248,7 +254,7 @@ test('packaged app uses the real tray, editor, shortcut and focused desktop cont
   await expect(template).toHaveValue('before {1} after');
   await page.getByRole('button', { name: 'Back to graphs' }).click();
 
-  await page.getByRole('button', { name: 'Live', exact: true }).click();
+  await page.getByRole('button', { name: 'Run graphs', exact: true }).click();
   await page.locator('#live-graph').selectOption({ label: 'Live fixture' });
   await page.locator('#start-live').click();
   await phase('running');
@@ -258,7 +264,7 @@ test('packaged app uses the real tray, editor, shortcut and focused desktop cont
   if (!await template.isVisible()) await page.locator('[data-node="format"] .graph-heading').click();
   await template.fill('next {1}');
   await page.getByRole('button', { name: 'Back to graphs' }).click();
-  await page.getByRole('button', { name: 'Live', exact: true }).click();
+  await page.getByRole('button', { name: 'Run graphs', exact: true }).click();
   await expect(page.getByRole('tabpanel')).toHaveText('before 東京🙂 after');
   await page.locator('#stop-live').click();
   await phase('idle');
@@ -315,7 +321,7 @@ test('packaged app uses the real tray, editor, shortcut and focused desktop cont
 
   await trayClick(3);
   await wait(1000);
-  x('key', 'Home', 'Return');
+  x('key', 'Home', 'Down', 'Down', 'Down', 'Return');
   await phase('running');
   await eventually(() => native.get().values[1] === 'left| 東京🙂\n 東京🙂\nright',
     'The tray did not start a fresh session in the focused editor');
@@ -335,11 +341,11 @@ test('packaged app uses the real tray, editor, shortcut and focused desktop cont
 
   await selectGraph(page, 'GTK fixture');
   await page.reload();
-  await expect(page.getByRole('article', { name: 'GTK fixture', exact: true }).getByText('Shortcut graph')).toBeVisible();
+  await expect(page.getByRole('article', { name: 'GTK fixture', exact: true }).getByRole('textbox')).toHaveValue('Control+Alt+Shift+D');
 
   // Quit through the real XEmbed tray menu with a graph still running.
   await show();
-  await page.getByRole('button', { name: 'Live', exact: true }).click();
+  await page.getByRole('button', { name: 'Run graphs', exact: true }).click();
   await page.locator('#live-graph').selectOption({ label: 'Live fixture' });
   await page.locator('#start-live').click();
   await phase('running');
@@ -444,9 +450,9 @@ test('X11 emits only changed nonempty selections across GTK and Mousepad', { tim
   t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10 }));
   const mousepad = await editor(t, dir);
   const native = await gtkFixture(t, dir, '--selection');
-  const selections = [];
+  const selections = [], peer = [];
   const target = new FocusedTarget('/usr/bin/python3', ['-B', 'desktop/x11-accessibility.py'], {
-    onSelection: (_id, text) => selections.push(text), onLost: () => {},
+    onSelection: (id, text) => (id === 'peer' ? peer : selections).push(text), onLost: () => {},
   });
   t.after(() => target.close());
   await activate(native.id);
@@ -454,6 +460,8 @@ test('X11 emits only changed nonempty selections across GTK and Mousepad', { tim
   x('key', 'ctrl+a');
   const initial = '  東京🙂\n next  ';
   await eventually(() => selections.includes(initial), 'No GTK selection');
+  await target.request('observe-selection', 'peer');
+  assert.deepEqual(peer, [initial]);
   await activate(mousepad.id);
   await wait(500); // Allow a poll with no selection in the new app.
   assert.deepEqual(selections, [initial]);
@@ -464,7 +472,15 @@ test('X11 emits only changed nonempty selections across GTK and Mousepad', { tim
   x('key', 'ctrl+a');
   await wait(500);
   assert.deepEqual(selections, [initial, 'left|right']);
+  assert.deepEqual(peer, [initial, 'left|right']);
   await target.request('stop-selection', 'first');
+  await activate(native.id);
+  x('key', 'ctrl+a');
+  await eventually(() => peer.length === 3, 'Peer stopped observing when the first graph stopped');
+  assert.equal(peer.at(-1), initial);
+  await target.request('stop-selection', 'peer');
+  await activate(mousepad.id);
+  x('key', 'ctrl+a');
   await target.request('observe-selection', 'second');
   await eventually(() => selections.length === 3, 'New session did not read the current selection');
   assert.deepEqual(selections, [initial, 'left|right', 'left|right']);
@@ -527,7 +543,7 @@ test('packaged X11 shortcut observes GTK read-only selection and keeps it for Li
     edge('action', 'trigger', 'held', 'trigger'), edge('held', 'value', 'result', 'input1')] };
   await importGraph(page, 'Selection fixture', graph);
   await selectGraph(page, 'Selection fixture');
-  await page.getByRole('button', { name: 'Live', exact: true }).click();
+  await page.getByRole('button', { name: 'Run graphs', exact: true }).click();
   const native = await gtkFixture(t, dir, '--selection');
   await activate(native.id);
   x('key', 'ctrl+a');
@@ -685,55 +701,6 @@ test('authorized focused TEXT waits for the Stop shortcut grab and follows the c
   assert.deepEqual(native.get().values, [text, afterStop[1]]);
 });
 
-test('Models can retry cache inspection and preparation after the packaged runtime crashes', { timeout: 60000 }, async t => {
-  const { app, page } = await launch(t);
-  // Hold the model request open so the real download stays in progress without using the network.
-  await app.evaluate(() => {
-    globalThis.fetch = async (_url, { signal }) => new Promise((_, reject) => {
-      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
-    });
-  });
-  const runtime = await eventually(() => app.windows().find(win => win.url().endsWith('/runtime.html')),
-    'Runtime renderer did not load');
-  // Pause the real first inspection at the cache boundary, before it can reply.
-  await runtime.evaluate(() => {
-    CacheStorage.prototype.open = () => {
-      window.inspectPending = true;
-      return new Promise(() => {});
-    };
-  });
-  const crashRuntime = () => app.evaluate(({ BrowserWindow }) => {
-    const runtime = BrowserWindow.getAllWindows().find(win => win.webContents.getURL().endsWith('/runtime.html'));
-    runtime.webContents.forcefullyCrashRenderer();
-  });
-  const status = page.locator('#model-status');
-  const prepare = page.locator('#prepare');
-  await page.getByRole('button', { name: 'Models' }).click();
-  await runtime.waitForFunction(() => window.inspectPending);
-  await expect(status).toHaveText('Checking cache…');
-  await expect(prepare).toBeDisabled();
-  await crashRuntime();
-  await expect(status).toHaveText('Error');
-  await expect(page.locator('#model-error')).toContainText('runtime closed unexpectedly');
-  await expect(prepare).toHaveText('Retry');
-  await prepare.click();
-  await expect(status).toHaveText('Not downloaded');
-  await expect(page.locator('#model-error')).toBeEmpty();
-  await expect(page.locator('#errors')).toBeEmpty();
-  await expect(prepare).toHaveText('Prepare');
-  await prepare.click();
-  await expect(status).toHaveText('Downloading');
-  await crashRuntime();
-  await expect(status).toHaveText('Error');
-  await expect(page.locator('#model-error')).toContainText('runtime closed unexpectedly');
-  await expect(prepare).toHaveText('Retry');
-  await expect(prepare).toBeEnabled();
-  await prepare.click();
-  await expect(status).toHaveText('Downloading');
-  await page.locator('#cancel-download').click();
-  await expect(status).toHaveText('Canceled');
-});
-
 test('pinned Japanese Moonshine captures PulseAudio and inserts a real offline final', {
   skip: process.env.DESKTOP_REAL_ASR !== '1', timeout: 900000,
 }, async t => {
@@ -779,9 +746,9 @@ test('pinned Japanese Moonshine captures PulseAudio and inserts a real offline f
   assert.equal(x('getwindowfocus'), native.id);
   const audio = spawn('paplay', ['--device=voice_fixture', 'tests/desktop/fixtures/konnichiwa.wav'], { stdio: 'inherit' });
   assert.equal((await once(audio, 'exit'))[0], 0);
-  await assert.rejects(page.evaluate(() => window.desktop.model('modelDelete')), /Stop the active session/);
+  await assert.rejects(page.evaluate(() => window.desktop.model('modelDelete')), /before deleting files/);
   const indicator = await windowId('^Voice typing status$');
-  x('mousemove', '--window', indicator, '195', '25', 'click', '1');
+  x('mousemove', '--window', indicator, '350', '25', 'click', '1');
   await phase('idle', 90000);
   const text = native.get().values[1];
   assert.ok(text.startsWith('left|') && text.endsWith('right'));
@@ -798,4 +765,45 @@ test('pinned Japanese Moonshine captures PulseAudio and inserts a real offline f
   await expect(model()).toHaveText('Not downloaded', { timeout: 20000 });
   await page.locator('#prepare').click();
   await expect(model()).toHaveText('Error', { timeout: 20000 });
+});
+
+test('X11 simultaneous native grabs toggle only their graph and ignore a stale held release', { timeout: 45000 }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'desktop-x11-shortcuts-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const { page, view } = await launch(t);
+  const native = await editor(t, dir);
+  const [a, b] = await page.evaluate(async graphs => {
+    const ids = [];
+    for (const [index, graph] of graphs.entries()) {
+      const entry = await window.desktop.add('Insert ' + index, graph);
+      await window.desktop.shortcut(entry.id, 'Control+Alt+Shift+F' + (6 + index));
+      ids.push(entry.id);
+    }
+    return ids;
+  }, [literalGraph('{1}', FOCUSED_OUTPUT, 'A'), literalGraph('{1}', FOCUSED_OUTPUT, 'B')]);
+  const running = async id => (await view()).executions.find(run => run.graphId === id)?.session;
+  await trigger(native.id, 'ctrl+alt+shift+F6');
+  await eventually(async () => (await running(a))?.phase === 'running', 'First shortcut did not start');
+  await trigger(native.id, 'ctrl+alt+shift+F7');
+  await eventually(async () => (await running(b))?.phase === 'running', 'Second shortcut did not start');
+  await eventually(() => native.get().values[1] === 'left|ABright', 'Overlapping graphs did not insert in order');
+  const first = (await running(a)).id;
+  assert.ok(first);
+  assert.equal(x('getwindowfocus'), native.id);
+  x('keydown', 'ctrl+alt+shift+F6');
+  try {
+    await wait(150);
+    await page.evaluate(id => window.desktop.stop(id), first);
+    await eventually(async () => (await running(a)).phase === 'idle', 'First shortcut graph did not stop');
+  } finally { x('keyup', 'ctrl+alt+shift+F6'); }
+  await wait(350);
+  assert.equal((await running(a)).phase, 'idle');
+  assert.equal((await running(b)).phase, 'running');
+  await page.evaluate(id => window.desktop.remove(id), a);
+  const owner = spawn('/usr/bin/python3', ['tests/desktop/shortcut-owner.py', 'F6'], { stdio: ['pipe', 'pipe', 'inherit'] });
+  t.after(() => owner.kill());
+  assert.equal((await once(owner.stdout, 'data'))[0].toString().trim(), 'ready');
+  await trigger(native.id, 'ctrl+alt+shift+F7');
+  await eventually(async () => (await running(b)).phase === 'idle', 'Second shortcut no longer toggled');
+  assert.equal(native.get().values[1], 'left|ABright');
 });

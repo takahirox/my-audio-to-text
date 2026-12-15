@@ -10,11 +10,12 @@ import { createPlaybackNodes } from './playback-source.js';
 import { FocusedApplicationTextOutputNode } from './focused-output.js';
 
 export function createGraphRuntime(host, {
-  createMicrophone, createCache = desktopAssetCache, checkCapabilities,
+  createMicrophone, createCache = desktopAssetCache, checkCapabilities, assetsPreparedByHost = false,
   moonshineJapaneseWorkerFactory, moonshineWorkerFactory,
 }) {
   const cachePromises = new Map();
-  let current, download;
+  const executions = new Map();
+  const downloads = new Map();
 
   function modelCache(key) {
     const model = desktopModels.find(model => model.key === key);
@@ -24,7 +25,7 @@ export function createGraphRuntime(host, {
     return cachePromises.get(key);
   }
 
-  // The runtime owns delivery and snapshots. Live renders the shared ITEM view.
+  // The runtime owns delivery and snapshots. The graph view renders the shared ITEM view.
   class DesktopDisplayNode {
     outputs = {};
     constructor(settings, show) { this.inputs = displayInputs(settings.inputCount); this.show = show; }
@@ -38,19 +39,19 @@ export function createGraphRuntime(host, {
   }
 
   async function start(id, graph) {
-    if (current) throw Error('A graph is already running.');
+    if (executions.has(id)) throw Error('Duplicate execution.');
     const controller = new AbortController(), { signal } = controller;
     const owner = { id, controller };
-    current = owner;
+    executions.set(id, owner);
     const captures = new Set();
     const onCaptureChange = (node, capturing) => {
       const wasCapturing = captures.size > 0;
       if (capturing) captures.add(node);
       else captures.delete(node);
       const isCapturing = captures.size > 0;
-      if (current === owner && wasCapturing !== isCapturing) host.captureState(id, isCapturing);
+      if (executions.get(id) === owner && wasCapturing !== isCapturing) host.captureState(id, isCapturing);
     };
-    const active = () => current === owner && !signal.aborted;
+    const active = () => executions.get(id) === owner && !signal.aborted;
     const fail = message => { if (active()) host.failure(id, message); };
     const status = (node, message, severity, needsActivation) => {
       if (active()) host.status(id, node, message, severity, needsActivation);
@@ -66,14 +67,14 @@ export function createGraphRuntime(host, {
         async observeSelection(publish, signal, unavailable) {
           let delivered = false;
           const unsubscribe = host.onSelection(update => {
-            if (update.id !== id || signal.aborted) return;
+            if (update.id !== id || !active() || signal.aborted) return;
             delivered = true;
             if (update.error) unavailable(Error(update.error));
             else publish(update.text);
           });
           signal.addEventListener('abort', unsubscribe, { once: true });
           const initial = await host.observeSelection(id);
-          if (!delivered) publish(initial);
+          if (!delivered && active() && !signal.aborted) publish(initial);
         },
         onSelectionUnavailable: (node, message) => status(node, `Selected Text unavailable. ${message}`, 'warning'),
         formatterOptions: { separatePreviews: true },
@@ -128,9 +129,10 @@ export function createGraphRuntime(host, {
       Object.assign(owner, runtime);
       const publishPreparation = throttledProgress((model, view) => host.preparation(id, model.key, model.title, view));
       await checkCapabilities?.(runtime.description, signal);
-      await prepareGraphModelAssets(runtime.description, {
-        signal, createCache, onChange: publishPreparation,
+      if (!assetsPreparedByHost) await prepareGraphModelAssets(runtime.description, {
+        signal, createCache: manifest => createCache(manifest, id), onChange: publishPreparation,
       });
+      signal.throwIfAborted();
       await runtime.prepareModels();
       signal.throwIfAborted();
       if (runtime.description.nodes.some(node => node.type === MICROPHONE)) await host.microphone(id);
@@ -139,8 +141,8 @@ export function createGraphRuntime(host, {
       signal.throwIfAborted();
       await runtime.pipeline.start();
       signal.throwIfAborted();
-      if (runtime.pipeline.state !== 'running') throw Error('The graph could not start. Check Live for node errors and retry.');
-      owner.publishActions = () => host.actions(id, graphActions(owner.description, owner, true));
+      if (runtime.pipeline.state !== 'running') throw Error('The graph could not start. Check the graph for node errors and retry.');
+      owner.publishActions = () => { if (active()) host.actions(id, graphActions(owner.description, owner, true)); };
       owner.publishActions();
     } catch (error) {
       await close(owner);
@@ -148,10 +150,14 @@ export function createGraphRuntime(host, {
     }
   }
 
-  async function close(owner) {
+  function close(owner) {
     owner.controller.abort();
+    return owner.closing ??= dispose(owner);
+  }
+
+  async function dispose(owner) {
     try { await owner.pipeline?.dispose(); }
-    finally { if (current === owner) current = null; }
+    finally { if (executions.get(owner.id) === owner) executions.delete(owner.id); }
   }
 
   function modelProgress({ state, error, downloadedBytes, totalBytes, cachedBytes }) {
@@ -172,36 +178,49 @@ export function createGraphRuntime(host, {
   const commands = {
     start,
     async stop(id) {
-      const owner = current;
-      if (owner?.id !== id) return;
+      const owner = executions.get(id);
+      if (!owner) return;
       try { await owner.pipeline.stop(); }
       finally { await close(owner); }
     },
     async cancel(id) {
-      const owner = current;
-      if (owner?.id !== id) return;
+      const owner = executions.get(id);
+      if (!owner) return;
       owner.controller.abort();
       try { await owner.pipeline?.cancel(); }
       finally { await close(owner); }
     },
     enableSpeakers(id) {
-      if (current?.id !== id) return;
-      for (const spec of current.description.nodes) {
-        if (spec.type === 'SpeakerOutput') current.pipeline.entries.get(spec.id).node.enable();
+      const owner = executions.get(id);
+      if (!owner || owner.controller.signal.aborted) return;
+      for (const spec of owner.description.nodes) {
+        if (spec.type === 'SpeakerOutput') owner.pipeline.entries.get(spec.id).node.enable();
       }
     },
     press(id, node) {
-      const owner = current;
-      if (owner?.id !== id) return false;
+      const owner = executions.get(id);
+      if (!owner || owner.controller.signal.aborted || owner.pipeline.state !== 'running') return false;
       return pressGraphButton(owner, node, {
-        running: true, owns: () => current === owner, onChange: owner.publishActions,
+        running: true, owns: () => executions.get(id) === owner, onChange: owner.publishActions,
       });
     },
     async modelStatus(key) { return modelProgress(await (await modelCache(key)).inspect()); },
+    async prepareFile(key, url, token) {
+      const { manifest } = await modelCache(key);
+      const file = manifest.files.find(file => file.url === url);
+      if (!file) throw Error('Unknown model file.');
+      const cache = createCache({ ...manifest, files: [file], bytes: file.bytes }, token);
+      const progress = throttledProgress((_model, view) => host.modelProgress(token, view));
+      let result = await cache.inspect();
+      if (result.state === 'Not downloaded') {
+        result = await cache.prepare({ onChange: view => progress({ key }, view) });
+      }
+      return modelProgress(result);
+    },
     async modelPrepare(key) {
-      if (download) throw Error('Model preparation is already running.');
+      if (downloads.has(key)) throw Error('This model is already being prepared.');
       const controller = new AbortController();
-      download = controller;
+      downloads.set(key, controller);
       const status = view => controller.signal.aborted && view.state !== 'Ready'
         ? { ...modelProgress(view), state: 'Canceled', error: 'Model preparation canceled. Retry to finish downloading.' } : modelProgress(view);
       try {
@@ -209,11 +228,12 @@ export function createGraphRuntime(host, {
         const progress = throttledProgress((_model, view) => host.modelProgress(key, view));
         const result = await cache.prepare({ signal: controller.signal, onChange: view => progress({ key }, status(view)) });
         return status(result);
-      } finally { download = null; }
+      } finally { downloads.delete(key); }
     },
-    modelCancel() { download?.abort(); },
+    modelCancel(key) {
+      for (const [model, controller] of downloads) if (!key || key === model) controller.abort();
+    },
     async modelDelete(key) {
-      if (current || download) throw Error('Stop the running session or download before deleting the model.');
       return modelProgress(await (await modelCache(key)).remove());
     },
   };

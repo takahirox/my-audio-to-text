@@ -47,18 +47,16 @@ class Focus:
     def __init__(self):
         self.x = display.Display()
         self.root = self.x.screen().root
-        self.shortcut = Shortcut(self.x, self.root)
+        self.shortcuts = {}
+        self.held = None
         self.active_atom = self.x.intern_atom("_NET_ACTIVE_WINDOW")
         self.pid_atom = self.x.intern_atom("_NET_WM_PID")
-        self.token = None
-        self.selection_token = None
+        self.tokens = set()
+        self.selections = {}
         self.selection_listener = None
         self.selection_timer = None
-        self.last_selection = None
         self.next_selection_read = 0
         self.unadvanced_carets = {}
-        self.shortcut_context = 0
-        self.held_context = 0
         self.focus_settles_at = 0
         self.input_fd = sys.stdin.fileno()
         os.set_blocking(self.input_fd, False)
@@ -150,9 +148,13 @@ class Focus:
         self.next_selection_read = 0
 
     def start_selection(self, token):
-        if self.selection_token is not None or not isinstance(token, str):
+        if not isinstance(token, str) or token in self.selections:
             raise ValueError("A selection observer is already active.")
-        self.selection_token = token
+        self.selections[token] = None
+        if self.selection_timer is not None:
+            self.next_selection_read = 0
+            self.poll_selection()
+            return
         try:
             listener = Atspi.EventListener.new(self.selection_changed, None)
             if listener.register("object:text-selection-changed"):
@@ -162,8 +164,10 @@ class Focus:
         self.selection_timer = GLib.timeout_add(100, self.poll_selection)
         self.poll_selection()
 
-    def stop_selection(self):
-        self.selection_token = None
+    def stop_selection(self, token):
+        self.selections.pop(token, None)
+        if self.selections:
+            return
         if self.selection_timer is not None:
             GLib.source_remove(self.selection_timer)
             self.selection_timer = None
@@ -173,7 +177,6 @@ class Focus:
                 listener.deregister("object:text-selection-changed")
             except GLib.Error:
                 pass
-        self.last_selection = None
         self.next_selection_read = 0
 
     @staticmethod
@@ -206,16 +209,18 @@ class Focus:
         try:
             _, node = self.locate(window, now + 0.5, selection=True)
             text = self.read_selection(node)
-            if not text or text == self.last_selection or self.window(allow_own=True) != window:
+            if not text or self.window(allow_own=True) != window:
                 return True
         except (TargetError, GLib.Error, error.XError):
             return True
-        self.last_selection = text
-        send({"selection": self.selection_token, "text": text})
+        for owner, previous in self.selections.items():
+            if text != previous:
+                self.selections[owner] = text
+                send({"selection": owner, "text": text})
         return True
 
     def focus_is_settling(self):
-        return self.shortcut.pressed is not None or time.monotonic() < self.focus_settles_at
+        return self.held is not None or time.monotonic() < self.focus_settles_at
 
     def insert_after_grab(self, token, text, reply):
         next_update = 0
@@ -258,7 +263,7 @@ class Focus:
         # Synchronous target discovery can delay the stdin watch. Read any
         # pending revocations without running other commands inside an insert.
         self.read_requests()
-        if self.token != token or self.input_closed or any(
+        if token not in self.tokens or self.input_closed or any(
                 request.get("action") == "release" and request.get("token") == token
                 for request in self.requests):
             raise AuthorizationError()
@@ -323,12 +328,20 @@ class Focus:
         # events into the internal queue before the GLib fd watch sees them.
         while self.x.pending_events():
             event = self.x.next_event()
-            was_pressed = self.shortcut.pressed is not None
-            if self.shortcut.released(event):
+            if event.type not in (X.KeyPress, X.KeyRelease) or event.send_event:
+                continue
+            # A passive grab lasts until the activating key is released.
+            # Auto-repeat can change its modifier mask while it is held.
+            if event.type == X.KeyPress and not self.held:
+                for binding in self.shortcuts.values():
+                    if (event.detail, event.state & 0xff) in binding.grabs:
+                        self.held = (event.detail, binding.value, binding.context)
+                        break
+            elif event.type == X.KeyRelease and self.held and self.held[0] == event.detail:
+                _, value, context = self.held
+                self.held = None
                 self.focus_settles_at = time.monotonic() + FOCUS_SETTLE_MS / 1000
-                send({"shortcut": self.shortcut.value, "context": self.held_context})
-            elif not was_pressed and self.shortcut.pressed is not None:
-                self.held_context = self.shortcut_context
+                send({"shortcut": value, "context": context})
         return True
 
     def read_requests(self):
@@ -366,18 +379,18 @@ class Focus:
             token = message.get("token")
             if action == "shortcut-context":
                 self.x_event()
-                self.shortcut_context = message["text"]
+                if token in self.shortcuts:
+                    self.shortcuts[token].context = message["text"]
             elif action == "observe-selection":
                 self.start_selection(token)
             elif action == "stop-selection":
-                if token == self.selection_token:
-                    self.stop_selection()
+                self.stop_selection(token)
             elif action == "authorize":
-                if self.token is not None or not isinstance(token, str):
+                if not isinstance(token, str) or token in self.tokens:
                     raise ValueError(AUTHORIZATION_ERROR)
-                self.token = token
+                self.tokens.add(token)
             elif action == "insert":
-                if self.token is None or token != self.token:
+                if token not in self.tokens:
                     raise ValueError(AUTHORIZATION_ERROR)
                 text = message["text"]
                 if "\0" in text:
@@ -385,11 +398,18 @@ class Focus:
                 self.insert_after_grab(token, text, reply)
                 return
             elif action == "release":
-                if token == self.token:
-                    self.token = None
+                self.tokens.discard(token)
+                if not self.tokens:
                     self.unadvanced_carets.clear()
             elif action == "set-shortcut":
-                self.shortcut.set(message["text"])
+                self.x_event()
+                binding = self.shortcuts.get(token) or Shortcut(self.x, self.root)
+                others = set().union(*(other.grabs for other in self.shortcuts.values() if other is not binding))
+                binding.set(message["text"], others)
+                if binding.value:
+                    self.shortcuts[token] = binding
+                else:
+                    self.shortcuts.pop(token, None)
             else:
                 raise ValueError("Unknown accessibility request.")
         except ValueError as failure:

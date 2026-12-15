@@ -5,12 +5,13 @@ import { dirname, extname, join, resolve, sep } from 'node:path';
 import { desktopTools } from './graph-tools.js';
 import { serveGraphs } from './graph-socket.js';
 import { DesktopLibrary } from './library.js';
-import { planGraph } from './graph.js';
 import { exportDraft } from '../extension/graph-library.js';
 import { audioToWav } from '../web/synthesized-audio.js';
+import { ModelRequests } from './model-requests.js';
 import { desktopModels } from './models.js';
 import { fetchPinnedModelAsset } from './model-transport.js';
-import { DesktopSession } from './session.js';
+import { DesktopExecutions } from './executions.js';
+import { GraphShortcuts } from './shortcuts.js';
 import { PlaybackCapture } from './playback-capture.js';
 import { FocusedTarget } from './focused-target.js';
 
@@ -22,9 +23,10 @@ const csp = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-sr
 const mime = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript',
   '.css': 'text/css', '.wasm': 'application/wasm', '.json': 'application/json', '.png': 'image/png', '.svg': 'image/svg+xml',
   '.txt': 'text/plain', '.jinja': 'text/plain', '.gz': 'application/gzip' };
-const modelSources = JSON.parse(readFileSync(join(import.meta.dirname, 'model-sources.json'), 'utf8'));
-const sourcesFor = keys => new Map(keys.flatMap(key => Object.entries(modelSources[key])));
-const modelActivity = () => modelOperation && { key: modelOperation.key, action: modelOperation.action };
+const modelFiles = JSON.parse(readFileSync(join(import.meta.dirname, 'model-sources.json'), 'utf8'));
+const models = new ModelRequests(modelFiles, () => executions.active.values(), runModel, (key, value) => {
+  send(management, 'management:model', { key, value, operations: models.activity() });
+});
 const defaultModel = 'moonshine-small-ja';
 const mac = process.platform === 'darwin';
 
@@ -35,20 +37,25 @@ protocol.registerSchemesAsPrivileged([{ scheme: 'local-voice', privileges: {
   standard: true, secure: true, supportFetchAPI: true, allowServiceWorkers: true, corsEnabled: true,
 } }]);
 
-let library, controller, target, tray, runtime, management, indicator, runtimeReady;
-let shortcutError = '', registeredShortcut, quitting = false, shutDown = false;
-let modelOperation, graphDownload, shortcutChanging = false, runtimeSequence = 0, audioSequence = 0;
-let shortcutSession, shortcutContext = 0;
+let library, executions, shortcuts, target, tray, management, indicator, primary;
+let quitting = false, shutDown = false;
+let runtimeSequence = 0, audioSequence = 0;
 let trayMenu, graphServer;
-const playback = new PlaybackCapture(join(dirname(process.execPath), 'playback-audio'),
-  (id, pcm) => send(runtime, 'runtime:playback-audio', id, pcm),
-  (id, message) => { void controller.cancel(message, id); });
-const pendingCommands = new Map(), displayItems = new Map(), audioItems = new Map(), modelViews = new Map();
-const floatingDisplays = new Map();
+const runtimes = new Map(), downloads = new Map(), floatingDisplays = new Map();
+const indicatorWidth = 390;
+const deleting = new Set();
+const active = id => executions.active.get(id);
+const controllerFor = id => active(id)?.controller;
 
 function isFrom(event, window, page) {
   return window && !window.isDestroyed() && event.sender === window.webContents
     && event.senderFrame === window.webContents.mainFrame && event.senderFrame.url === appURL(page);
+}
+
+// Shared Worker errors can include recovery instructions for extension tabs.
+function desktopMessage(message) {
+  return String(message).replace(/Use Retry models in Live, [^.]*\./g, 'Retry preparation in Models.')
+    .replace('Close its Live tab or cancel the session', 'Stop the graph');
 }
 
 function send(window, channel, ...values) {
@@ -56,38 +63,38 @@ function send(window, channel, ...values) {
 }
 
 function view() {
-  const session = { ...controller.state, modelKeys: controller.current?.plan.modelKeys || [] };
-  return { library: library.value, session, shortcutError, models: Object.fromEntries(modelViews), modelOperation: modelActivity(),
-    platform: process.platform, items: [...displayItems.values()],
-    nodeStatus: [...(controller.current?.status.values() || [])], preparation: controller.current?.preparation };
+  return { library: library.value, executions: executions.views(), shortcutErrors: Object.fromEntries(shortcuts.errors),
+    models: Object.fromEntries(models.views), modelOperations: models.activity(), platform: process.platform };
 }
 
-function statusText() {
-  const { phase, microphone, waitingForInput, retainedText } = controller.state;
+function statusText({ phase, microphone, waitingForInput, retainedText, error }) {
   if (waitingForInput) return 'Waiting for an input field';
   if (retainedText) return 'Text retained for review';
   return ({ preparing: 'Preparing…', running: microphone ? 'Recording' : 'Running',
-    stopping: 'Finishing…', canceling: 'Canceling…' })[phase] || (controller.state.error ? 'Voice typing stopped' : 'Ready');
+    stopping: 'Finishing…', canceling: 'Canceling…' })[phase] || (error ? 'Error' : 'Ready');
 }
 
 function publish() {
   if (quitting) return;
   send(management, 'management:update', view());
+  if (!tray) return;
   updateTray();
   showIndicator();
 }
 
 function showIndicator() {
-  const { phase, error, microphone, waitingForInput, outputWarning, selectionWarning } = controller.state;
-  send(indicator, 'indicator:update', { phase, error, microphone, waitingForInput, outputWarning, selectionWarning });
-  const state = controller.state;
-  if ((state.phase === 'canceling' && !state.microphone) || (state.phase === 'idle' && !state.error)) {
-    indicator?.hide();
-    return;
+  const rows = [];
+  for (const { graphId, name, controller: { state } } of executions.graphs.values()) {
+    const { id, phase, error, microphone, waitingForInput, outputWarning, selectionWarning } = state;
+    if (phase === 'idle' && !error) continue;
+    rows.push({ graphId, name, id, phase, error, microphone, waitingForInput, outputWarning, selectionWarning });
   }
+  send(indicator, 'indicator:update', rows);
+  if (!rows.length) return indicator.hide();
   const { workArea } = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
-  const wide = state.error || outputWarning || selectionWarning || waitingForInput;
-  const width = wide ? 430 : 226, height = wide ? 120 : 52;
+  const width = indicatorWidth;
+  const height = Math.min(Math.floor(workArea.height / 2), rows.reduce((sum, row) =>
+    sum + (row.error || row.outputWarning || row.selectionWarning || row.waitingForInput ? 112 : 50), 8));
   const bounds = { width, height, x: workArea.x + workArea.width - width - 16, y: workArea.y + workArea.height - height - 16 };
   const previous = indicator.getBounds();
   if (Object.keys(bounds).some(key => bounds[key] !== previous[key])) indicator.setBounds(bounds);
@@ -103,14 +110,19 @@ function showFloatingDisplay(update) {
     if (!displays) floatingDisplays.set(sessionId, displays = new Map());
     const { workArea } = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
     const width = 300, height = 104, gap = 12;
-    const columns = Math.max(1, Math.floor((workArea.width - 2 * gap) / (width + gap)));
-    const x = workArea.x + workArea.width - (displays.size % columns + 1) * (width + gap);
-    const y = workArea.y + Math.max(gap, workArea.height - 80 - height - Math.floor(displays.size / columns) * (height + gap));
+    // Leave the right edge free as the indicator grows with new executions.
+    const reserved = workArea.width >= indicatorWidth + width + 4 * gap ? indicatorWidth + 2 * gap : 0;
+    const columns = Math.max(1, Math.floor((workArea.width - reserved - 2 * gap) / (width + gap)));
+    const occupied = new Set([...floatingDisplays.values()].flatMap(map => [...map.values()].map(item => item.slot)));
+    let slot = 0;
+    while (occupied.has(slot)) slot++;
+    const x = workArea.x + workArea.width - reserved - (slot % columns + 1) * (width + gap);
+    const y = workArea.y + Math.max(gap, workArea.height - (reserved ? gap : 140) - height - Math.floor(slot / columns) * (height + gap));
     const window = makeWindow('floating-display', {
       ...(mac && { type: 'panel' }), frame: false, focusable: false, alwaysOnTop: true,
       skipTaskbar: true, resizable: false, backgroundColor: '#171a22', x, y, width, height,
     });
-    display = { window, ready: false, update };
+    display = { window, slot, ready: false, update };
     displays.set(nodeId, display);
     window.once('closed', () => displays.delete(nodeId));
     void window.loadURL(appURL('floating-display')).then(() => {
@@ -131,7 +143,7 @@ function showFloatingDisplay(update) {
 
 function renderFloatingDisplay({ window, ready, update }) {
   if (!ready || window.isDestroyed()) return;
-  send(window, 'floating-display:update', update);
+  send(window, 'floating-display:update', { ...update, graphName: active(update.sessionId)?.name });
   if (!update.text) window.hide();
   else if (!window.isVisible()) window.showInactive();
 }
@@ -144,27 +156,37 @@ function closeFloatingDisplays(sessionId) {
 }
 
 function updateTray() {
-  const state = controller.state;
-  let selectedText = controller.current?.plan.selectedText;
-  if (state.phase === 'idle') {
-    try { selectedText = planGraph(library.lookup(library.value.selected).graph, 'dictation', library.value.graphs).selectedText; }
-    catch { /* Keep a launch entry available for error recovery. */ }
+  const entries = library.value.graphs.filter(entry => entry.kind !== 'subgraph');
+  const rows = [];
+  for (const { id, name } of entries) {
+    const controller = executions.graphs.get(id)?.controller;
+    const session = controller?.current;
+    const state = controller?.state || { phase: 'idle' };
+    const key = shortcuts.bindings.get(id)?.key;
+    const action = state.phase === 'preparing' ? 'Cancel preparation' : session ? 'Stop' : 'Start';
+    rows.push({
+      label: [action + ' · ' + name, statusText(state), key].filter(Boolean).join(' · '),
+      enabled: !['stopping', 'canceling'].includes(state.phase),
+      click: () => {
+        // Let the menu close and the external target regain focus first.
+        setTimeout(() => {
+          if (quitting || deleting.has(id) || !library.value.graphs.some(entry => entry.id === id)) return;
+          if (executions.graphs.get(id)?.controller.current === session) void executions.toggle(id);
+        }, 90);
+      },
+    });
+    if (['running', 'stopping'].includes(state.phase)) {
+      rows.push({ label: 'Cancel · ' + name, click: () => { void controller.cancel('', session.id); } });
+    }
   }
-  const actionTarget = selectedText ? 'graph' : 'voice typing';
-  tray.setToolTip(`My Audio to Text · ${statusText()} · ${registeredShortcut || 'Set a shortcut in Settings'}`);
+  tray.setToolTip(`My Audio to Text · ${executions.active.size} active`);
   trayMenu = Menu.buildFromTemplate([
-    { label: state.phase === 'preparing' ? 'Cancel preparation' : state.phase === 'idle' ? `Start ${actionTarget}` : `Stop ${actionTarget}`,
-      enabled: !['stopping', 'canceling'].includes(state.phase), click: trayToggle },
-    ...(state.phase === 'running' || state.phase === 'stopping' ? [
-      { label: `Cancel ${actionTarget}`, click: () => { void controller.cancel(); } },
-    ] : []),
-    { label: 'Shortcut graph', submenu: library.value.graphs.filter(entry => entry.kind !== 'subgraph').map(entry => ({
-      label: entry.name, type: 'radio', checked: entry.id === library.value.selected,
-      click: () => { try { library.select(entry.id); publish(); } catch (error) { controller.update({ error: error.message }); } },
-    })) },
+    ...rows,
     { type: 'separator' },
+    { label: 'Launch', submenu: entries.map(({ id, name }) => ({
+      label: name, click: () => showManagement('live', id),
+    })) },
     { label: 'Graph Library', click: () => showManagement('library') },
-    ...(state.retainedText || state.outputWarning ? [{ label: 'Review focused output', click: () => showManagement('live') }] : []),
     { label: 'Models', click: () => showManagement('models') },
     { label: 'Settings', click: () => showManagement('settings') },
     { type: 'separator' },
@@ -173,85 +195,27 @@ function updateTray() {
   if (!mac) tray.setContextMenu(trayMenu);
 }
 
-function showManagement(page) {
-  send(management, 'management:navigate', page);
+function showManagement(page, id) {
+  send(management, 'management:navigate', page, id);
   management.show();
   if (mac) app.focus({ steal: true });
   management.focus();
 }
 
-function start(id, mode) {
-  if (controller.current || quitting) return;
-  try {
-    const entry = library.lookup(id);
-    if (entry.kind === 'subgraph') throw Error('Choose a parent graph to run.');
-    const plan = planGraph(entry.graph, mode, library.value.graphs);
-    if (modelOperation?.action === 'modelDelete') throw Error('Wait for model deletion to finish, then start again.');
-    if (modelOperation?.action === 'modelPrepare') throw Error('Finish or cancel the Models download before starting a graph.');
-    displayItems.clear();
-    audioItems.clear();
-    return controller.start(plan);
-  } catch (error) { controller.update({ error: error.message }); }
-}
-
-function toggle() { void controller.toggle(); }
-
-function trayToggle() {
-  const session = controller.current;
-  if (session) {
-    setTimeout(() => { if (controller.current === session) toggle(); }, 90);
-  } else {
-    // Let GTK finish dismissing the menu before publish rebuilds it.
-    const id = library.value.selected;
-    setImmediate(() => { void start(id, 'dictation'); });
+function updateSession(record) {
+  const { graphId, id, controller } = record;
+  const { phase } = controller.state;
+  if (phase === 'canceling' || phase === 'idle') {
+    record.preparing?.abort();
+    void record.playback?.stop(id);
   }
-}
-
-function updateSession() {
-  const { id, preparation } = controller.current || {};
-  if (controller.state.phase === 'canceling' || controller.state.phase === 'idle') void playback.stop();
-  if (['stopping', 'canceling'].includes(controller.state.phase)) closeFloatingDisplays(id);
-  if (controller.state.phase === 'canceling' && ['Checking', 'Downloading'].includes(preparation?.state)) {
-    modelViews.set(preparation.key, { ...modelViews.get(preparation.key), state: 'Canceled', error: 'Model preparation canceled. Retry to finish downloading.' });
-  }
-  if (!quitting && id !== shortcutSession) {
-    // A held shortcut belongs to the session or idle period where it began.
-    shortcutSession = id;
-    void target.request('shortcut-context', id ?? null, ++shortcutContext).catch(() => {});
+  if (['stopping', 'canceling', 'idle'].includes(phase)) closeFloatingDisplays(id);
+  if (phase === 'idle' && record.runtime) releaseRuntime(record);
+  if (!quitting && record.context !== controller.current?.id) {
+    record.context = controller.current?.id;
+    void shortcuts.refresh(graphId).catch(() => {});
   }
   publish();
-}
-
-function shortcutReleased(value, context) {
-  if (quitting || value !== registeredShortcut || context !== shortcutContext) return;
-  if (!controller.current) {
-    void start(library.value.selected, 'dictation');
-  } else {
-    // The helper waits for focus to settle before applying any final TEXT.
-    toggle();
-  }
-}
-
-async function registerShortcut(value, save = false) {
-  if (value === registeredShortcut) return;
-  const modifiers = value.split('+').slice(0, -1);
-  if (!/^(?:(?:Control|Alt|Shift|Super)\+){2,4}(?:[A-Z0-9]|F(?:[1-9]|1[0-2]))$/.test(value)
-      || new Set(modifiers).size !== modifiers.length || !modifiers.some(key => key !== 'Shift')) {
-    throw Error('Use at least two distinct modifiers (Control, Alt, Shift, Super) and a letter, digit, or F1–F12.');
-  }
-  await target.request('shortcut-context', shortcutSession ?? null, shortcutContext);
-  await target.request('set-shortcut', null, value);
-  try { if (save) library.shortcut(value); }
-  catch (error) {
-    try { await target.request('set-shortcut', null, registeredShortcut || ''); }
-    catch { target.close(); }
-    throw error;
-  }
-  registeredShortcut = value;
-  const previousError = shortcutError;
-  shortcutError = '';
-  if (previousError && controller.state.error === previousError) controller.update({ error: '' });
-  else publish();
 }
 
 function makeWindow(page, options) {
@@ -268,10 +232,10 @@ function makeWindow(page, options) {
 async function installProtocol() {
   await protocol.handle('local-voice', async request => {
     const url = new URL(request.url);
-    if (url.host === 'desktop' && url.pathname === '/model-asset') {
-      const preparation = graphDownload || modelOperation?.download;
+    if (url.host === 'desktop' && url.pathname.startsWith('/model-asset')) {
+      const preparation = downloads.get(url.pathname);
       if (!preparation) return new Response(null, { status: 404 });
-      return fetchPinnedModelAsset(request, preparation.sources, preparation.controller.signal);
+      return fetchPinnedModelAsset(request, preparation.sources, preparation.signal);
     }
     const path = resolve(root, '.' + decodeURIComponent(url.pathname));
     const contentType = mime[extname(path)];
@@ -294,12 +258,16 @@ async function installProtocol() {
   profile.webRequest.onBeforeRequest({ urls: ['<all_urls>'] }, (details, done) => {
     // Downloads cross only the model transport route from the hidden runtime.
     const external = /^(?:https?|wss?):/.test(details.url);
-    const model = details.url.startsWith(`${origin}/model-asset?`);
-    done({ cancel: external || (model && details.webContentsId !== runtime?.webContents.id) });
+    const model = details.url.startsWith(`${origin}/model-asset`);
+    const slot = runtimes.get(details.webContentsId);
+    const allowed = slot?.download && details.url.startsWith(origin + slot.download + '?');
+    done({ cancel: external || (model && !allowed) });
   });
-  const canCapture = (contents, permission, mediaTypes) => runtime && !runtime.isDestroyed() && contents === runtime.webContents
-    && permission === 'media' && mediaTypes?.length === 1 && mediaTypes[0] === 'audio'
-    && controller.current?.plan.microphone && controller.state.phase === 'preparing';
+  const canCapture = (contents, permission, mediaTypes) => {
+    const controller = controllerFor(runtimes.get(contents?.id)?.id);
+    return permission === 'media' && mediaTypes?.length === 1 && mediaTypes[0] === 'audio'
+      && controller?.current?.plan.microphone && controller.state.phase === 'preparing';
+  };
   profile.setPermissionRequestHandler((contents, permission, callback, details) => {
     callback(Boolean(details.isMainFrame && details.requestingUrl === appURL('runtime')
       && canCapture(contents, permission, details.mediaTypes)));
@@ -309,43 +277,102 @@ async function installProtocol() {
   profile.on('will-download', event => event.preventDefault());
 }
 
+async function prepareGraph(record) {
+  const { id, controller } = record;
+  record.preparing = new AbortController();
+  const { signal } = record.preparing;
+  const pending = new Map();
+  try {
+    await Promise.all(controller.current.plan.modelKeys.map(async key => {
+      const { title } = desktopModels.find(model => model.key === key);
+      const value = await models.prepare(key, signal, view => {
+        const info = { ...view, id, key, title };
+        if (view.state === 'Ready') pending.delete(key);
+        else pending.set(key, info);
+        record.preparation = pending.values().next().value || info;
+        send(management, 'management:preparation', record.preparation);
+      });
+      if (value.state !== 'Ready') throw Error(title + ': ' + value.error);
+    }));
+  } finally { record.preparing.abort(); }
+}
+
 async function run(action, ...args) {
-  const window = runtime;
-  if (quitting && !['cancel', 'modelCancel'].includes(action)) throw Error('Desktop is quitting.');
-  if (action === 'cancel') graphDownload?.controller.abort();
-  if (action === 'modelCancel') modelOperation?.download?.controller.abort();
-  await runtimeReady;
-  if (window !== runtime || window.isDestroyed()) throw Error('The local graph runtime closed.');
-  if (action === 'start' && (controller.current?.id !== args[0] || controller.state.phase !== 'preparing')) return;
-  const request = ++runtimeSequence;
-  const download = action === 'start' ? {
-    controller: new AbortController(), sources: sourcesFor(controller.current.plan.modelKeys),
-  } : null;
-  if (download) graphDownload = download;
-  const timeout = ['start', 'modelPrepare'].includes(action) ? 3_600_000 : action === 'press' ? 300_000 : 180_000;
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      resetRuntime('The local graph runtime did not respond and was restarted.');
-    }, timeout);
-    pendingCommands.set(request, ({ error, value }) => {
-      clearTimeout(timer);
-      pendingCommands.delete(request);
-      if (error) reject(Error(error));
-      else resolve(value);
-    });
-    send(window, 'runtime:command', { request, action, args });
-  }).finally(() => {
-    if (download && graphDownload === download) {
-      download.controller.abort();
-      graphDownload = null;
+  if (quitting && action !== 'cancel') throw Error('Desktop is quitting.');
+  const record = active(args[0]);
+  if (action === 'start') {
+    // The preloaded renderer keeps the usual single shortcut path fast.
+    const slot = primary.id ? createRuntime() : primary;
+    slot.id = record.id;
+    record.runtime = slot;
+    // Join downloads immediately, before waiting for a new renderer to load.
+    await prepareGraph(record);
+  }
+  if (record?.runtime) return command(record.runtime, record, action, args);
+}
+
+// A cache inspection can spend minutes waiting for Web Locks. Each outstanding
+// cache command has its own renderer, so its timeout can only end that command.
+// Reuse an idle renderer for the next file without keeping it resident.
+const idleModels = new Set();
+async function runModel(action, key, file, signal, progress) {
+  if (quitting) throw Error('Desktop is quitting.');
+  const slot = idleModels.values().next().value || createRuntime();
+  idleModels.delete(slot);
+  clearTimeout(slot.expiry);
+  const args = [key];
+  const cancel = () => resetRuntime(slot, 'Model preparation canceled.');
+  if (file) {
+    const token = crypto.randomUUID();
+    args.push(file.url, token);
+    slot.download = '/model-asset/' + token;
+    slot.progress = progress;
+    downloads.set(slot.download, { sources: new Map([[file.sourceURL, file.bytes]]), signal });
+    signal.addEventListener('abort', cancel, { once: true });
+  }
+  try {
+    return await command(slot, null, action, args);
+  } finally {
+    signal?.removeEventListener('abort', cancel);
+    downloads.delete(slot.download);
+    slot.download = slot.progress = null;
+    if (runtimes.has(slot.contents)) {
+      idleModels.add(slot);
+      slot.expiry = setTimeout(() => resetRuntime(slot), 1000);
     }
+  }
+}
+
+async function command(slot, record, action, args) {
+  try { await slot.ready; }
+  catch (error) {
+    resetRuntime(slot, error.message);
+    throw error;
+  }
+  if (slot.window.isDestroyed()) throw Error('The local graph runtime closed.');
+  if (record && slot.id !== record.id) return;
+  if (action === 'start' && record.controller.state.phase !== 'preparing') return;
+  const request = ++runtimeSequence;
+  const timeout = ['start', 'prepareFile'].includes(action) ? 3_600_000 : action === 'press' ? 300_000 : 180_000;
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => resetRuntime(slot, record
+      ? 'The local graph runtime did not respond.' : 'The model operation timed out. Retry in Models.'), timeout);
+    slot.pending.set(request, { id: record?.id, complete({ error, value }) {
+      clearTimeout(timer);
+      slot.pending.delete(request);
+      if (error) reject(Error(desktopMessage(error)));
+      else if (!record && value?.error) resolve({ ...value, error: desktopMessage(value.error) });
+      else resolve(value);
+    } });
+    send(slot.window, 'runtime:command', { request, action, args });
   });
 }
 
 function createRuntime() {
-  runtime = makeWindow('runtime', {});
-  const window = runtime;
-  runtimeReady = new Promise((resolve, reject) => {
+  const window = makeWindow('runtime', {});
+  const slot = { window, pending: new Map(), contents: window.webContents.id };
+  runtimes.set(slot.contents, slot);
+  slot.ready = new Promise((resolve, reject) => {
     const timeout = setTimeout(() => reject(Error('Could not load the local graph runtime. Reopen the desktop app.')), 10000);
     const ready = event => {
       if (!isFrom(event, window, 'runtime')) return;
@@ -361,24 +388,38 @@ function createRuntime() {
     });
     window.loadURL(appURL('runtime')).catch(reject);
   });
-  void runtimeReady.catch(() => {});
-  window.webContents.on('render-process-gone', () => {
-    if (runtime === window && !quitting) resetRuntime('The local graph runtime closed unexpectedly.');
-  });
+  void slot.ready.catch(() => {});
+  window.webContents.on('render-process-gone', () => resetRuntime(slot, 'The local graph runtime closed unexpectedly.'));
+  return slot;
 }
 
-function resetRuntime(error) {
-  const old = runtime;
-  graphDownload?.controller.abort();
-  modelOperation?.download?.controller.abort();
-  void playback.stop();
-  old.destroy();
-  for (const complete of pendingCommands.values()) complete({ error });
-  if (!quitting) {
-    createRuntime();
-    if (controller.current) void controller.cancel(error);
-    else if (!['modelStatus', 'modelPrepare'].includes(modelOperation?.action)) controller.update({ error });
+function releaseRuntime(record) {
+  const slot = record.runtime;
+  record.runtime = null;
+  slot.id = null;
+  for (const command of slot.pending.values()) {
+    if (command.id === record.id) command.complete({ error: 'The graph execution ended.' });
   }
+  if (slot !== primary) {
+    runtimes.delete(slot.contents);
+    if (!slot.window.isDestroyed()) slot.window.destroy();
+  }
+}
+
+function resetRuntime(slot, error) {
+  if (!runtimes.delete(slot.contents)) return;
+  idleModels.delete(slot);
+  const record = active(slot.id);
+  if (record) {
+    record.preparing?.abort();
+    record.runtime = null;
+  }
+  if (slot === primary) {
+    if (!quitting) primary = createRuntime();
+  }
+  if (!slot.window.isDestroyed()) slot.window.destroy();
+  for (const command of slot.pending.values()) command.complete({ error });
+  if (record) void record.controller.cancel(error, record.id);
 }
 
 function bindIPC() {
@@ -390,7 +431,17 @@ function bindIPC() {
     if (isFrom(event, window(), page)) handler(...args);
   });
   const ui = (name, handler) => handle('management', () => management, `management:${name}`, handler);
-  const fromRuntime = (name, handler) => listen('runtime', () => runtime, `runtime:${name}`, handler);
+  const source = event => {
+    const slot = runtimes.get(event.sender.id);
+    if (isFrom(event, slot?.window, 'runtime')) return slot;
+  };
+  const runtimeRequest = (name, handler) => ipcMain.handle('runtime:' + name, (event, id, ...args) => {
+    if (typeof id !== 'string' || source(event)?.id !== id || !active(id)) throw Error('Untrusted or expired execution.');
+    return handler(id, ...args);
+  });
+  const fromRuntime = (name, handler) => ipcMain.on('runtime:' + name, (event, id, ...args) => {
+    if (typeof id === 'string' && source(event)?.id === id && active(id)) handler(id, ...args);
+  });
   const fromIndicator = (name, handler) => listen('indicator', () => indicator, `indicator:${name}`, handler);
 
   ui('get', view);
@@ -413,67 +464,49 @@ function bindIPC() {
     }
   });
   ui('select', id => { library.select(id); publish(); });
-  ui('shortcut', async value => {
-    if (shortcutChanging) throw Error('Wait for the current shortcut change to finish.');
-    shortcutChanging = true;
-    try {
-      if (typeof value !== 'string' || value.length > 64) throw Error('Enter a supported key combination.');
-      await registerShortcut(value.trim(), true);
-    } catch (error) { shortcutError = error.message; publish(); throw error; }
-    finally { shortcutChanging = false; }
+  ui('shortcut', async (id, value) => {
+    try { await shortcuts.change(id, value); }
+    finally { publish(); }
   });
-  ui('live', id => { if (typeof id === 'string') void start(id, 'live'); });
-  ui('stop', () => { void controller.stop(); });
-  ui('cancel', () => { void controller.cancel(); });
+  ui('remove', async id => {
+    if (executions.graphs.get(id)?.controller.current) throw Error('Stop this graph before deleting it.');
+    if (deleting.has(id)) return;
+    deleting.add(id);
+    try {
+      await shortcuts.change(id, '', 'delete');
+      executions.graphs.delete(id);
+    } finally {
+      deleting.delete(id);
+      publish();
+    }
+  });
+  ui('live', id => { if (typeof id === 'string' && !deleting.has(id)) void executions.start(id); });
+  ui('stop', id => { void controllerFor(id)?.stop(); });
+  ui('cancel', id => { void controllerFor(id)?.cancel('', id); });
   ui('press', (id, node) => {
-    if (controller.state.phase === 'running' && controller.current?.id === id
+    const controller = controllerFor(id);
+    if (controller?.state.phase === 'running'
         && controller.current.plan.actions.some(action => action.id === node)) return run('press', id, node);
   });
   ui('enable-speakers', id => {
-    if (controller.current?.id === id && ['running', 'stopping'].includes(controller.state.phase)) return run('enableSpeakers', id);
+    if (['running', 'stopping'].includes(controllerFor(id)?.state.phase)) return run('enableSpeakers', id);
   });
-  ui('audio', () => [...audioItems.values()]);
-  ui('save-wav', async clip => {
-    const audio = audioItems.get(clip)?.audio;
+  ui('audio', () => [...executions.graphs.values()].flatMap(record => [...record.audio.values()]));
+  ui('save-wav', async (graphId, clip) => {
+    const audio = executions.graphs.get(graphId)?.audio.get(clip)?.audio;
     if (!audio) return;
     const result = await dialog.showSaveDialog(management, {
       title: 'Save WAV', defaultPath: 'speech.wav', filters: [{ name: 'WAV audio', extensions: ['wav'] }],
     });
     if (!result.canceled && result.filePath) await writeFile(result.filePath, new Uint8Array(await audioToWav(audio).arrayBuffer()), { mode: 0o600 });
   });
-  const updateModel = (key, value, reset = false) => {
-    if (reset) modelViews.clear();
-    modelViews.set(key, value);
-    send(management, 'management:model', { key, value, operation: modelActivity(), reset });
-  };
   ui('model', async (action, key = defaultModel) => {
     if (!['modelStatus', 'modelPrepare', 'modelCancel', 'modelDelete'].includes(action)
         || !desktopModels.some(model => model.key === key)) throw Error('Unknown model action or model.');
-    if (action === 'modelCancel') {
-      if (modelOperation?.key === key && modelOperation.action === 'modelPrepare') return run(action);
-      return;
-    }
-    if (modelOperation) {
-      if (action === 'modelStatus') return modelViews.get(key);
-      throw Error('Wait for the current model operation to finish.');
-    }
-    if (action !== 'modelStatus' && controller.current) throw Error('Stop the active session before changing cached models.');
-    modelOperation = { key, action };
-    if (action === 'modelPrepare') modelOperation.download = { controller: new AbortController(), sources: sourcesFor([key]) };
-    updateModel(key, { state: action === 'modelDelete' ? 'Deleting' : 'Checking' });
-    let value;
-    try { value = await run(action, key); }
-    catch (error) { value = { state: 'Error', error: error.message, retry: action }; }
-    finally {
-      modelOperation.download?.controller.abort();
-      modelOperation = null;
-    }
-    if (action === 'modelStatus' && value.state === 'Error') value.retry = action;
-    // Voice variants can share the removed files.
-    updateModel(key, value, action === 'modelDelete' && value.state !== 'Error');
-    return value;
+    return models.request(action, key);
   });
-  handle('runtime', () => runtime, 'runtime:microphone', async id => {
+  runtimeRequest('microphone', async id => {
+    const controller = controllerFor(id);
     const authorized = () => controller.current?.id === id && controller.current.plan.microphone && controller.state.phase === 'preparing';
     if (!authorized()) throw Error('The graph is no longer authorized to request microphone access.');
     if (mac) {
@@ -483,55 +516,60 @@ function bindIPC() {
     }
     if (!authorized()) throw Error('Microphone start was canceled.');
   });
-  handle('runtime', () => runtime, 'runtime:playback-start', id => {
-    if (controller.current?.id !== id || !controller.current.plan.playback || controller.state.phase !== 'preparing') {
+  runtimeRequest('playback-start', id => {
+    const record = active(id);
+    if (!record.controller.current.plan.playback || record.controller.state.phase !== 'preparing') {
       throw Error('The graph is no longer authorized to start playback capture.');
     }
-    return playback.start(id);
+    record.playback ??= new PlaybackCapture(join(dirname(process.execPath), 'playback-audio'),
+      (id, pcm) => send(record.runtime?.window, 'runtime:playback-audio', id, pcm),
+      (id, message) => { void record.controller.cancel(message, id); });
+    return record.playback.start(id);
   });
-  handle('runtime', () => runtime, 'runtime:playback-stop', id => typeof id === 'string' && playback.stop(id));
-  fromRuntime('playback-ack', id => playback.acknowledge(id));
-  handle('runtime', () => runtime, 'runtime:insert', (id, text) => controller.insert(id, text));
-  handle('runtime', () => runtime, 'runtime:observe-selection', id => controller.observeSelection(id));
-  fromRuntime('response', result => pendingCommands.get(result.request)?.(result));
-  fromRuntime('failure', (id, message) => { void controller.cancel(String(message).slice(0, 700), id); });
+  runtimeRequest('playback-stop', id => active(id).playback?.stop(id));
+  fromRuntime('playback-ack', id => active(id).playback?.acknowledge(id));
+  runtimeRequest('insert', (id, text) => controllerFor(id).insert(id, text));
+  runtimeRequest('observe-selection', id => controllerFor(id).observeSelection(id));
+  ipcMain.on('runtime:response', (event, result) => source(event)?.pending.get(result.request)?.complete(result));
+  fromRuntime('failure', (id, message) => { void controllerFor(id).cancel(desktopMessage(message).slice(0, 700), id); });
   fromRuntime('capture-state', (id, capturing, message) => {
-    if (typeof capturing === 'boolean') controller.captureState(id, capturing, typeof message === 'string' ? message.slice(0, 700) : undefined);
+    if (typeof capturing === 'boolean') controllerFor(id).captureState(id, capturing, typeof message === 'string' ? desktopMessage(message).slice(0, 700) : undefined);
   });
-  fromRuntime('display', (...args) => controller.display(...args));
-  fromRuntime('floating-display', (...args) => controller.floatingDisplay(...args));
+  fromRuntime('display', (id, ...args) => controllerFor(id).display(id, ...args));
+  fromRuntime('floating-display', (id, ...args) => controllerFor(id).floatingDisplay(id, ...args));
   fromRuntime('actions', (id, actions) => {
-    if (controller.current?.id === id && controller.current.admitted) controller.update({ actions });
+    const controller = controllerFor(id);
+    if (controller.current.admitted) controller.update({ actions });
   });
   fromRuntime('status', (id, node, message, severity, needsActivation) => {
-    if (controller.current?.id !== id || !controller.current.admitted) return;
-    const status = { node, message: String(message).slice(0, 700), severity, needsActivation: needsActivation === true };
-    controller.current.status.set(node, status);
+    const record = active(id);
+    if (!record.controller.current.admitted) return;
+    const status = { id, node, message: desktopMessage(message).slice(0, 700), severity, needsActivation: needsActivation === true };
+    record.status.set(node, status);
     send(management, 'management:node-status', status);
   });
-  fromRuntime('preparation', (id, key, title, value) => {
-    if (controller.current?.id !== id || !controller.current.admitted) return;
-    controller.current.preparation = { key, title, ...value };
-    send(management, 'management:preparation', controller.current.preparation);
-    updateModel(key, value);
-  });
   fromRuntime('audio', (id, node, audio) => {
-    if (controller.current?.id !== id || !controller.current.admitted
-        || !controller.current.plan.graph.nodes.some(spec => spec.id === node && spec.type === 'AudioOutput')) return;
-    const item = { clip: ++audioSequence, node, audio };
-    audioItems.set(item.clip, item);
+    const record = active(id);
+    if (!record.controller.current.admitted
+        || !record.controller.current.plan.graph.nodes.some(spec => spec.id === node && spec.type === 'AudioOutput')) return;
+    const item = { id, graphId: record.graphId, clip: ++audioSequence, node, audio };
+    record.audio.set(item.clip, item);
     send(management, 'management:audio', item);
   });
-  fromRuntime('model-progress', (key, progress) => {
-    if (modelOperation?.key === key && modelOperation.action === 'modelPrepare') updateModel(key, progress);
+  ipcMain.on('runtime:model-progress', (event, token, progress) => {
+    const slot = source(event);
+    if (slot?.download === '/model-asset/' + token) slot.progress(progress);
   });
-  fromIndicator('stop', () => { if (controller.current) toggle(); });
-  fromIndicator('dismiss', () => controller.update({ error: '' }));
+  fromIndicator('stop', id => { void controllerFor(id)?.toggle(); });
+  fromIndicator('dismiss', graphId => {
+    const controller = executions.graphs.get(graphId)?.controller;
+    if (controller && !controller.current) controller.update({ error: '' });
+  });
 }
 
 app.on('window-all-closed', () => {});
 app.on('before-quit', async event => {
-  if (shutDown || !controller) return;
+  if (shutDown || !executions) return;
   event.preventDefault();
   if (quitting) return;
   quitting = true;
@@ -540,7 +578,7 @@ app.on('before-quit', async event => {
   indicator?.hide();
   let deadline;
   const runtimeCleanup = Promise.race([
-    Promise.allSettled([controller.cancel(), run('modelCancel')]),
+    Promise.allSettled([executions.quit(), ...Array.from(models.operations.keys(), key => models.request('modelCancel', key))]),
     new Promise(resolve => { deadline = setTimeout(resolve, 3000); }),
   ]).finally(() => clearTimeout(deadline));
   await Promise.all([runtimeCleanup, mac && target.closeGracefully()]);
@@ -563,26 +601,26 @@ else {
     const helper = mac ? [join(dirname(process.execPath), 'focused-text'), []]
       : ['/usr/bin/python3', ['-u', join(import.meta.dirname, 'x11-accessibility.py')]];
     target = new FocusedTarget(...helper, {
-      onFailure: (id, error) => { void controller.cancel(error, id); },
-      onSelection: (...args) => controller.selection(...args),
-      onShortcut: shortcutReleased,
+      onFailure: (id, error) => { void controllerFor(id)?.cancel(error, id); },
+      onSelection: (id, ...args) => controllerFor(id)?.selection(id, ...args),
+      onShortcut: (key, context) => { if (!quitting) shortcuts.release(key, context); },
       onLost: error => {
-        if (controller.current) controller.selection(controller.current.id, undefined, error);
-        if (!registeredShortcut || quitting) return;
-        registeredShortcut = undefined;
-        shortcutError = 'The shortcut was released. Save the shortcut again in Settings.';
-        controller.update({ error: shortcutError });
+        for (const { id, controller } of executions.active.values()) controller.selection(id, undefined, error);
+        shortcuts.lost();
+        publish();
       },
     });
-    target.connect();
-    controller = new DesktopSession({ platform: process.platform, target, run, focusPollMs: mac ? 0 : 350,
+    shortcuts = new GraphShortcuts(library, target, id => { if (!deleting.has(id)) void executions.toggle(id); });
+    executions = new DesktopExecutions(library, {
+      platform: process.platform, target, run, focusPollMs: mac ? 0 : 350,
+      checkModels: keys => models.check(keys),
       onChange: updateSession, onFloatingDisplay: showFloatingDisplay,
-      onSelection: update => send(runtime, 'runtime:selection', update), onDisplay: item => {
-      displayItems.set(JSON.stringify([item.node, item.port]), item);
-      send(management, 'management:display', item);
-    } });
+      onSelection: update => send(active(update.id)?.runtime?.window, 'runtime:selection', update),
+      onDisplay: item => send(management, 'management:display', item),
+    });
+    target.connect();
     bindIPC();
-    createRuntime();
+    primary = createRuntime();
     indicator = makeWindow('indicator', {
       ...(mac && { type: 'panel' }), frame: false, focusable: false, alwaysOnTop: true, skipTaskbar: true, resizable: false,
     });
@@ -596,11 +634,7 @@ else {
         if (!quitting) tray.popUpContextMenu(trayMenu);
       });
     }
-    try { await registerShortcut(library.value.shortcut); }
-    catch (error) {
-      shortcutError = error.message;
-      controller.update({ error: shortcutError });
-    }
+    await shortcuts.restore();
     publish();
     management.show();
     if (process.env.MAT_GRAPH_SOCKET) {

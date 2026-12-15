@@ -129,7 +129,7 @@ test('CLI discovers host contracts, checks and edits portable files without an a
   const report = await cli('write', 'desktop', example, file);
   assert.deepEqual(report.warnings, []);
   assert.equal(report.execution.liveError, null);
-  assert.match(report.execution.dictationError, /focused/);
+  assert.equal(report.execution.dictationError, null);
   assert.equal(report.nodes.find(n => n.id === 'held').outputs.value.delivery, 'event');
   assert.equal(report.models.length, 2);
   assert.deepEqual(read(file), read(example));
@@ -198,6 +198,8 @@ test('CLI and initialized SDK client share desktop persistence, revision conflic
   assert.deepEqual(await call('validate_graph', { graph }), await cli('live', 'validate', example));
   const saved = await cli('live', 'create', 'Proofreader', example);
   const { id, revision } = saved;
+  library.shortcut(id, 'Control+Shift+P');
+  const bindings = structuredClone(library.value.shortcuts);
   assert.deepEqual((await call('get_graph', { id })).graph, assertGraph(graph));
   assert.deepEqual((await call('list_graphs')).graphs.at(-1), saved);
   graph.nodes.at(-1).settings.title = 'Review';
@@ -228,6 +230,7 @@ test('CLI and initialized SDK client share desktop persistence, revision conflic
   const reopened = new DesktopLibrary(path);
   assert.deepEqual(reopened.value, library.value);
   assert.equal(reopened.value.selected, selected);
+  assert.deepEqual(reopened.value.shortcuts, bindings);
   assert.deepEqual(reopened.lookup(id), { ...last, graph: read(example) });
   await new Promise(resolve => server.close(resolve));
   await assert.rejects(call('list_graphs'), /Desktop app unavailable/);

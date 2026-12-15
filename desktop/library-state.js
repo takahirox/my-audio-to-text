@@ -3,15 +3,15 @@ import { assertSubgraphUpdate, importGraphBundle } from '../extension/graph-libr
 
 // Synchronous storage adapters let each host commit a library update atomically.
 export class GraphLibraryState {
-  constructor(read, persist, initial = { shortcut: 'Control+Alt+Shift+D' }) {
+  constructor(read, persist, initial = {}, version = 1) {
     this.persist = persist;
     const value = read();
     if (value === null) {
       const entry = this.entry('Japanese voice typing', defaultDesktopGraph());
-      this.write({ version: 1, ...initial, selected: entry.id, graphs: [entry] });
+      const settings = typeof initial === 'function' ? initial(entry.id) : initial;
+      this.write({ version, ...settings, selected: entry.id, graphs: [entry] });
     } else {
-      if (value?.version !== 1 || !Array.isArray(value.graphs)
-          || ('shortcut' in initial && typeof value.shortcut !== 'string')
+      if (value?.version !== version || !Array.isArray(value.graphs)
           || !value.graphs.some(entry => entry.id === value.selected)) {
         throw Error('Graph Library has an unsupported format. The original data was preserved.');
       }

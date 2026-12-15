@@ -117,8 +117,8 @@ def main():
     for pattern in ("*-assets.json", "*-cache.js"):
         for file in sorted((ROOT / "extension").glob(pattern)):
             copy(file, app_root / "extension" / file.name)
-    model_sources = subprocess.check_output(["node", "scripts/desktop-model-sources.mjs"], cwd=ROOT)
-    (app_root / "desktop/model-sources.json").write_bytes(model_sources)
+    files = subprocess.check_output(["node", "scripts/desktop-model-sources.mjs", "--files"], cwd=ROOT)
+    (app_root / "desktop/model-sources.json").write_bytes(files)
     inventory(app_root)
     (app_root / "package.json").write_text(json.dumps({
         "name": APP, "productName": "My Audio to Text", "version": "0.1.0",

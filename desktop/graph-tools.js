@@ -2,12 +2,11 @@ import { desktopNodeTypes, planGraph } from './graph.js';
 import { callGraphTool } from '../extension/graph-tools.js';
 
 export const desktopHost = {
-  name: 'desktop', types: desktopNodeTypes, modes: ['Live', 'dictation (shortcut or tray)'],
+  name: 'desktop', types: desktopNodeTypes, modes: ['Run graphs', 'global shortcut or tray'],
   execution(graph) {
-    function errorFor(mode) {
-      try { planGraph(graph, mode); return null; } catch (error) { return error.message; }
-    }
-    return { liveError: errorFor('live'), dictationError: errorFor('dictation') };
+    let error = null;
+    try { planGraph(graph, 'desktop'); } catch (failure) { error = failure.message; }
+    return { liveError: error, dictationError: error };
   },
 };
 
