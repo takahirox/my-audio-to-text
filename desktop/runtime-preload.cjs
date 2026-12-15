@@ -29,6 +29,5 @@ contextBridge.exposeInMainWorld('runtimeHost', {
   status: (...args) => ipcRenderer.send('runtime:status', ...args),
   actions: (...args) => ipcRenderer.send('runtime:actions', ...args),
   audio: (...args) => ipcRenderer.send('runtime:audio', ...args),
-  preparation: (...args) => ipcRenderer.send('runtime:preparation', ...args),
   modelProgress: (...args) => ipcRenderer.send('runtime:model-progress', ...args),
 });

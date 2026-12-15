@@ -42,6 +42,17 @@ test('MV3 toolbar invocation leaves parked and incomplete focused outputs unauth
 });
 
 test('MV3 concurrent tab/mic capture, separate models/displays, branch end, Stop, Cancel and repeat', async ({ graphExtension: f }) => {
+  // This fixture measures synthetic tracks in the Live page. Put the
+  // production capture source there for this test. The real offscreen port
+  // and toolbar authorization are exercised in shared-tab-capture.spec.js.
+  await writeFile(path.join(f.root, 'extension', 'tab-source.js'), `
+    import { CapturedTabSource } from './tab-capture-source.js';
+    export class ExtensionTab extends CapturedTabSource {
+      constructor(tabId, audio, ended) {
+        super(tabId, audio, ended, () => chrome.tabCapture.getMediaStreamId({ targetTabId: tabId }));
+      }
+    }
+  `);
   for (const [file, label] of [['moonshine-small-ja-worker.js', 'remote'], ['moonshine-medium-worker.js', 'local']]) await writeFile(path.join(f.root, 'web', file), moonshineWorkerFixture({partial: label, final: label}));
   await f.context.addInitScript(() => {
     window.captureStreams = []; window.mediaRequests = [];

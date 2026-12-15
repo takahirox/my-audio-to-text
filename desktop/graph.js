@@ -15,6 +15,12 @@ const modelHelp = [
   ['Auto Save prepares the same shared 3.112 GB cache', 'Prepare the shared 3.112 GB cache in Models'],
   ['Auto Save prepares pinned weights; Live downloads missing files before enabling Start.', 'Prepare pinned weights in Models. Live verifies required files before processing.'],
 ];
+if (!globalThis.AndroidHost) modelHelp.push(
+  ['Live → Graph Actions', 'Run graphs → Graph Actions'],
+  ['tabbed Live view', 'tabbed output view'],
+  ['Live initializes', 'Start initializes'],
+  ['Live verifies', 'Start verifies'],
+);
 const sharedTypes = Object.fromEntries(Object.entries(NODE_TYPES)
   .map(([type, definition]) => {
     const help = modelHelp.reduce((text, [from, to]) => text?.replace(from, to), definition.help);
@@ -26,7 +32,7 @@ export const desktopNodeTypes = Object.freeze({
   [PLAYBACK_AUDIO]: { ...sharedTypes[PLAYBACK_AUDIO], help: 'Captures system playback on macOS or the default output monitor on Linux X11 when you start the graph.' },
   [MICROPHONE]: { ...sharedTypes[MICROPHONE], help: 'Captures the default system microphone after an intentional Start.' },
   [FOCUSED_OUTPUT]: { ...sharedTypes[FOCUSED_OUTPUT], label: 'Focused application text output',
-    help: 'Insert each nonempty TEXT delivery into the field focused at delivery. The default graph connects ASR final. Use the global shortcut or tray to start.' },
+    help: 'Insert each nonempty TEXT delivery into the field focused at delivery. The default graph connects ASR final. Use a shortcut or the tray to keep the external field focused.' },
 });
 
 export function defaultDesktopGraph() {
@@ -56,9 +62,6 @@ export function planGraph(value, mode, definitions = []) {
   const microphone = byType(MICROPHONE).length > 0;
   const playback = byType(PLAYBACK_AUDIO).length > 0;
   const selectedText = byType(SELECTED_TEXT).length > 0;
-  if (mode === 'dictation' && !focused && !(selectedText && (byType('Display').length || byType('FloatingDisplay').length))) {
-    throw Error('Choose a saved graph with a connected focused application output or a Selected Text graph with a display in Graph Library.');
-  }
   if (mode === 'keyboard' && playback) throw Error('Start a Playback Audio graph from Live in the Android app.');
   if (mode === 'live' && focused) throw Error('Start this graph from the global shortcut or tray.');
   if (!graph.nodes.length) throw Error('No executable path. Connect a source through complete processors to an output destination.');

@@ -1,3 +1,4 @@
+import { latestView } from './execution-view.js';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -37,13 +38,13 @@ function modelGraph(type, settings = {}) {
   ]);
 }
 
-const get = page => page.evaluate(() => window.desktop.get());
+const get = page => latestView(page);
 const phase = async (page, expected) => {
   await expect.poll(async () => (await get(page)).session.phase).toBe(expected);
 };
 const addLive = async (page, name, graph) => {
   const entry = await page.evaluate(({ name, graph }) => window.desktop.add(name, graph), { name, graph });
-  await page.getByRole('button', { name: 'Live', exact: true }).click();
+  await page.getByRole('button', { name: 'Run graphs', exact: true }).click();
   await page.locator('#live-graph').selectOption(entry.id);
   return entry;
 };
@@ -93,7 +94,7 @@ test('packaged desktop publishes CLI and MCP saves to the same Graph Library', {
   const { library, session } = await get(page);
   assert.equal(session.phase, 'idle');
   assert.equal(library.selected, before.selected);
-  assert.equal(library.shortcut, before.shortcut);
+  assert.deepEqual(library.shortcuts, before.shortcuts);
   assert.notEqual(updated.revision, saved.revision);
   for (const entry of [updated, created]) {
     assert.deepEqual(library.graphs.find(item => item.id === entry.id), { ...entry, graph: proposal });
@@ -130,7 +131,7 @@ test('packaged desktop extracts a Subgraph and runs Button, Hold and structured 
   assert.equal(definitions.filter(candidate => candidate.kind === 'subgraph').length, 1);
 
   await page.getByRole('button', { name: 'Back to graphs' }).click();
-  await page.getByRole('button', { name: 'Live', exact: true }).click();
+  await page.getByRole('button', { name: 'Run graphs', exact: true }).click();
   await page.locator('#live-graph').selectOption(entry.id);
   await page.getByRole('button', { name: 'Start', exact: true }).click();
   await phase(page, 'running');
@@ -256,7 +257,8 @@ test('packaged desktop constructs each AI Node and loads each production Worker 
       const requirements = graphModelRequirements(description);
       const manifests = await Promise.all(requirements.map(item => item.manifest()));
       const pinned = manifests.every((manifest, index) => manifest.files.every(file =>
-        allowlist[requirements[index].key][file.sourceURL] === file.bytes));
+        allowlist[requirements[index].key].some(pin =>
+          pin.sourceURL === file.sourceURL && pin.url === file.url && pin.bytes === file.bytes)));
       const result = await new Promise((resolve, reject) => {
         const worker = new Worker('/web/' + model.worker + '.js', { type: 'module' });
         const timer = setTimeout(() => finish(reject, Error('Worker did not reach its load boundary')), 15000);
@@ -337,7 +339,7 @@ test('packaged desktop delivers deterministic inference through Live Display, Au
       const view = await get(page);
       assert.equal(view.session.error, '');
     } finally {
-      if ((await get(page)).session.phase !== 'idle') await page.evaluate(() => window.desktop.cancel());
+      if ((await get(page)).session.phase !== 'idle') await page.evaluate(async () => window.desktop.cancel((await window.desktop.get()).executions.at(-1).session.id));
     }
   });
 });
@@ -393,7 +395,6 @@ async function shortcutInference(app, page, runtime, models) {
     };
   });
   const shortcut = 'Control+Alt+Shift+F8';
-  await page.evaluate(value => window.desktop.shortcut(value), shortcut);
   return {
     start: () => app.evaluate((_electron, shortcut) => globalThis.releaseTestShortcut(shortcut), shortcut),
     fail: worker => runtime.evaluate(key => window.moonshineWorkers[key].postMessage({ type: 'fixture-error' }), worker),
@@ -463,7 +464,7 @@ test('packaged desktop dictation shows separate displays, then clears them and r
   dictation.edges.push(edge('speech', 'final', 'confirmed', 'text'));
   await page.evaluate(async graph => {
     const entry = await window.desktop.add('Dictation displays', graph);
-    await window.desktop.select(entry.id);
+    await window.desktop.shortcut(entry.id, 'Control+Alt+Shift+F8');
   }, dictation);
   await shortcut.start();
   await phase(page, 'running');
@@ -503,9 +504,9 @@ test('packaged desktop releases capture after the last ASR route fails and keeps
   ]);
   await page.evaluate(async mixed => {
     const entry = await window.desktop.add('Mixed dictation and action', mixed);
-    await window.desktop.select(entry.id);
+    await window.desktop.shortcut(entry.id, 'Control+Alt+Shift+F8');
   }, mixed);
-  await page.getByRole('button', { name: 'Live', exact: true }).click();
+  await page.getByRole('button', { name: 'Run graphs', exact: true }).click();
   await shortcut.start();
   await phase(page, 'running');
   const action = page.getByRole('button', { name: 'Insert text' });
@@ -573,7 +574,7 @@ test('packaged model preparation rejects foreign requests, cancels, retries and 
   const active = 'if-condition', other = 'moonshine-small-ja';
   const [source, otherSource] = await runtime.evaluate(async ({ active, other }) => {
     const allowlist = await (await fetch('/desktop/model-sources.json')).json();
-    return [Object.keys(allowlist[active])[0], Object.keys(allowlist[other])[0]];
+    return [allowlist[active][0].sourceURL, allowlist[other][0].sourceURL];
   }, { active, other });
   await app.evaluate((_electron, pinned) => {
     globalThis.desktopTestFetches = [];
@@ -591,15 +592,21 @@ test('packaged model preparation rejects foreign requests, cancels, retries and 
       }));
     };
   }, source);
+  const transfer = page.context().waitForEvent('request', req => req.url().includes('/model-asset/'));
   const preparing = page.evaluate(key => window.desktop.model('modelPrepare', key), active);
   await expect.poll(() => app.evaluate(() => globalThis.desktopTestFetches.length)).toBe(1);
-  const tryAsset = (page, source) => page.evaluate(async source => {
-    const url = '/model-asset?source=' + encodeURIComponent(source);
+  const request = await transfer;
+  const route = new URL(request.url()).pathname;
+  const tryAsset = (page, source) => page.evaluate(async ({ route, source }) => {
+    const url = route + '?source=' + encodeURIComponent(source);
     return fetch(url, { signal: AbortSignal.timeout(2000) }).then(response => response.status).catch(error => error.name);
-  }, source);
-  assert.equal(await tryAsset(runtime, otherSource), 404);
-  assert.equal(await tryAsset(runtime, source + '?modified=true'), 404);
-  assert.notEqual(await tryAsset(page, source), 'TimeoutError');
+  }, { route, source });
+  const owner = request.frame().page();
+  assert.notEqual(owner, runtime);
+  assert.equal(await tryAsset(owner, otherSource), 404);
+  assert.equal(await tryAsset(owner, source + '?modified=true'), 404);
+  assert.equal(await tryAsset(runtime, source), 'TypeError');
+  assert.equal(await tryAsset(page, source), 'TypeError');
   assert.equal(await app.evaluate(() => globalThis.desktopTestFetches.length), 1);
   await page.evaluate(key => window.desktop.model('modelCancel', key), active);
   assert.equal((await preparing).state, 'Canceled');
@@ -631,6 +638,63 @@ test('packaged Kokoro Worker initializes Open JTalk from its prepared Japanese v
   await runtime.evaluate(() => window.kokoroWorker.terminate());
 });
 
+async function holdCache(runtime, key) {
+  await runtime.evaluate(async key => {
+    const { desktopModels } = await import('/desktop/models.js');
+    const { files } = await desktopModels.find(model => model.key === key).manifest();
+    const name = 'model-assets:' + files[0].url;
+    await new Promise(resolve => navigator.locks.request(name, () => new Promise(release => {
+      window.releaseInspection = release;
+      resolve();
+    })));
+  }, key);
+}
+
+test('Models can retry cache inspection and preparation after its cache renderer crashes', { timeout: 60000 }, async t => {
+  const { app, page, runtime } = await launch(t);
+  // Hold the model request open so the real download stays in progress without using the network.
+  await app.evaluate(() => {
+    globalThis.fetch = async (_url, { signal }) => new Promise((_, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    });
+  });
+  await holdCache(runtime, japaneseAsr.key);
+  const primary = await app.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows().find(win => win.webContents.getURL().endsWith('/runtime.html')).id);
+  const crashRuntime = () => app.evaluate(({ BrowserWindow }, primary) => {
+    const cache = BrowserWindow.getAllWindows().find(win => win.id !== primary && win.webContents.getURL().endsWith('/runtime.html'));
+    cache.webContents.forcefullyCrashRenderer();
+  }, primary);
+  const status = page.locator('#model-status');
+  const prepare = page.locator('#prepare');
+  await page.getByRole('button', { name: 'Models' }).click();
+  await expect.poll(() => runtime.evaluate(async () => (await navigator.locks.query()).pending
+    .some(lock => lock.name.startsWith('model-assets:')))).toBe(true);
+  await expect(status).toHaveText('Checking cache…');
+  await expect(prepare).toBeDisabled();
+  await crashRuntime();
+  await expect(status).toHaveText('Error');
+  await expect(page.locator('#model-error')).toContainText('runtime closed unexpectedly');
+  await expect(prepare).toHaveText('Retry');
+  await runtime.evaluate(() => window.releaseInspection());
+  await prepare.click();
+  await expect(status).toHaveText('Not downloaded');
+  await expect(page.locator('#model-error')).toBeEmpty();
+  await expect(page.locator('#errors')).toBeEmpty();
+  await expect(prepare).toHaveText('Prepare');
+  await prepare.click();
+  await expect(status).toHaveText('Downloading');
+  await crashRuntime();
+  await expect(status).toHaveText('Error');
+  await expect(page.locator('#model-error')).toContainText('runtime closed unexpectedly');
+  await expect(prepare).toHaveText('Retry');
+  await expect(prepare).toBeEnabled();
+  await prepare.click();
+  await expect(status).toHaveText('Downloading');
+  await page.locator('#cancel-download').click();
+  await expect(status).toHaveText('Canceled');
+});
+
 test('packaged Models inspect the selected cache after switching during a check', { timeout: 30000 }, async t => {
   const { app, page, runtime } = await launch(t);
   const key = 'kokoro:af_heart';
@@ -638,24 +702,14 @@ test('packaged Models inspect the selected cache after switching during a check'
     key, worker: 'kokoro', script: '', manifest: 'kokoro',
     graph: modelGraph('Kokoro', { voice: 'af_heart' }),
   }]);
-  await runtime.evaluate(() => {
-    const open = CacheStorage.prototype.open;
-    CacheStorage.prototype.open = function (name) {
-      return new Promise(resolve => {
-        window.releaseInspection = () => {
-          CacheStorage.prototype.open = open;
-          resolve(open.call(this, name));
-        };
-      });
-    };
-  });
+  await holdCache(runtime, 'moonshine-small-ja');
   const status = page.locator('#model-status');
   await page.getByRole('button', { name: 'Models', exact: true }).click();
-  await runtime.waitForFunction(() => Boolean(window.releaseInspection));
   await expect(status).toHaveText('Checking cache…');
   await page.getByLabel('Model', { exact: true }).selectOption(key);
-  await expect(status).toHaveText('Unchecked');
+  await expect(status).toHaveText('Ready');
   await runtime.evaluate(() => window.releaseInspection());
+  await expect.poll(async () => (await get(page)).models['moonshine-small-ja'].state).toBe('Not downloaded');
   await expect(status).toHaveText('Ready');
   await expect(page.locator('#delete-model')).toBeEnabled();
 });
@@ -706,8 +760,8 @@ test('packaged desktop runs prepared CPU and WebGPU models offline and saves rea
   const item = node => expect.poll(async () => (await get(page)).items.find(item => item.node === node)?.item, { timeout: 120000 });
   await item('decision').toBe('What time does the meeting begin?');
   await item('result').toMatch(/\S/);
-  await assert.rejects(status('modelDelete', 'if-condition'), /Stop the active session/);
-  await assert.rejects(status('modelDelete', 'meeting-summary-lfm2'), /Stop the active session/);
+  await assert.rejects(status('modelDelete', 'if-condition'), /before deleting files/);
+  await assert.rejects(status('modelDelete', 'meeting-summary-lfm2'), /before deleting files/);
   await page.getByRole('button', { name: 'Stop', exact: true }).click();
   await phase(page, 'idle');
   await runtime.evaluate(() => {
@@ -749,4 +803,575 @@ test('packaged desktop runs prepared CPU and WebGPU models offline and saves rea
   assert.equal((await status('modelStatus', 'meeting-summary-lfm2')).state, 'Ready');
   assert.equal((await status('modelDelete', 'if-condition')).state, 'Not downloaded');
   assert.equal((await status('modelStatus', 'kokoro:af_heart')).state, 'Ready');
+});
+
+async function formatterGraphs(t) {
+  const { page } = await launch(t);
+  const entries = [];
+  for (const name of ['Alpha', 'Beta']) {
+    const value = graph([
+      spec('Text', 'literal', { value: name }), spec('TextFormatter', 'format', {}, 300),
+      spec('Display', 'output', {}, 600),
+    ], [edge('literal', 'value', 'format', 'input1'), edge('format', 'text', 'output', 'input1')]);
+    entries.push(await page.evaluate(({ name, value }) => window.desktop.add(name, value), { name, value }));
+  }
+  const edit = async entry => {
+    await page.getByRole('article', { name: entry.name }).getByRole('button', { name: 'Edit' }).click();
+    await page.getByRole('button', { name: 'Select format', exact: true }).click();
+    return page.getByRole('textbox', { name: 'format template' });
+  };
+  return { page, alpha: entries[0], beta: entries[1], edit };
+}
+
+test('desktop Start ignores an invalid draft in a running peer', { timeout: 30000 }, async t => {
+  const { page, alpha, beta, edit } = await formatterGraphs(t);
+  await page.evaluate(id => window.desktop.startLive(id), alpha.id);
+  await phase(page, 'running');
+  await (await edit(alpha)).fill('{99}');
+  await expect(page.locator('#graph-state')).toHaveText('Save failed');
+  await page.getByRole('button', { name: 'Run graphs' }).click();
+  await page.locator('#live-graph').selectOption(beta.id);
+  await page.locator('#start-live').click();
+  await expect(page.getByRole('tabpanel')).toHaveText('Beta');
+  await expect(page.locator('#live-sessions button')).toHaveText(['Alpha · running', 'Beta · running']);
+  await expect(page.locator('#graph-state')).toHaveText('Save failed');
+});
+
+test('desktop Start keeps the clicked graph while its draft saves and the picker changes', { timeout: 30000 }, async t => {
+  const { page, alpha, beta, edit } = await formatterGraphs(t);
+  const template = await edit(beta);
+  // Switch before the save IPC can resolve, without relying on timer delays.
+  await template.evaluate((control, { alpha, beta }) => {
+    control.value = 'Updated {1}';
+    control.dispatchEvent(new Event('input', { bubbles: true }));
+    document.querySelector('nav [data-page="live"]').click();
+    const picker = document.getElementById('live-graph');
+    picker.value = beta;
+    picker.dispatchEvent(new Event('change'));
+    document.getElementById('start-live').click();
+    picker.value = alpha;
+    picker.dispatchEvent(new Event('change'));
+  }, { alpha: alpha.id, beta: beta.id });
+  await phase(page, 'running');
+  assert.deepEqual((await get(page)).executions.map(run => run.graphId), [beta.id]);
+  await expect(page.getByRole('tabpanel')).toHaveText('Updated Beta');
+});
+
+test('desktop Display keeps a text selection across peer Start and Stop', { timeout: 30000 }, async t => {
+  const { page, alpha, beta } = await formatterGraphs(t);
+  await page.getByRole('article', { name: alpha.name }).getByRole('button', { name: 'Launch' }).click();
+  await page.locator('#start-live').click();
+  await expect(page.locator('#live-state')).toHaveText('Running');
+  const panel = page.getByRole('tabpanel');
+  await expect(panel).toHaveText('Alpha');
+  await panel.evaluate(element => getSelection().selectAllChildren(element));
+  const selection = () => page.evaluate(() => getSelection().toString());
+  assert.equal(await selection(), 'Alpha');
+  await page.evaluate(id => window.desktop.startLive(id), beta.id);
+  const peer = page.locator('#live-sessions button').filter({ hasText: 'Beta' });
+  await expect(peer).toHaveText('Beta · running');
+  assert.equal(await selection(), 'Alpha');
+  const execution = (await get(page)).executions.find(run => run.graphId === beta.id);
+  await page.evaluate(id => window.desktop.stop(id), execution.session.id);
+  await expect(peer).toHaveCount(0);
+  assert.equal(await selection(), 'Alpha');
+});
+
+test('packaged Live keeps same-ID Actions and displays separate and edits two native shortcuts', { timeout: 30000 }, async t => {
+  const { app, page } = await launch(t);
+  const entries = [];
+  for (const name of ['Alpha', 'Beta']) {
+    const value = graph([
+      spec('Text', 'literal', { value: name }), spec('Button', 'action', { label: 'Show ' + name }),
+      spec('Hold', 'held'), spec('Display', 'output'), spec('FloatingDisplay', 'preview'),
+    ], [edge('literal', 'value', 'held', 'input'), edge('action', 'trigger', 'held', 'trigger'),
+      edge('held', 'value', 'output', 'input1'), edge('held', 'value', 'preview', 'text')]);
+    const entry = await page.evaluate(({ name, value }) => window.desktop.add(name, value), { name, value });
+    entries.push(entry);
+    const row = page.getByRole('article', { name, exact: true });
+    const key = 'Control+Alt+Shift+' + (name === 'Alpha' ? 'F6' : 'F7');
+    const save = async value => {
+      await row.getByRole('textbox').fill(value);
+      await row.getByRole('button', { name: 'Save shortcut' }).click();
+    };
+    await save(key);
+    await expect(row.getByRole('button', { name: 'Remove shortcut' })).toBeVisible();
+    if (name === 'Beta') {
+      await save('Control+Alt+Shift+F6');
+      await expect(row.getByRole('alert')).toContainText('Already assigned');
+      assert.equal((await get(page)).library.shortcuts[entry.id], key);
+    }
+  }
+  await expect(page.locator('nav button, h2').filter({ hasText: /^Live$/ })).toHaveCount(0);
+  await expect(page.locator('nav [data-page="live"]')).toHaveText('Run graphs');
+  await page.getByRole('article', { name: 'Alpha' }).getByRole('button', { name: 'Launch' }).click();
+  await expect(page.getByRole('heading', { name: 'Alpha' })).toBeVisible();
+  assert.equal((await get(page)).executions.length, 0);
+  for (const entry of entries) {
+    await page.locator('#live-graph').selectOption(entry.id);
+    await expect(page.locator('#live-title')).toHaveText(entry.name);
+    await expect(page).toHaveTitle(entry.name + ' · My Audio to Text');
+    await page.getByRole('button', { name: 'Start', exact: true }).click();
+    await expect(page.locator('#live-state')).toHaveText('Running');
+    await expect(page.getByRole('tabpanel')).toBeEmpty();
+    await page.getByRole('button', { name: 'Show ' + entry.name }).click();
+    await expect(page.getByRole('tabpanel')).toHaveText(entry.name);
+  }
+  const floating = () => app.windows().filter(win => win.url().endsWith('/floating-display.html'));
+  await expect.poll(() => floating().length).toBe(2);
+  await expect(page.locator('#live-sessions button')).toHaveCount(2);
+  const indicator = app.windows().find(win => win.url().endsWith('/indicator.html'));
+  await expect(indicator.locator('.activity')).toHaveCount(2);
+  await page.locator('#live-sessions').getByText(/Alpha/).click();
+  await expect(page.getByRole('tabpanel')).toHaveText('Alpha');
+  await page.locator('#cancel-live').click();
+  await expect.poll(() => floating().length).toBe(1);
+  await expect(floating()[0].locator('#text')).toHaveText('Beta');
+  await expect(floating()[0]).toHaveTitle('Beta · Floating Display');
+  await page.locator('#live-sessions').getByText(/Beta/).click();
+  await expect(page.getByRole('tabpanel')).toHaveText('Beta');
+  await page.locator('#stop-live').click();
+  await expect.poll(() => floating().length).toBe(0);
+  await page.getByRole('button', { name: 'Graph Library' }).click();
+  await page.getByRole('article', { name: 'Alpha' }).getByRole('button', { name: 'Remove shortcut' }).click();
+  await expect.poll(async () => (await get(page)).library.shortcuts[entries[0].id]).toBeUndefined();
+  assert.equal((await get(page)).library.shortcuts[entries[1].id], 'Control+Alt+Shift+F7');
+});
+
+test('Selected Text translation survives shortcut dictation and updates after its Stop drain', { timeout: 45000 }, async t => {
+  const { app, page, runtime } = await launch(t);
+  const translation = graph([
+    spec('SelectedText', 'selection'), spec('Text', 'from', { value: 'en' }), spec('Text', 'to', { value: 'ja' }),
+    spec('TranslateGemma4B', 'translate'), spec('FloatingDisplay', 'floating-display'),
+  ], [edge('selection', 'text', 'translate', 'text'), edge('from', 'value', 'translate', 'source_lang'),
+    edge('to', 'value', 'translate', 'target_lang'), edge('translate', 'text', 'floating-display', 'text')]);
+  const gemma = { key: 'translategemma', manifest: 'translategemma', worker: 'translategemma', graph: translation,
+    script: `self.onmessage = ({data: {type, id, text}}) => {
+      if (type === 'load') postMessage({type: 'ready', id});
+      if (type === 'translate') postMessage({type: 'result', id, texts: ['Translated ' + text]});
+      if (type === 'drain') postMessage({type: 'drained', id});
+    };` };
+  await prepareInferenceFixtures(app, runtime, [gemma, japaneseAsr]);
+  await app.evaluate(({ app }) => {
+    const { createRequire, syncBuiltinESMExports } = process.getBuiltinModule('node:module');
+    const { FocusedTarget } = createRequire(app.getAppPath() + '/package.json')('./desktop/focused-target.js');
+    const original = FocusedTarget.prototype.request;
+    globalThis.keys = new Map();
+    globalThis.insertions = [];
+    FocusedTarget.prototype.request = function (action, id, value) {
+      if (action === 'shortcut-context') keys.set(id, key => this.onShortcut(key, value));
+      if (action === 'observe-selection') globalThis.selectText = text => this.onSelection(id, text);
+      if (action === 'insert') insertions.push(value);
+      if (['observe-selection', 'stop-selection', 'authorize', 'release', 'insert'].includes(action)) return Promise.resolve();
+      return original.call(this, action, id, value);
+    };
+    // The second renderer starts with synthetic microphone input, before
+    // any device can be opened. Both renderers use the packaged Pipeline.
+    const fs = process.getBuiltinModule('node:fs/promises');
+    const read = fs.readFile;
+    fs.readFile = async (path, ...args) => {
+      const bytes = await read(path, ...args);
+      if (path !== app.getAppPath() + '/desktop/runtime.js') return bytes;
+      return Buffer.from(bytes + `
+        Microphone.prototype.start = function () {
+          this.onCaptureChange(true);
+          this.onAudio(new Float32Array(1600).fill(.25));
+        };`);
+    };
+    syncBuiltinESMExports();
+  });
+  const first = await page.evaluate(graph => window.desktop.add('Translate', graph), translation);
+  const second = await page.evaluate(graph => window.desktop.add('Dictate', graph), defaultDesktopGraph());
+  const keys = ['Control+Alt+Shift+F6', 'Control+Alt+Shift+F7'];
+  for (const [index, entry] of [first, second].entries()) {
+    await page.evaluate(([id, key]) => window.desktop.shortcut(id, key), [entry.id, keys[index]]);
+  }
+  const press = index => app.evaluate((_, [id, key]) => globalThis.keys.get(id)(key), [[first, second][index].id, keys[index]]);
+  const states = () => get(page).then(view => view.executions.map(run => run.session.phase));
+  const windows = () => app.windows().filter(win => win.url().endsWith('/floating-display.html'));
+  await press(0);
+  await expect.poll(states).toEqual(['running']);
+  await app.evaluate(() => globalThis.selectText('one'));
+  await expect.poll(() => windows().length).toBe(1);
+  const display = windows()[0].locator('#text');
+  await expect(display).toHaveText('Translated one');
+  await press(1);
+  await expect.poll(states).toEqual(['running', 'running']);
+  await expect.poll(() => windows().length).toBe(2);
+  await press(1);
+  await expect.poll(states).toEqual(['running', 'idle']);
+  assert.deepEqual(await app.evaluate(() => globalThis.insertions), ['confirmed fixture']);
+  await expect.poll(() => windows().length).toBe(1);
+  await expect(display).toHaveText('Translated one');
+  await app.evaluate(() => globalThis.selectText('two'));
+  await expect(display).toHaveText('Translated two');
+  await press(0);
+  await expect.poll(states).toEqual(['idle', 'idle']);
+  await expect.poll(() => windows().length).toBe(0);
+});
+
+test('overlapping model downloads enforce renderer ownership and cancel independently', { timeout: 30000 }, async t => {
+  const { app, page, runtime } = await launch(t);
+  await app.evaluate(() => {
+    globalThis.downloads = new Map();
+    globalThis.fetch = (url, { signal }) => new Promise((_, reject) => {
+      downloads.set(String(url), signal);
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    });
+  });
+  const entries = await page.evaluate(async graphs => {
+    const entries = [];
+    for (const [index, graph] of graphs.entries()) {
+      const entry = await window.desktop.add('Preparing ' + index, graph);
+      await window.desktop.startLive(entry.id);
+      entries.push(entry.id);
+    }
+    return entries;
+  }, [mediumAsr.graph, japaneseAsr.graph]);
+  const sessions = async () => (await get(page)).executions;
+  const count = () => app.evaluate(() => [...globalThis.downloads.values()].filter(signal => !signal.aborted).length);
+  await expect.poll(count).toBe(2);
+  const [a, b] = await sessions();
+  assert.deepEqual([a.graphId, b.graphId], entries);
+  assert.deepEqual([a.session.phase, b.session.phase], ['preparing', 'preparing']);
+  await assert.rejects(runtime.evaluate(id => window.runtimeHost.microphone(id), b.execution), /Untrusted or expired/);
+  await runtime.evaluate(id => window.runtimeHost.failure(id, 'wrong owner'), b.execution);
+  await assert.rejects(page.evaluate(() => window.desktop.model('modelDelete', 'moonshine-small-ja')), /before deleting files/);
+  await page.evaluate(id => window.desktop.cancel(id), a.execution);
+  await expect.poll(count).toBe(1);
+  await expect.poll(async () => (await sessions()).map(run => run.session.phase)).toEqual(['idle', 'preparing']);
+  await page.evaluate(id => window.desktop.cancel(id), b.execution);
+  await expect.poll(count).toBe(0);
+  await expect.poll(async () => (await sessions()).map(run => run.session.phase)).toEqual(['idle', 'idle']);
+});
+
+test('Live retains each graph’s generated audio when another graph reuses the same output ID', { timeout: 30000 }, async t => {
+  const { app, page, runtime } = await launch(t);
+  const model = { key: 'supertonic3:F1', manifest: 'supertonic3', worker: 'supertonic3', graph: modelGraph('Supertonic3'),
+    script: `self.onmessage = ({data: {type, id}}) => {
+      if (type === 'load') postMessage({type: 'ready', id});
+      if (type === 'generate') postMessage({type: 'result', id,
+        audio: {samples: new Float32Array(4410).fill(.25), sampleRate: 44100, channels: 1}});
+      if (type === 'drain') postMessage({type: 'drained', id});
+    };` };
+  await prepareInferenceFixtures(app, runtime, [model]);
+  const first = await addLive(page, 'First clip', model.graph);
+  const player = page.locator('#audio-outputs audio:visible');
+  await page.locator('#start-live').click();
+  await expect(player).toHaveCount(1);
+  const url = await player.getAttribute('src');
+  const second = await addLive(page, 'Second clip', model.graph);
+  await expect(player).toHaveCount(0);
+  await page.locator('#start-live').click();
+  await expect(player).toHaveCount(1);
+  assert.notEqual(await player.getAttribute('src'), url);
+  const owners = await page.evaluate(async () => (await window.desktop.audio()).map(({ graphId, node }) => [graphId, node]));
+  assert.deepEqual(owners, [[first.id, 'output'], [second.id, 'output']]);
+  await page.locator('#stop-live').click();
+  await expect(page.locator('#start-live')).toBeEnabled();
+  await page.locator('#live-graph').selectOption(first.id);
+  await expect(player).toHaveAttribute('src', url);
+  await expect(page.locator('#live-state')).toHaveText('Running');
+});
+
+const summary = { key: 'meeting-summary-qwen35', manifest: 'meeting-summary-qwen35',
+  worker: 'text-summary', script: textProcessingWorkerFixture, graph: modelGraph('TextProcessingQwen35') };
+const translation = { key: 'translategemma', manifest: 'translategemma', worker: 'translategemma',
+  graph: modelGraph('TranslateGemma4B'), script: `self.onmessage = ({data: {type, id, text}}) => {
+    if (type === 'load') postMessage({type: 'ready', id});
+    if (type === 'translate') postMessage({type: 'result', id, texts: [text + ' translated']});
+    if (type === 'drain') postMessage({type: 'drained', id});
+  };` };
+
+const voice = { key: 'kokoro:af_heart', worker: 'kokoro', manifest: 'kokoro',
+    graph: modelGraph('Kokoro', { voice: 'af_heart' }), script: `self.onmessage = ({data: {type, id}}) => {
+      if (type === 'load') postMessage({type: 'ready', id});
+      if (type === 'generate') postMessage({type: 'result', id,
+        audio: {samples: new Float32Array(4410).fill(.25), sampleRate: 44100, channels: 1}});
+      if (type === 'drain') postMessage({type: 'drained', id});
+    };` };
+
+async function controlledDownloads(t, missing = [translation, mediumAsr], ready = [summary]) {
+  const { app, page, runtime } = await launch(t);
+  const body = await prepareInferenceFixtures(app, runtime, [...ready, ...missing]);
+  const model = (action, key) => page.evaluate(([action, key]) => window.desktop.model(action, key), [action, key]);
+  for (const { key } of missing) assert.equal((await model('modelDelete', key)).state, 'Not downloaded');
+  await app.evaluate((_electron, body) => {
+    globalThis.transfers = [];
+    globalThis.fetch = async (url, { signal }) => {
+      const transfer = { url: String(url), signal };
+      transfers.push(transfer);
+      if (!globalThis.released) await new Promise((resolve, reject) => {
+        transfer.release = resolve;
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+      return new Response(globalThis.corrupt ? 'bad' : body);
+    };
+  }, body);
+  const release = (corrupt = false) => app.evaluate((_electron, corrupt) => {
+    globalThis.corrupt = corrupt;
+    globalThis.released = true;
+    for (const transfer of transfers) transfer.release?.();
+  }, corrupt);
+  const transfers = () => app.evaluate(() => transfers.map(({ url, signal }) => ({ url, aborted: signal.aborted })));
+  const run = async id => (await get(page)).executions.find(entry => entry.graphId === id);
+  const select = async key => {
+    await page.getByRole('button', { name: 'Models', exact: true }).click();
+    await page.locator('#model-picker').selectOption(key);
+  };
+  return { app, page, runtime, model, transfers, release, run, select };
+}
+
+const f1 = { key: 'supertonic3:F1', manifest: 'supertonic3', worker: 'supertonic3',
+  graph: modelGraph('Supertonic3', { voice: 'F1' }), script: voice.script };
+
+test('Models refreshes cached Supertonic F1 after M1 finishes without reselection', { timeout: 30000 }, async t => {
+  const { page, select, transfers, release } = await controlledDownloads(t, [], [f1]);
+  await select('supertonic3:M1');
+  await page.locator('#prepare').click();
+  await expect.poll(transfers).toHaveLength(1);
+  await page.locator('#model-picker').selectOption(f1.key);
+  await expect(page.locator('#model-conflict')).toContainText('supertonic3:M1');
+  await expect(page.locator('#prepare')).toBeEnabled();
+  await expect(page.locator('#delete-model')).toBeDisabled();
+  await release();
+  await expect.poll(async () => (await get(page)).models['supertonic3:M1'].state).toBe('Ready');
+  await expect(page.locator('#model-status')).toHaveText('Ready');
+  await expect(page.locator('#model-picker')).toHaveValue(f1.key);
+  await expect(page.locator('#delete-model')).toBeEnabled();
+  assert.equal((await transfers()).length, 1);
+});
+
+test('cached Supertonic F1 produces audio while only M1 is downloading', { timeout: 30000 }, async t => {
+  const { page, select, transfers, release, model } = await controlledDownloads(t, [], [f1]);
+  await addLive(page, 'Ready voice', f1.graph);
+  await select('supertonic3:M1');
+  await page.locator('#prepare').click();
+  await expect.poll(transfers).toHaveLength(1);
+  assert.match((await transfers())[0].url, /\/voice_styles\/M1\.json$/);
+  await page.getByRole('button', { name: 'Run graphs' }).click();
+  await page.locator('#start-live').click();
+  await expect(page.locator('#audio-outputs audio:visible')).toHaveCount(1);
+  await page.locator('#stop-live').click();
+  await phase(page, 'idle');
+  assert.equal((await get(page)).models['supertonic3:M1'].state, 'Downloading');
+  await assert.rejects(model('modelDelete', f1.key), /Wait for the operation/);
+  await release();
+  await expect.poll(async () => (await get(page)).models['supertonic3:M1'].state).toBe('Ready');
+  assert.equal((await transfers()).length, 1);
+});
+
+for (const outcome of ['Error', 'Canceled']) {
+  test(`Models can delete verified files after the first file is missing (${outcome})`, { timeout: 30000 }, async t => {
+    const { page, runtime, select, transfers, release } = await controlledDownloads(t, [], [translation]);
+    const evict = index => runtime.evaluate(async index => {
+      const { translateGemmaManifest } = await import('/extension/translategemma-cache.js');
+      const { MODEL_CACHE_NAME } = await import('/extension/model-asset-cache.js');
+      const { files } = await translateGemmaManifest();
+      const cache = await caches.open(MODEL_CACHE_NAME);
+      await cache.delete(files[index].url);
+      return files.slice(index + 1).reduce((bytes, file) => bytes + file.bytes, 0);
+    }, index);
+    const remaining = await evict(0);
+    const cached = async () => (await get(page)).models[translation.key].cachedBytes;
+    await select(translation.key);
+    await expect.poll(cached).toBe(remaining);
+    await page.locator('#prepare').click();
+    await expect.poll(transfers).toHaveLength(1);
+    if (outcome === 'Canceled') await page.locator('#cancel-download').click();
+    else await release(true);
+    await expect(page.locator('#model-status')).toHaveText(outcome);
+    await expect(page.locator('#prepare')).toHaveText('Retry');
+    await expect.poll(cached).toBe(remaining);
+    await expect(page.locator('#delete-model')).toBeEnabled();
+    await page.locator('#model-picker').selectOption(mediumAsr.key);
+    const afterEviction = await evict(1);
+    await page.locator('#model-picker').selectOption(translation.key);
+    await expect.poll(cached).toBe(afterEviction);
+    await page.locator('#delete-model').click();
+    await expect.poll(cached).toBe(0);
+    await expect(page.locator('#model-status')).toHaveText('Not downloaded');
+    await expect(page.locator('#delete-model')).toBeDisabled();
+    assert.equal((await transfers()).length, 1);
+  });
+}
+
+test('ready graph processes during Models and graph downloads, with independent controls and shared retry', {
+  timeout: 45000,
+}, async t => {
+  const { page, model, run, select, transfers, release } = await controlledDownloads(t);
+  const ready = await addLive(page, 'Ready graph', summary.graph);
+  const waiting = await addLive(page, 'Waiting graph', translation.graph);
+  const startReady = async () => {
+    await page.getByRole('button', { name: 'Run graphs' }).click();
+    await page.locator('#live-graph').selectOption(ready.id);
+    await page.locator('#start-live').click();
+    await expect(page.locator('#live-state')).toHaveText('Running');
+    await expect(page.getByRole('tabpanel')).toHaveText('Ready summary');
+  };
+  await select(translation.key);
+  await page.locator('#prepare').click();
+  await expect(page.locator('#model-status')).toHaveText('Downloading');
+  await expect.poll(transfers).toHaveLength(1);
+  await assert.rejects(model('modelDelete', translation.key), /Wait for the operation/);
+  await startReady();
+  await page.locator('#stop-live').click();
+  await expect.poll(async () => (await run(ready.id)).session.phase).toBe('idle');
+  await page.locator('#live-graph').selectOption(waiting.id);
+  await page.locator('#start-live').click();
+  await expect(page.locator('#preparation')).toContainText('Downloading');
+  await select(translation.key);
+  await page.locator('#cancel-download').click();
+  await expect(page.locator('#cancel-download')).toBeHidden();
+  await expect(page.locator('#model-status')).toHaveText('Downloading');
+  assert.deepEqual((await transfers()).map(item => item.aborted), [false]);
+  await startReady();
+
+  // A second manual request can start and be canceled while both graphs are active.
+  await select(mediumAsr.key);
+  await page.locator('#prepare').click();
+  await expect.poll(transfers).toHaveLength(2);
+  await page.locator('#model-picker').selectOption(translation.key);
+  await page.locator('#prepare').click();
+  await expect(page.locator('#cancel-download')).toBeVisible();
+  await page.locator('#model-picker').selectOption(mediumAsr.key);
+  await page.locator('#cancel-download').click();
+  await expect(page.locator('#model-status')).toHaveText('Canceled');
+  await expect.poll(async () => (await transfers()).map(item => item.aborted)).toEqual([false, true]);
+  await page.locator('#model-picker').selectOption(translation.key);
+  await release(true);
+  await expect(page.locator('#model-status')).toHaveText('Error');
+  await expect.poll(async () => (await run(waiting.id)).session.error).toMatch(/Incomplete asset/);
+  await expect(page.locator('#prepare')).toHaveText('Retry');
+  await release();
+  await page.locator('#prepare').click();
+  await expect(page.locator('#model-status')).toHaveText('Ready');
+  assert.equal((await run(ready.id)).session.phase, 'running');
+  await page.getByRole('button', { name: 'Run graphs' }).click();
+  await page.locator('#live-graph').selectOption(waiting.id);
+  await page.locator('#start-live').click();
+  await expect(page.getByRole('tabpanel')).toHaveText('Test input translated');
+});
+
+test('graph-initiated download serves two graphs after a third cancels while a ready graph runs and stops', {
+  timeout: 45000,
+}, async t => {
+  const { page, transfers, run, release, model } = await controlledDownloads(t);
+  const entries = [];
+  for (const name of ['First', 'Second', 'Third']) {
+    const entry = await addLive(page, name, translation.graph);
+    entries.push(entry);
+    await page.locator('#start-live').click();
+    await expect(page.locator('#preparation')).toContainText('Downloading');
+    await expect(page.locator('#preparation-progress')).toBeVisible();
+  }
+  await page.evaluate(id => window.desktop.cancel(id), (await run(entries[0].id)).execution);
+  await addLive(page, 'Independent processing', summary.graph);
+  await page.locator('#start-live').click();
+  await expect(page.getByRole('tabpanel')).toHaveText('Ready summary');
+  await page.locator('#stop-live').click();
+  await phase(page, 'idle');
+  assert.deepEqual((await transfers()).map(item => item.aborted), [false]);
+  await release();
+  for (const { id } of entries.slice(1)) {
+    await expect.poll(async () => (await run(id)).items[0]?.item).toBe('Test input translated');
+  }
+  const urls = (await transfers()).map(item => item.url);
+  assert.equal(new Set(urls).size, urls.length);
+  assert.equal((await model('modelStatus', translation.key)).state, 'Ready');
+  await page.evaluate(id => window.desktop.stop(id), (await run(entries[1].id)).execution);
+  await expect.poll(async () => (await run(entries[1].id)).session.phase).toBe('idle');
+  assert.equal((await run(entries[2].id)).session.phase, 'running');
+});
+
+test('file reservations protect shared voices, allow unrelated deletion and exclude only conflicting starts', {
+  timeout: 30000,
+}, async t => {
+  const { page, app, runtime } = await launch(t);
+  await prepareInferenceFixtures(app, runtime, [voice, summary, translation]);
+  const speech = await addLive(page, 'Voice graph', voice.graph);
+  const blocked = await addLive(page, 'Conflicting graph', translation.graph);
+  const other = await addLive(page, 'Independent graph', summary.graph);
+  await page.locator('#live-graph').selectOption(speech.id);
+  await page.locator('#start-live').click();
+  await expect(page.locator('#live-state')).toHaveText('Running');
+  await page.getByRole('button', { name: 'Models', exact: true }).click();
+  await page.locator('#model-picker').selectOption('kokoro:jf_alpha');
+  await expect(page.locator('#model-conflict')).toContainText('Voice graph');
+  await expect(page.locator('#delete-model')).toBeDisabled();
+  await assert.rejects(page.evaluate(() => window.desktop.model('modelDelete', 'kokoro:jf_alpha')), /Voice graph/);
+  await page.locator('#model-picker').selectOption(translation.key);
+  await expect(page.locator('#delete-model')).toBeEnabled();
+  await holdCache(runtime, translation.key);
+  await page.locator('#delete-model').click();
+  await expect(page.locator('#model-status')).toHaveText('Deleting');
+  await page.getByRole('button', { name: 'Run graphs' }).click();
+  await page.locator('#live-graph').selectOption(blocked.id);
+  await expect(page.locator('#start-live')).toBeDisabled();
+  await page.evaluate(id => window.desktop.startLive(id), blocked.id);
+  await expect(page.locator('#errors')).toContainText('Wait for deletion');
+  await page.locator('#live-graph').selectOption(other.id);
+  await page.locator('#start-live').click();
+  await expect(page.getByRole('tabpanel')).toHaveText('Ready summary');
+  await runtime.evaluate(() => window.releaseInspection());
+  await expect.poll(async () => (await get(page)).models[translation.key].state).toBe('Not downloaded');
+  assert.equal((await page.evaluate(key => window.desktop.model('modelStatus', key), voice.key)).state, 'Ready');
+  assert.equal((await get(page)).executions.filter(run => run.session.phase === 'running').length, 2);
+});
+
+test('a Models status timeout behind a cache lock leaves the primary graph operational', { timeout: 30000 }, async t => {
+  const { app, page, runtime } = await launch(t);
+  await addLive(page, 'Independent actions', graph([
+    spec('Text', 'literal', { value: 'Still running' }), spec('Button', 'action', { label: 'Check output' }),
+    spec('Hold', 'held'), spec('Display', 'output'),
+  ], [edge('literal', 'value', 'held', 'input'), edge('action', 'trigger', 'held', 'trigger'),
+    edge('held', 'value', 'output', 'input1')]));
+  await page.locator('#start-live').click();
+  await phase(page, 'running');
+  await holdCache(runtime, japaneseAsr.key);
+  await app.evaluate(() => {
+    const schedule = globalThis.setTimeout;
+    globalThis.setTimeout = (callback, delay, ...args) => {
+      if (delay === 180000) {
+        globalThis.expireInspection = callback;
+        globalThis.setTimeout = schedule;
+      }
+      return schedule(callback, delay, ...args);
+    };
+  });
+  await page.getByRole('button', { name: 'Models', exact: true }).click();
+  await expect.poll(() => runtime.evaluate(async () => (await navigator.locks.query()).pending
+    .some(lock => lock.name.startsWith('model-assets:')))).toBe(true);
+  await app.evaluate(() => globalThis.expireInspection());
+  await expect(page.locator('#model-error')).toContainText('timed out');
+  await runtime.evaluate(() => window.releaseInspection());
+  await page.getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect(page.locator('#model-status')).toHaveText('Not downloaded');
+  await page.getByRole('button', { name: 'Run graphs' }).click();
+  await page.getByRole('button', { name: 'Check output' }).click();
+  await expect(page.getByRole('tabpanel')).toHaveText('Still running');
+});
+
+test('Models lets a second voice join a shared download before the first voice cancels', { timeout: 30000 }, async t => {
+  const { page, select, transfers, release, model } = await controlledDownloads(t, [voice]);
+  const picker = page.locator('#model-picker');
+  await select(voice.key);
+  await page.locator('#prepare').click();
+  await expect.poll(transfers).toHaveLength(1);
+  await picker.selectOption('kokoro:jf_alpha');
+  await page.locator('#prepare').click();
+  await expect(page.locator('#model-status')).toHaveText('Downloading');
+  await picker.selectOption(voice.key);
+  await page.locator('#cancel-download').click();
+  await expect(page.locator('#model-status')).toHaveText('Canceled');
+  await assert.rejects(model('modelDelete', voice.key), /kokoro:jf_alpha/);
+  assert.deepEqual((await transfers()).map(item => item.aborted), [false]);
+  await release();
+  await picker.selectOption('kokoro:jf_alpha');
+  await expect(page.locator('#model-status')).toHaveText('Ready');
+  await expect.poll(async () => (await get(page)).models[voice.key].cachedBytes).toBeGreaterThan(0);
+  const urls = (await transfers()).map(item => item.url);
+  assert.equal(new Set(urls).size, urls.length);
+  assert.ok(urls.some(url => url.endsWith('/jf_alpha.bin')));
+  assert.ok(!urls.some(url => url.endsWith('/af_heart.bin')));
 });

@@ -2,6 +2,6 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('indicator', {
   onUpdate: callback => ipcRenderer.on('indicator:update', (_event, view) => callback(view)),
-  stop: () => ipcRenderer.send('indicator:stop'),
-  dismiss: () => ipcRenderer.send('indicator:dismiss'),
+  stop: id => ipcRenderer.send('indicator:stop', id),
+  dismiss: id => ipcRenderer.send('indicator:dismiss', id),
 });

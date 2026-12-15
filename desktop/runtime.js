@@ -31,6 +31,7 @@ class DesktopMicrophoneNode extends BrowserTabAudioNode {
 
 const host = window.runtimeHost;
 const commands = createGraphRuntime(host, {
+  assetsPreparedByHost: true,
   createMicrophone: (_id, fail, onCaptureChange) => new DesktopMicrophoneNode(fail, onCaptureChange),
 });
 

@@ -42,7 +42,7 @@ test('desktop JSON preserves saved revisions and selection', t => {
   assert.deepEqual(reopened.lookup().graph, replacement);
   assert.deepEqual(reopened.lookup(savedWithoutDisplay.id).graph, insertionOnly);
   assert.deepEqual(planGraph(insertionOnly, 'dictation').graph, insertionOnly);
-  assert.throws(() => planGraph(reopened.lookup().graph, 'dictation'), /connected focused application output/);
+  assert.deepEqual(planGraph(reopened.lookup().graph, 'dictation').graph, replacement);
   assert.deepEqual(snapshot.graph, defaultDesktopGraph());
 });
 
