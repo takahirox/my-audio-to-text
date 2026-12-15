@@ -289,6 +289,46 @@ test('a failed preparation reports the full cache without overwriting a faster r
   assert.equal(models.views.get('key').cachedBytes, 30);
 });
 
+test('deferred cache checks coalesce and wait for the last overlapping file operation', async () => {
+  const weights = { url: 'weights', bytes: 100 }, voice = { url: 'voice', bytes: 10 };
+  const transfer = Promise.withResolvers(), deletion = Promise.withResolvers();
+  const inspections = [];
+  const models = new ModelRequests({ weights: [weights], voice: [voice], both: [weights, voice] },
+    () => [], (action, key) => {
+      if (action === 'prepareFile') return transfer.promise;
+      if (action === 'modelDelete') return deletion.promise;
+      inspections.push(key);
+      return { state: 'Not downloaded', cachedBytes: weights.bytes };
+    }, () => {});
+  const preparing = models.request('modelPrepare', 'weights');
+  const deleting = models.request('modelDelete', 'voice');
+  await models.request('modelStatus', 'both');
+  await models.request('modelStatus', 'both');
+  transfer.resolve({ state: 'Ready' });
+  await preparing;
+  assert.deepEqual(inspections, []);
+  deletion.resolve({ state: 'Not downloaded' });
+  await deleting;
+  assert.deepEqual(inspections, ['both']);
+  assert.equal(models.views.get('both').cachedBytes, weights.bytes);
+});
+
+test('a graph preparing the selected voice supersedes its deferred inspection', async () => {
+  const weights = { url: 'weights', bytes: 100 };
+  const transfer = Promise.withResolvers(), actions = [];
+  const models = new ModelRequests({ first: [weights], selected: [weights] }, () => [], action => {
+    actions.push(action);
+    return transfer.promise;
+  }, () => {});
+  const preparing = models.request('modelPrepare', 'first');
+  await models.request('modelStatus', 'selected');
+  const graph = models.prepare('selected', new AbortController().signal);
+  transfer.resolve({ state: 'Ready' });
+  await Promise.all([preparing, graph]);
+  assert.deepEqual(actions, ['prepareFile']);
+  assert.equal(models.views.get('selected').state, 'Ready');
+});
+
 test('late inspection and canceled listeners cannot overwrite shared transfer progress', async () => {
   const inspection = Promise.withResolvers(), transfer = Promise.withResolvers();
   let report;

@@ -6,6 +6,7 @@ export class ModelRequests {
   views = new Map();
   preparations = new Map();
   files = new Map();
+  deferredInspections = new Set();
 
   constructor(catalog, activeGraphs, run, publish) {
     Object.assign(this, { catalog, activeGraphs, run, publish });
@@ -65,8 +66,17 @@ export class ModelRequests {
     return refreshed;
   }
 
+  // Reuse the normal status path so another overlapping operation can defer
+  // the scan again, and newer preparation progress wins over a late result.
+  refreshDeferred(key) {
+    for (const other of this.deferredInspections) {
+      if (this.overlaps(key, other)) void this.request('modelStatus', other);
+    }
+  }
+
   finishPreparation(key) {
     this.preparations.delete(key);
+    this.refreshDeferred(key);
     for (const [other, view] of this.views) {
       if (!['Error', 'Canceled'].includes(view.state) || view.retry || !this.overlaps(key, other)) continue;
       if (this.catalog[other].some(file => this.files.has(file.url))) continue;
@@ -84,8 +94,9 @@ export class ModelRequests {
     }
     // A passive scan of a second voice can queue behind the first voice's
     // Web Lock. Keep Prepare available so it can subscribe to shared files.
-    if (action === 'modelStatus' && (current || this.deleting(key)
-        || this.catalog[key].some(file => this.files.has(file.url)))) {
+    if (action === 'modelStatus' && (current || this.preparations.has(key))) return this.views.get(key);
+    if (action === 'modelStatus' && (this.deleting(key) || this.catalog[key].some(file => this.files.has(file.url)))) {
+      this.deferredInspections.add(key);
       return this.views.get(key) || { state: 'Unchecked' };
     }
     if (action === 'modelDelete') {
@@ -94,6 +105,7 @@ export class ModelRequests {
     }
     this.check([key]);
     if (current) throw Error(`Wait for the operation on ${key} to finish.`);
+    this.deferredInspections.delete(key);
     const operation = { action, controller: new AbortController() };
     this.operations.set(key, operation);
     let value, checking;
@@ -116,6 +128,7 @@ export class ModelRequests {
       for (const other of this.views.keys()) {
         if (other !== key && this.overlaps(key, other)) this.update(other, { state: 'Unchecked' });
       }
+      this.refreshDeferred(key);
     }
     // A passive inspection or canceled Models subscription must not overwrite
     // newer progress from a graph still using the transfer.
@@ -126,6 +139,7 @@ export class ModelRequests {
   prepare(key, signal, progress = () => {}) {
     signal.throwIfAborted();
     this.check([key]);
+    this.deferredInspections.delete(key);
     let job = this.preparations.get(key);
     if (!job) {
       job = { listeners: new Set(), controller: new AbortController(), view: { state: 'Checking' } };

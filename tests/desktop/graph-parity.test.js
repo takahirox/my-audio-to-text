@@ -1050,9 +1050,27 @@ async function controlledDownloads(t, missing = [translation, mediumAsr], ready 
   return { app, page, runtime, model, transfers, release, run, select };
 }
 
+const f1 = { key: 'supertonic3:F1', manifest: 'supertonic3', worker: 'supertonic3',
+  graph: modelGraph('Supertonic3', { voice: 'F1' }), script: voice.script };
+
+test('Models refreshes cached Supertonic F1 after M1 finishes without reselection', { timeout: 30000 }, async t => {
+  const { page, select, transfers, release } = await controlledDownloads(t, [], [f1]);
+  await select('supertonic3:M1');
+  await page.locator('#prepare').click();
+  await expect.poll(transfers).toHaveLength(1);
+  await page.locator('#model-picker').selectOption(f1.key);
+  await expect(page.locator('#model-conflict')).toContainText('supertonic3:M1');
+  await expect(page.locator('#prepare')).toBeEnabled();
+  await expect(page.locator('#delete-model')).toBeDisabled();
+  await release();
+  await expect.poll(async () => (await get(page)).models['supertonic3:M1'].state).toBe('Ready');
+  await expect(page.locator('#model-status')).toHaveText('Ready');
+  await expect(page.locator('#model-picker')).toHaveValue(f1.key);
+  await expect(page.locator('#delete-model')).toBeEnabled();
+  assert.equal((await transfers()).length, 1);
+});
+
 test('cached Supertonic F1 produces audio while only M1 is downloading', { timeout: 30000 }, async t => {
-  const f1 = { key: 'supertonic3:F1', manifest: 'supertonic3', worker: 'supertonic3',
-    graph: modelGraph('Supertonic3', { voice: 'F1' }), script: voice.script };
   const { page, select, transfers, release, model } = await controlledDownloads(t, [], [f1]);
   await addLive(page, 'Ready voice', f1.graph);
   await select('supertonic3:M1');
