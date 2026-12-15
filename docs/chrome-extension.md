@@ -1,5 +1,8 @@
 # Current-tab transcription Chrome extension
 
+Use the [offline graph CLI or experimental WebMCP tools](graph-authoring.md)
+to prepare graphs for the extension's Graph Library.
+
 The extension uses the shared Node/Port runtime:
 
 ```text

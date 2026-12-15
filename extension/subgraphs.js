@@ -56,7 +56,7 @@ export function executableBoundaryEdges(graph, definitions = []) {
   return new Set(graph.edges.filter(route => active.has(key(expanded.translate(route)))).map(key));
 }
 
-function expandSubgraphs(graph, definitions) {
+export function expandSubgraphs(graph, definitions = []) {
   graph = assertGraph(graph, definitions);
   const nodes = [], edges = [], endpoints = new Map(), used = new Set(graph.nodes.map(node => node.id));
   let sequence = 0;
@@ -76,8 +76,34 @@ function expandSubgraphs(graph, definitions) {
   const translate = route => ({ from: endpoints.get(key([route.from[0], 'outputs', route.from[1]])) || route.from,
     to: endpoints.get(key([route.to[0], 'inputs', route.to[1]])) || route.to });
   for (const route of graph.edges) edges.push(translate(route));
-  const resolved = { ...graph, nodes, edges }; delete resolved.interface;
-  return { graph: assertGraph(resolved), translate };
+  const expanded = { ...graph, nodes, edges }; delete expanded.interface;
+  const resolved = assertGraph(expanded);
+  // Keep the parent-facing port IDs, but account for parent wires (e.g. a
+  // Hold trigger) when determining delivery at each instance's real output.
+  function definition(node) {
+    const contract = nodeDefinition(node, graph, definitions);
+    if (node.type !== 'Subgraph') return contract;
+    const byProducer = new Map();
+    for (const output of Object.keys(contract.outputs)) {
+      const [id, port] = endpoints.get(key([node.id, 'outputs', output]));
+      if (!byProducer.has(id)) byProducer.set(id, new Map());
+      byProducer.get(id).set(port, output);
+    }
+    const sampledOutputs = [], outputGroups = [];
+    for (const [id, exposed] of byProducer) {
+      const child = resolved.nodes.find(child => child.id === id);
+      const producer = nodeDefinition(child, resolved);
+      for (const [port, output] of exposed) {
+        if (producer.sampledOutputs?.includes(port)) sampledOutputs.push(output);
+      }
+      for (const group of producer.outputGroups || []) {
+        const outputs = group.map(port => exposed.get(port)).filter(Boolean);
+        if (outputs.length) outputGroups.push(outputs);
+      }
+    }
+    return { ...contract, sampledOutputs, outputGroups };
+  }
+  return { graph: resolved, translate, definition };
 }
 
 export function extractSubgraph(graph, selection, subgraphId, definitions = []) {

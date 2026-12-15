@@ -1,3 +1,4 @@
+import { registerGraphTools } from './graph-webmcp.js';
 import { GraphLibrary, LIBRARY_KEY, openLibrary, readLibrary, resolvedEntryGraph, entryError, exportEntry, legacyChanged, usable, compareGraphNames } from './graph-library.js';
 import { GRAPH_KEY } from './graph.js';
 import { graphModelRequirements } from './graph-model-preparation.js';
@@ -236,15 +237,18 @@ if (!fatal) {
     });
   };
   element('recover-legacy').onclick = () => { void action(() => store.recoverLegacy(library.revision), { recover: true }); };
-  window.addEventListener('storage', event => {
-    if (![LIBRARY_KEY, GRAPH_KEY, null].includes(event.key)) return;
+  function refreshLibrary() {
     try {
       library = readLibrary(localStorage);
       void chrome.runtime.sendMessage({ type: 'web-voice-library-changed' }).catch(() => {});
       if (dirty() && details.entry?.revision !== selected()?.revision) details.conflict();
       render();
     } catch (error) { element('errors').textContent = `${error.message} Your changes have been kept.`; }
+  }
+  window.addEventListener('storage', event => {
+    if ([LIBRARY_KEY, GRAPH_KEY, null].includes(event.key)) refreshLibrary();
   });
+  void registerGraphTools(document, store, refreshLibrary);
   window.addEventListener('pagehide', () => { details.keepDraft(); });
   window.addEventListener('beforeunload', event => { details.keepDraft(); if (dirty()) { event.preventDefault(); event.returnValue = ''; } });
 }

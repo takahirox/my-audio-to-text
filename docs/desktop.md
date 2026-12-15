@@ -6,6 +6,9 @@ macOS app pastes into the active editor, browser field, or other editable text
 control using the system clipboard and Command+V. The X11 app uses AT-SPI
 editing. Compatibility depends on the focused field and the input it accepts.
 
+For external graph editors and AI agents, see [CLI and MCP setup](graph-authoring.md#connect-the-desktop-app).
+The local Graph Library socket is opt-in.
+
 ## Build and launch
 
 Both builds use Node.js 22.12 or newer, npm, Python 3, and curl. The build pins

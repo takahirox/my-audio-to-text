@@ -108,7 +108,7 @@ export function exportEntry(entry, library) {
   if (entry.kind === 'subgraph' || dependencies.size) {
     const entries = [entry, ...(library?.graphs || []).filter(item => dependencies.has(item.id))];
     return JSON.stringify({ format: 'graph-bundle', version: 1, root: entry.id,
-      graphs: entries.map(item => ({ id: item.id, name: item.name, description: item.description, kind: item.kind || 'graph', graph: entryGraph(item, library) })) }, null, 2) + '\n';
+      graphs: entries.map(item => ({ id: item.id, name: item.name, description: item.description ?? '', kind: item.kind || 'graph', graph: entryGraph(item, library) })) }, null, 2) + '\n';
   }
   return JSON.stringify(entryGraph(entry, library), null, 2) + '\n';
 }

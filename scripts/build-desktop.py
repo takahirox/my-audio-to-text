@@ -112,7 +112,7 @@ def main():
                 and not (system == "Darwin" and file.suffix == ".py")):
             copy(file, app_root / "desktop" / file.name)
     copy_graph_resources(app_root)
-    for name in EXTENSION:
+    for name in [*EXTENSION, "graph-tools.js"]:
         copy(ROOT / "extension" / name, app_root / "extension" / name)
     for pattern in ("*-assets.json", "*-cache.js"):
         for file in sorted((ROOT / "extension").glob(pattern)):

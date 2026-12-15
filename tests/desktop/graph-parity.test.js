@@ -11,6 +11,7 @@ import { defaultDesktopGraph } from '../../desktop/graph.js';
 import { streamingTtsWorkerFixture, textProcessingWorkerFixture } from '../fixtures/inference-workers.js';
 import { moonshineWorkerFixture } from '../fixtures/moonshine-worker.js';
 import { observeSpeaker } from '../fixtures/speaker-observer.js';
+import { connectMcp, runCli } from '../graph-tool-client.js';
 import { prepareInferenceFixtures } from './graph-inference-fixture.js';
 
 const executable = process.platform === 'darwin'
@@ -47,9 +48,10 @@ const addLive = async (page, name, graph) => {
   return entry;
 };
 
-async function launch(t, existingProfile) {
+async function launch(t, existingProfile, socket = '') {
   const dir = await mkdtemp(join(tmpdir(), 'desktop-graph-parity-'));
   const app = await _electron.launch({
+    env: { ...process.env, MAT_GRAPH_SOCKET: socket },
     executablePath: binary, args: ['--user-data-dir=' + (existingProfile || dir)], chromiumSandbox: true, timeout: 30000,
   });
   t.after(async () => {
@@ -65,6 +67,38 @@ async function launch(t, existingProfile) {
   await expect(page.getByRole('heading', { name: 'Saved graphs' })).toBeVisible();
   return { app, page, runtime: runtime(), dir };
 }
+
+test('packaged desktop publishes CLI and MCP saves to the same Graph Library', { timeout: 45000 }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'mat-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const socket = join(dir, 'app.sock');
+  const { page } = await launch(t, undefined, socket);
+  const example = 'docs/examples/japanese-dictation.json';
+  const proposal = JSON.parse(await readFile(example));
+  const before = (await get(page)).library;
+  await expect.poll(async () => (await runCli(socket, 'live', 'list')).graphs.length).toBe(before.graphs.length);
+  const saved = await runCli(socket, 'live', 'create', 'Dictation via CLI', example);
+  await expect(page.getByRole('article', { name: saved.name })).toBeVisible();
+  const client = await connectMcp(t, socket);
+  const call = async (name, args) => {
+    const result = await client.callTool({ name, arguments: args });
+    assert.ok(!result.isError, result.content[0].text);
+    return JSON.parse(result.content[0].text);
+  };
+  assert.deepEqual((await call('get_graph', { id: saved.id })).graph, proposal);
+  proposal.nodes.find(node => node.type === 'Button').settings.label = 'Correct';
+  const updated = await call('update_graph', { id: saved.id, revision: saved.revision, graph: proposal });
+  const created = await call('create_graph', { name: 'Dictation via MCP', graph: proposal });
+  await expect(page.getByRole('article', { name: created.name })).toBeVisible();
+  const { library, session } = await get(page);
+  assert.equal(session.phase, 'idle');
+  assert.equal(library.selected, before.selected);
+  assert.equal(library.shortcut, before.shortcut);
+  assert.notEqual(updated.revision, saved.revision);
+  for (const entry of [updated, created]) {
+    assert.deepEqual(library.graphs.find(item => item.id === entry.id), { ...entry, graph: proposal });
+  }
+});
 
 test('packaged desktop extracts a Subgraph and runs Button, Hold and structured keyed history', { timeout: 45000 }, async t => {
   const { page } = await launch(t);

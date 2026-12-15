@@ -9,7 +9,8 @@ import path from 'node:path';
 // Production extension pages, storage, editor and session. Only model inference
 // replies are controlled; these checks need no large model download or GPU.
 export const test = base.extend({
-  libraryExtension: async ({}, use) => {
+  webMCP: [false, { option: true }],
+  libraryExtension: async ({ webMCP }, use) => {
     const temporary = await mkdtemp(path.join(os.tmpdir(), 'graph-library-'));
     let context;
     try {
@@ -29,7 +30,7 @@ export const test = base.extend({
         if(data.type==='drain')postMessage({type:'drained',id:data.id});
       };`);
       const launch = () => chromium.launchPersistentContext(path.join(temporary, 'profile'), { channel: 'chromium', headless: true,
-        viewport: { width: 1440, height: 1000 }, ignoreDefaultArgs: ['--disable-extensions'], args: ['--enable-unsafe-extension-debugging'] });
+        viewport: { width: 1440, height: 1000 }, ignoreDefaultArgs: ['--disable-extensions'], args: ['--enable-unsafe-extension-debugging', ...(webMCP ? ['--enable-features=WebMCPTesting'] : [])] });
       context = await launch();
       const { id } = await (await context.browser().newBrowserCDPSession()).send('Extensions.loadUnpacked', { path: root });
       // Persisted default ASR now has ordinary downloadable dependencies. These
