@@ -374,6 +374,41 @@ test('macOS Selected Text checks conventional selections before clearing an empt
   await controller.stop();
 });
 
+test('macOS Selected Text prefers complete web markers over partial descendants but keeps field selections', async t => {
+  const { configure, controller, selections } = dispatchFixture(t, await compileDispatchFixture(t));
+  const page = { bundle: 'com.google.Chrome', webParent: true, marker: 'opaque',
+    childDirect: 'first line', text: 'first line\n  second line 東京🙂 ' };
+  await configure({ provider: page });
+  await controller.start({ selectedText: true, displays: [], graph: {} });
+  assert.equal(await controller.observeSelection(controller.current.id), page.text);
+  await configure({ provider: { ...page, text: '' }, advance: 500 });
+  await configure({ fieldRole: 'AXTextField', provider: { ...page, childDirect: 'field' }, advance: 500 });
+  await configure({ fieldRole: 'AXTextArea', provider: { ...page, childDirect: '' }, advance: 500 });
+  const state = await configure({ fieldRole: 'AXGroup', provider: { ...page, editable: true, childDirect: 'editor' }, advance: 500 });
+  assert.equal(state.markerReads, 2);
+  assert.deepEqual(selections.map(update => update.text), [page.text, page.childDirect, 'field', '', 'editor']);
+  await controller.stop();
+});
+
+test('macOS Selected Text discards stale reads without consuming the unsupported provider warning', async t => {
+  const { configure, controller, selections, warnings } = dispatchFixture(t, await compileDispatchFixture(t));
+  await configure({ selection: 'previous' });
+  await controller.start({ selectedText: true, displays: [], graph: {} });
+  const { id } = controller.current;
+  assert.equal(await controller.observeSelection(id), 'previous');
+  const page = { webParent: true, marker: 'opaque', text: 'stale', moveFocus: true };
+  await configure({ provider: page, advance: 500 });
+  assert.deepEqual(warnings, []);
+  assert.equal(await controller.observeSelection(id), 'previous');
+  await configure({ provider: { direct: 'current' }, advance: 500 });
+  await configure({ provider: {}, advance: 500 });
+  await configure({ advance: 500 });
+  assert.deepEqual(selections.map(update => update.text), ['previous', 'current']);
+  assert.match(controller.state.selectionWarning, /does not expose/);
+  assert.equal(warnings.length, 1);
+  await controller.stop();
+});
+
 test('macOS Selected Text resolves web markers and retries slow AX providers without clearing', async t => {
   const { configure, controller, selections, warnings } = dispatchFixture(t, await compileDispatchFixture(t));
   const plan = { selectedText: true, displays: [], graph: {} };

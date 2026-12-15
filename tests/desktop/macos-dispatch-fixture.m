@@ -107,7 +107,7 @@ static AXError copyAttribute(AXUIElementRef element, CFStringRef attribute, CFTy
     } else if ([key isEqual:@"AXFocusedWindow"] && provider[@"terminal"]) {
         result = fields[0];
     } else if ([key isEqual:@"AXRole"] && !noRole) {
-        if (provider[@"webParent"]) result = object == fields[2] ? @"AXWebArea" : @"AXStaticText";
+        if (provider[@"webParent"]) result = object == fields[2] ? @"AXWebArea" : (fieldRole ?: @"AXStaticText");
         else if (provider[@"terminal"]) result = object == fields[2] ? @"AXTextArea" :
             object == fields[1] ? @"AXScrollArea" : @"AXWindow";
         else if (button) result = @"AXButton";
@@ -127,12 +127,13 @@ static AXError copyAttribute(AXUIElementRef element, CFStringRef attribute, CFTy
     else if ([key isEqual:@"AXFocused"]) result = @(object == fields[focused] ||
         (provider[@"terminal"] && object == fields[2] && !provider[@"inactive"]));
     else if ([key isEqual:@"AXReadOnly"] && readOnly) result = @YES;
-    else if ([key isEqual:@"AXEditable"] && notEditable) result = @NO;
+    else if ([key isEqual:@"AXEditable"]) result = notEditable ? @NO : provider[@"editable"];
     else if ([key isEqual:@"AXProtectedContent"] && protectedContent) result = @YES;
     else if ([key isEqual:@"AXSelectedText"]) {
         selectionReads++;
         if (provider[@"noValue"]) return kAXErrorNoValue;
-        if (!button) result = provider ? provider[@"direct"] : fixtureSelection;
+        if (provider[@"childDirect"] && object != fields[2]) result = provider[@"childDirect"];
+        else if (!button) result = provider ? provider[@"direct"] : fixtureSelection;
     } else if ([key isEqual:@"AXSelectedTextMarkerRange"] && provider[@"marker"] &&
                (!provider[@"webParent"] || object == fields[2])) {
         result = provider[@"marker"];

@@ -261,7 +261,7 @@ static id selectionFocus(AXUIElementRef app, NSRunningApplication *front, AXQuer
     return field;
 }
 
-static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query) {
+static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, BOOL *stale) {
     pid_t pid = front.processIdentifier;
     id application = CFBridgingRelease(AXUIElementCreateApplication(pid));
     AXUIElementRef app = (__bridge AXUIElementRef)application;
@@ -283,6 +283,7 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query) 
     id field = selectionFocus(app, front, query);
     id element = field;
     id terminalArea = nil;
+    id textElement = nil;
     NSString *text = nil;
     pid_t provider = pid;
     for (unsigned depth = 0; element && depth < 12; depth++) {
@@ -307,18 +308,32 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query) 
                 continue;
             }
         }
-        text = readSelectedText(candidate, [role isEqual:@"AXWebArea"], query);
+        // A noneditable descendant may expose only its part of a DOM selection.
+        // Keep it as a fallback while looking for the enclosing web area.
+        BOOL webArea = [role isEqual:@"AXWebArea"];
+        BOOL textField = [role isEqual:@"AXTextField"] || [role isEqual:@"AXTextArea"];
+        if (!text.length || webArea || textField) {
+            NSString *selection = readSelectedText(candidate, webArea, query);
+            if (!text.length || selection.length) {
+                text = selection;
+                textElement = element;
+            }
+        }
         if (query->error) return nil;
-        if (text.length || (text && ([role isEqual:@"AXTextField"] || [role isEqual:@"AXTextArea"])) ||
-            [role isEqual:@"AXWebArea"] || [role isEqual:@"AXWindow"] || [role isEqual:@"AXApplication"]) break;
+        if (webArea || [role isEqual:@"AXWindow"] || [role isEqual:@"AXApplication"]) break;
+        if (text && (textField || [attribute(candidate, CFSTR("AXEditable"), query) isEqual:@YES])) break;
         element = elementAttribute(candidate, kAXParentAttribute, query);
     }
+    if (query->error) return nil;
     if (text) {
-        if (![field isEqual:selectionFocus(app, front, query)]) return nil;
-        if (terminalArea && ![attribute((__bridge AXUIElementRef)terminalArea,
-                                      kAXFocusedAttribute, query) isEqual:@YES]) return nil;
-        if (pid != foregroundPID()) return nil;
-        watchSelection(element, provider);
+        if (![field isEqual:selectionFocus(app, front, query)] ||
+            (terminalArea && ![attribute((__bridge AXUIElementRef)terminalArea,
+                                         kAXFocusedAttribute, query) isEqual:@YES]) ||
+            pid != foregroundPID()) {
+            *stale = !query->error;
+            return nil;
+        }
+        watchSelection(textElement, provider);
     }
     return text;
 }
@@ -345,8 +360,9 @@ static void pollSelection(void) {
         AXQuery query = { .error = AXUIElementSetMessagingTimeout(system, slowSelectionPID == pid ? 2.0 : 1.0),
                           .deadline = CFAbsoluteTimeGetCurrent() + 3.0 };
         CFRelease(system);
-        if (!query.error) text = selectionSnapshot(front, &query);
-        if (pid != foregroundPID() || IsSecureEventInputEnabled()) return;
+        BOOL stale = NO;
+        if (!query.error) text = selectionSnapshot(front, &query, &stale);
+        if (stale || pid != foregroundPID() || IsSecureEventInputEnabled()) return;
         if (!text) {
             watchSelection(nil, 0);
             if (query.error == kAXErrorCannotComplete) slowSelectionPID = pid;
