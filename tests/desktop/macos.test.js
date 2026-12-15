@@ -277,7 +277,7 @@ function dispatchFixture(t, tool) {
   return { target, controller, configure, dispatched, start, runtime, selections, warnings, resumeFocus, waiting: () => waiting, focusReadPaused: () => focusReadPaused };
 }
 
-test('macOS reads AX selection from read-only text and keeps it across Live focus without posting keys', async t => {
+test('macOS keeps the last nonempty AX selection across app switches and clears without posting keys', async t => {
   const { configure, controller, selections } = dispatchFixture(t, await compileDispatchFixture(t));
   const initial = '  東京🙂\n next  ';
   const plan = { selectedText: true, displays: [], graph: {} };
@@ -291,39 +291,69 @@ test('macOS reads AX selection from read-only text and keeps it across Live focu
   let state = await configure({ frontPid: process.pid, selection: 'own controls', advance: 500 });
   assert.equal(state.selectionReads, 1);
   assert.equal(await controller.observeSelection(id), initial);
-  await configure({ frontPid: 100, selection: 'new external text', advance: 500 });
+  await configure({ frontPid: 200, focused: 1, button: true, selection: '', advance: 500 });
+  assert.equal(await controller.observeSelection(id), initial);
+  assert.equal(selections.length, 1);
+  assert.match(controller.state.selectionWarning, /does not expose/);
+  await configure({ focused: 2, button: false, selection: 'new external text', advance: 500 });
+  assert.deepEqual(selections.map(update => update.text), [initial, 'new external text']);
   await configure({ selection: '', advance: 500 });
   assert.equal(await controller.observeSelection(id), 'new external text');
-  await configure({ selection: 'text before button click', advance: 500 });
+  await configure({ selection: 'new external text', advance: 500 });
   state = await configure({ focused: 1, button: true, selection: '', advance: 500 });
-  assert.equal(state.selectionReads, 5);
-  assert.equal(await controller.observeSelection(id), 'text before button click');
-  assert.match(controller.state.selectionWarning, /does not expose/);
+  assert.equal(state.selectionReads, 6);
+  assert.equal(await controller.observeSelection(id), 'new external text');
   await configure({ focused: 0, button: false, selection: 'text before protected field', advance: 500 });
   state = await configure({ protected: true, selection: 'secret', advance: 500 });
-  assert.equal(state.selectionReads, 6);
-  assert.equal(await controller.observeSelection(id), 'text before protected field');
+  assert.equal(state.selectionReads, 7);
+  assert.deepEqual(selections.map(update => update.text), [initial, 'new external text', 'text before protected field']);
   state = await configure({ protected: false, secureInput: true, selection: 'private', advance: 500 });
-  assert.equal(state.selectionReads, 6);
+  assert.equal(state.selectionReads, 7);
   await configure({ secureInput: false, axFailure: 'AXFocusedUIElement', advance: 500 });
   assert.equal(await controller.observeSelection(id), 'text before protected field');
   await configure({ axFailure: '', selection: 'recovered', advance: 1000 });
   assert.deepEqual(selections.map(update => update.text), [
-    initial, 'new external text', 'text before button click', 'text before protected field', 'recovered',
+    initial, 'new external text', 'text before protected field', 'recovered',
   ]);
   await controller.stop();
   controller.selection(id, 'late');
   state = await configure({ selection: 'after stop', advance: 500 });
-  assert.equal(state.selectionReads, 7);
+  assert.equal(state.selectionReads, 8);
   assert.equal(state.keyDowns, 0);
   assert.deepEqual(state.clipboard, originalClipboard);
-  assert.equal(selections.length, 5);
+  assert.equal(selections.length, 4);
 
   await configure({ trusted: false });
   await controller.start(plan);
   await assert.rejects(controller.observeSelection(controller.current.id), /Accessibility/);
   assert.equal(controller.state.phase, 'running');
   await controller.cancel();
+});
+
+test('macOS Cancel ends active AX observation and lets a fresh session emit the same selection', async t => {
+  const { configure, controller, selections } = dispatchFixture(t, await compileDispatchFixture(t));
+  const plan = { selectedText: true, displays: [], graph: {} };
+  const text = 'selected before Cancel';
+  await configure({ selection: text });
+  await controller.start(plan);
+  const first = controller.current.id;
+  assert.equal(await controller.observeSelection(first), text);
+  assert.equal(selections.length, 1);
+
+  const canceling = controller.cancel();
+  controller.selection(first, 'late during Cancel');
+  await canceling;
+  assert.equal(controller.state.phase, 'idle');
+  assert.equal((await configure({ advance: 500 })).selectionReads, 1);
+  assert.equal(selections.length, 1);
+
+  await controller.start(plan);
+  const second = controller.current.id;
+  assert.notEqual(second, first);
+  assert.equal(await controller.observeSelection(second), text);
+  controller.selection(first, 'late after restart');
+  assert.deepEqual(selections.map(({ id, text }) => [id, text]), [[first, text], [second, text]]);
+  await controller.stop();
 });
 
 test('macOS Selected Text retries Chrome activation and disables only successful requests', async t => {

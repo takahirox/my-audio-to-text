@@ -38,7 +38,7 @@ const aiPresentation = (label, model, languages, runtime = 'CPU / WASM') => ({
 export const NODE_TYPES = Object.freeze({
   [PLAYBACK_AUDIO]: { label: 'Playback Audio', inputs: {}, outputs: { audio: MONO_16KHZ_PCM },
     help: 'Captures audio from the Chrome tab you authorize when starting the graph.' },
-  [SELECTED_TEXT]: { label: 'Selected Text', inputs: {}, outputs: { text: TEXT }, help: 'Publishes the current selected text when available, then emits changes, including empty text when the selection clears. Connect directly to process updates or use Hold and Button to process on demand.' },
+  [SELECTED_TEXT]: { label: 'Selected Text', inputs: {}, outputs: { text: TEXT }, help: 'Publishes the current selected text when available. The desktop app keeps the last nonempty selection across app switches and selection clears. The Chrome extension and Android keyboard emit empty text when the selection clears. Connect directly to process updates or use Hold and Button to process on demand.' },
   MicrophoneAudio: { label: 'Microphone audio', inputs: {}, outputs: { audio: MONO_16KHZ_PCM }, help: 'Press Start in Live to request microphone permission.' },
   FocusedInputTextOutputNode: { label: 'Focused input text output', inputs: { text: TEXT }, outputs: {}, help: 'Append plain text to the user-focused editable field on the toolbar-invoked tab. Connect ASR.final or a processor’s completed text output; no separate authorization or field picker.' },
   FloatingDisplay: { label: 'Floating Display', inputs: { text: TEXT }, outputs: {}, help: 'Show the latest TEXT in a movable floating display owned by this Node. An empty string hides it until more text arrives.' },

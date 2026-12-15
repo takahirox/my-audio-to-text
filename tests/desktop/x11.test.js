@@ -9,7 +9,9 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { test } from 'node:test';
 import { expect } from '@playwright/test';
 import { _electron } from 'playwright';
+import { FocusedTarget } from '../../desktop/focused-target.js';
 import { FOCUSED_OUTPUT } from '../../desktop/graph.js';
+import { DesktopSession } from '../../desktop/session.js';
 import { edge, graphNode, GRAPH_VERSION } from '../../extension/graph.js';
 import { browserFixture } from './browser-fixture.js';
 
@@ -437,6 +439,84 @@ test('packaged app buffers at protected GTK controls and preserves editor constr
   });
 });
 
+test('X11 emits only changed nonempty selections across GTK and Mousepad', { timeout: 30000 }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'desktop-x11-observer-'));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10 }));
+  const mousepad = await editor(t, dir);
+  const native = await gtkFixture(t, dir, '--selection');
+  const selections = [];
+  const target = new FocusedTarget('/usr/bin/python3', ['-B', 'desktop/x11-accessibility.py'], {
+    onSelection: (_id, text) => selections.push(text), onLost: () => {},
+  });
+  t.after(() => target.close());
+  await activate(native.id);
+  await target.request('observe-selection', 'first');
+  x('key', 'ctrl+a');
+  const initial = '  東京🙂\n next  ';
+  await eventually(() => selections.includes(initial), 'No GTK selection');
+  await activate(mousepad.id);
+  await wait(500); // Allow a poll with no selection in the new app.
+  assert.deepEqual(selections, [initial]);
+  x('key', 'ctrl+a');
+  await eventually(() => selections.includes('left|right'), 'No Mousepad selection');
+  x('key', 'Left');
+  await wait(500);
+  x('key', 'ctrl+a');
+  await wait(500);
+  assert.deepEqual(selections, [initial, 'left|right']);
+  await target.request('stop-selection', 'first');
+  await target.request('observe-selection', 'second');
+  await eventually(() => selections.length === 3, 'New session did not read the current selection');
+  assert.deepEqual(selections, [initial, 'left|right', 'left|right']);
+});
+
+test('X11 Cancel ends active GTK observation and lets a fresh session emit the same selection', { timeout: 30000 }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'desktop-x11-cancel-'));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10 }));
+  const native = await gtkFixture(t, dir, '--selection');
+  const observed = [], delivered = [];
+  const target = new FocusedTarget('/usr/bin/python3', ['-B', 'desktop/x11-accessibility.py'], {
+    onSelection: (id, text, error) => {
+      observed.push([id, text]);
+      controller.selection(id, text, error);
+    },
+    onLost: () => {},
+  });
+  t.after(() => target.close());
+  const controller = new DesktopSession({
+    platform: 'linux', target, run: async () => {}, onChange: () => {},
+    onSelection: ({ id, text }) => delivered.push([id, text]),
+  });
+  const plan = { selectedText: true, displays: [], graph: {} };
+  await activate(native.id);
+  await controller.start(plan);
+  const first = controller.current.id;
+  await controller.observeSelection(first);
+  x('key', 'ctrl+a');
+  const text = '  東京🙂\n next  ';
+  await eventually(() => delivered.length, 'No GTK selection before Cancel');
+  assert.deepEqual(delivered, [[first, text]]);
+
+  const canceling = controller.cancel();
+  controller.selection(first, 'late during Cancel');
+  await canceling;
+  assert.equal(controller.state.phase, 'idle');
+  assert.deepEqual(delivered, [[first, text]]);
+
+  await controller.start(plan);
+  const second = controller.current.id;
+  assert.notEqual(second, first);
+  await controller.observeSelection(second);
+  await eventually(() => delivered.length === 2, 'No GTK selection after Cancel');
+  controller.selection(first, 'late after restart');
+  assert.deepEqual(delivered, [[first, text], [second, text]]);
+
+  await controller.cancel();
+  x('key', 'ctrl+Home', 'shift+End');
+  await wait(500); // A still-active helper would report the first line.
+  assert.deepEqual(observed, [[first, text], [second, text]]);
+});
+
 test('packaged X11 shortcut observes GTK read-only selection and keeps it for Live Graph Actions', { timeout: 45000 }, async t => {
   const dir = await mkdtemp(join(tmpdir(), 'desktop-x11-selection-'));
   t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10 }));
@@ -471,19 +551,23 @@ test('packaged X11 shortcut observes GTK read-only selection and keeps it for Li
   await expect.poll(() => latest.textContent()).toBe(initial);
   await activate(native.id);
   x('key', 'Left');
-  await expect(latest).toHaveText('');
-  x('key', 'ctrl+a');
-  await expect.poll(() => latest.textContent()).toBe(initial);
+  await eventually(() => !native.get().hasSelection, 'GTK did not clear the selection');
+  await wait(500);
+  assert.equal(await latest.textContent(), initial);
+  x('key', 'ctrl+Home', 'shift+End');
+  const firstLine = initial.split('\n')[0];
+  await expect.poll(() => latest.textContent()).toBe(firstLine);
   // The clear button sits above the text view in this fixture.
   x('mousemove', '--window', native.id, '200', '12', 'click', '1');
   await eventually(() => {
     const { clearFocused, hasSelection } = native.get();
     return clearFocused && !hasSelection;
   }, 'GTK did not clear the selection and focus the button');
-  await expect(latest).toHaveText('');
+  await wait(500);
+  assert.equal(await latest.textContent(), firstLine);
   await show();
   await action.click();
-  await expect(result).toHaveText('');
+  await expect.poll(() => result.textContent()).toBe(firstLine);
   await page.getByRole('button', { name: 'Stop', exact: true }).click();
   await phase('idle');
   assert.equal(native.get().copies, 0);

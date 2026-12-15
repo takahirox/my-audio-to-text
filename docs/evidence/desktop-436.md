@@ -1,6 +1,7 @@
 # macOS Selected Text verification for #436
 
-Checked on 2026-12-15 with macOS 27.2.1 arm64 and Node 26.12.1.
+Checked on 2026-12-15 with macOS 27.2.1 arm64 and Node 26.12.1 after
+integrating main at `08fdf7b` (#435) into PR #438.
 
 ## Automated acceptance
 
@@ -17,15 +18,20 @@ emitted strings and the retained value.
 | Terminal.app | Passed for a window containing a scroll area and focused text area. Plain and attributed ranges preserved the text. An inactive area was ignored. | Unavailable without Accessibility access, including long scrollback |
 | TextEdit | Passed for direct selected text in a text area. Clearing the selection kept the last value. | Unavailable without Accessibility access |
 
-Five selection checks failed against the previous helper. Four observed
-empty output in place of retained text. The fifth observed a timeout
-warning after focus moved within the app. All passed after the fix.
+Earlier regression testing found five failures in the previous helper.
+Four checks observed empty output in place of retained text. The fifth
+observed a timeout warning after focus moved within the app. All passed
+after the fix.
 
 - The production `focused-text` helper compiled with the packaging flags,
   including `-O2 -mmacosx-version-min=13.0 -Wall -Wextra -Werror`.
-- `npm run test:desktop -- --test-name-pattern="macOS (reads AX selection|Selected Text|clipboard paste|WebKit Paste)"`
-  reported 26 passes and zero failures, including seven selection tests.
+- `npm run test:desktop -- --test-name-pattern="macOS (keeps the last nonempty AX|Cancel ends active AX|Selected Text|clipboard paste|WebKit Paste)"`
+  reported 27 passes and zero failures, including eight selection tests.
   The selection checks posted no keys and left the private pasteboard unchanged.
+- Two X11 selection tests passed in an arm64 Linux container under Xvfb.
+  GTK and Mousepad exercised clears, app switches and repeated selections.
+  On both platforms, Cancel ended observation and a fresh session emitted
+  the same text again while ignoring late events from the previous session.
 - `npm test` passed 972 tests with zero failures, including all three tests
   in `tests/selected-text.test.js`. One unrelated runtime archive check
   skipped because optional ASR assets were absent.
