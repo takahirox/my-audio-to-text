@@ -14,7 +14,7 @@
     <nav aria-label="View">
       <button data-page="library" aria-current="page">Graph Library</button>
       <button data-page="models">Models</button>
-      <button data-page="live">Live</button>
+      <button data-page="live">Run graphs</button>
       <button data-page="settings">Settings</button>
     </nav>
   </header>
@@ -57,16 +57,17 @@
         <p id="model-requirements"></p>
         <details><summary>License and source</summary><pre id="model-license"></pre></details>
         <progress id="model-progress" aria-label="Model preparation" hidden></progress>
+        <p id="model-conflict" class="muted" hidden></p>
         <p id="model-error" class="model-error" role="alert"></p>
         <div class="actions">
           <button class="primary" id="prepare">Prepare</button>
           <button id="cancel-download" hidden>Cancel download</button>
-          <button class="danger" id="delete-model" disabled>Delete</button>
+          <button class="danger" id="delete-model" aria-describedby="model-conflict" disabled>Delete</button>
         </div>
       </article>
     </section>
     <section id="live" aria-labelledby="live-title" hidden>
-      <h2 id="live-title">Live</h2>
+      <h2 id="live-title">Run graphs</h2>
       <div id="live-sessions" class="actions" aria-label="Graph activity" hidden></div>
       <div class="actions live-controls">
         <label for="live-graph">Graph</label>

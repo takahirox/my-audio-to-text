@@ -842,7 +842,7 @@ test('macOS Live Cancel clears unfinished text, keeps committed text, and ignore
     const entry = await window.desktop.add('Preview cancellation', graph);
     await window.desktop.startLive(entry.id);
   }, testGraph('Display', ''));
-  await management.getByRole('button', { name: 'Live', exact: true }).click();
+  await management.getByRole('button', { name: 'Run graphs', exact: true }).click();
   await eventually(async () => (await view()).session.phase === 'running', 'Live did not start');
   const display = management.locator('#displays');
   const cancel = management.getByRole('button', { name: 'Cancel', exact: true });

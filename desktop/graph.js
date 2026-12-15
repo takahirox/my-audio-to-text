@@ -15,6 +15,12 @@ const modelHelp = [
   ['Auto Save prepares the same shared 3.112 GB cache', 'Prepare the shared 3.112 GB cache in Models'],
   ['Auto Save prepares pinned weights; Live downloads missing files before enabling Start.', 'Prepare pinned weights in Models. Live verifies required files before processing.'],
 ];
+if (!globalThis.AndroidHost) modelHelp.push(
+  ['Live → Graph Actions', 'Run graphs → Graph Actions'],
+  ['tabbed Live view', 'tabbed output view'],
+  ['Live initializes', 'Start initializes'],
+  ['Live verifies', 'Start verifies'],
+);
 const sharedTypes = Object.fromEntries(Object.entries(NODE_TYPES)
   .map(([type, definition]) => {
     const help = modelHelp.reduce((text, [from, to]) => text?.replace(from, to), definition.help);

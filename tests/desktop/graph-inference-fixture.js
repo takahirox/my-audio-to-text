@@ -45,4 +45,5 @@ export async function prepareInferenceFixtures(app, runtime, models) {
     return results;
   }, { body, nodes: models.flatMap(({ graph }) => graph.nodes) });
   assert.deepEqual(states, Object.fromEntries(models.map(({ key }) => [key, 'Ready'])));
+  return body;
 }

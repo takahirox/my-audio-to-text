@@ -7,6 +7,7 @@ import { serveGraphs } from './graph-socket.js';
 import { DesktopLibrary } from './library.js';
 import { exportDraft } from '../extension/graph-library.js';
 import { audioToWav } from '../web/synthesized-audio.js';
+import { ModelRequests } from './model-requests.js';
 import { desktopModels } from './models.js';
 import { fetchPinnedModelAsset } from './model-transport.js';
 import { DesktopExecutions } from './executions.js';
@@ -22,9 +23,10 @@ const csp = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-sr
 const mime = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript',
   '.css': 'text/css', '.wasm': 'application/wasm', '.json': 'application/json', '.png': 'image/png', '.svg': 'image/svg+xml',
   '.txt': 'text/plain', '.jinja': 'text/plain', '.gz': 'application/gzip' };
-const modelSources = JSON.parse(readFileSync(join(import.meta.dirname, 'model-sources.json'), 'utf8'));
-const sourcesFor = keys => new Map(keys.flatMap(key => Object.entries(modelSources[key])));
-const modelActivity = () => modelOperation && { key: modelOperation.key, action: modelOperation.action };
+const modelFiles = JSON.parse(readFileSync(join(import.meta.dirname, 'model-sources.json'), 'utf8'));
+const models = new ModelRequests(modelFiles, () => executions.active.values(), runModel, (key, value) => {
+  send(management, 'management:model', { key, value, operations: models.activity() });
+});
 const defaultModel = 'moonshine-small-ja';
 const mac = process.platform === 'darwin';
 
@@ -37,9 +39,9 @@ protocol.registerSchemesAsPrivileged([{ scheme: 'local-voice', privileges: {
 
 let library, executions, shortcuts, target, tray, management, indicator, primary;
 let quitting = false, shutDown = false;
-let modelOperation, runtimeSequence = 0, audioSequence = 0;
+let runtimeSequence = 0, audioSequence = 0;
 let trayMenu, graphServer;
-const runtimes = new Map(), modelViews = new Map(), floatingDisplays = new Map();
+const runtimes = new Map(), downloads = new Map(), floatingDisplays = new Map();
 const indicatorWidth = 390;
 const deleting = new Set();
 const active = id => executions.active.get(id);
@@ -50,13 +52,19 @@ function isFrom(event, window, page) {
     && event.senderFrame === window.webContents.mainFrame && event.senderFrame.url === appURL(page);
 }
 
+// Shared Worker errors can include recovery instructions for extension tabs.
+function desktopMessage(message) {
+  return String(message).replace(/Use Retry models in Live, [^.]*\./g, 'Retry preparation in Models.')
+    .replace('Close its Live tab or cancel the session', 'Stop the graph');
+}
+
 function send(window, channel, ...values) {
   if (window && !window.isDestroyed()) window.webContents.send(channel, ...values);
 }
 
 function view() {
   return { library: library.value, executions: executions.views(), shortcutErrors: Object.fromEntries(shortcuts.errors),
-    models: Object.fromEntries(modelViews), modelOperation: modelActivity(), platform: process.platform };
+    models: Object.fromEntries(models.views), modelOperations: models.activity(), platform: process.platform };
 }
 
 function statusText({ phase, microphone, waitingForInput, retainedText, error }) {
@@ -135,7 +143,7 @@ function showFloatingDisplay(update) {
 
 function renderFloatingDisplay({ window, ready, update }) {
   if (!ready || window.isDestroyed()) return;
-  send(window, 'floating-display:update', update);
+  send(window, 'floating-display:update', { ...update, graphName: active(update.sessionId)?.name });
   if (!update.text) window.hide();
   else if (!window.isVisible()) window.showInactive();
 }
@@ -175,7 +183,7 @@ function updateTray() {
   trayMenu = Menu.buildFromTemplate([
     ...rows,
     { type: 'separator' },
-    { label: 'Live outputs and actions', submenu: entries.map(({ id, name }) => ({
+    { label: 'Launch', submenu: entries.map(({ id, name }) => ({
       label: name, click: () => showManagement('live', id),
     })) },
     { label: 'Graph Library', click: () => showManagement('library') },
@@ -195,15 +203,14 @@ function showManagement(page, id) {
 }
 
 function updateSession(record) {
-  const { graphId, id, controller, preparation } = record;
+  const { graphId, id, controller } = record;
   const { phase } = controller.state;
-  if (phase === 'canceling' || phase === 'idle') void record.playback?.stop(id);
+  if (phase === 'canceling' || phase === 'idle') {
+    record.preparing?.abort();
+    void record.playback?.stop(id);
+  }
   if (['stopping', 'canceling', 'idle'].includes(phase)) closeFloatingDisplays(id);
   if (phase === 'idle' && record.runtime) releaseRuntime(record);
-  if (phase === 'canceling' && ['Checking', 'Downloading'].includes(preparation?.state)
-      && ![...executions.active.values()].some(peer => peer !== record && peer.preparation?.key === preparation.key)) {
-    modelViews.set(preparation.key, { ...modelViews.get(preparation.key), state: 'Canceled', error: 'Model preparation canceled. Retry to finish downloading.' });
-  }
   if (!quitting && record.context !== controller.current?.id) {
     record.context = controller.current?.id;
     void shortcuts.refresh(graphId).catch(() => {});
@@ -226,10 +233,9 @@ async function installProtocol() {
   await protocol.handle('local-voice', async request => {
     const url = new URL(request.url);
     if (url.host === 'desktop' && url.pathname.startsWith('/model-asset')) {
-      const preparation = url.pathname === '/model-asset' ? modelOperation?.download
-        : active(url.pathname.slice('/model-asset/'.length))?.download;
+      const preparation = downloads.get(url.pathname);
       if (!preparation) return new Response(null, { status: 404 });
-      return fetchPinnedModelAsset(request, preparation.sources, preparation.controller.signal);
+      return fetchPinnedModelAsset(request, preparation.sources, preparation.signal);
     }
     const path = resolve(root, '.' + decodeURIComponent(url.pathname));
     const contentType = mime[extname(path)];
@@ -254,8 +260,7 @@ async function installProtocol() {
     const external = /^(?:https?|wss?):/.test(details.url);
     const model = details.url.startsWith(`${origin}/model-asset`);
     const slot = runtimes.get(details.webContentsId);
-    const allowed = slot && (details.url.startsWith(`${origin}/model-asset?`) ? slot === primary
-      : slot.id && details.url.startsWith(`${origin}/model-asset/${slot.id}?`));
+    const allowed = slot?.download && details.url.startsWith(origin + slot.download + '?');
     done({ cancel: external || (model && !allowed) });
   });
   const canCapture = (contents, permission, mediaTypes) => {
@@ -272,19 +277,73 @@ async function installProtocol() {
   profile.on('will-download', event => event.preventDefault());
 }
 
+async function prepareGraph(record) {
+  const { id, controller } = record;
+  record.preparing = new AbortController();
+  const { signal } = record.preparing;
+  const pending = new Map();
+  try {
+    await Promise.all(controller.current.plan.modelKeys.map(async key => {
+      const { title } = desktopModels.find(model => model.key === key);
+      const value = await models.prepare(key, signal, view => {
+        const info = { ...view, id, key, title };
+        if (view.state === 'Ready') pending.delete(key);
+        else pending.set(key, info);
+        record.preparation = pending.values().next().value || info;
+        send(management, 'management:preparation', record.preparation);
+      });
+      if (value.state !== 'Ready') throw Error(title + ': ' + value.error);
+    }));
+  } finally { record.preparing.abort(); }
+}
+
 async function run(action, ...args) {
-  if (quitting && !['cancel', 'modelCancel'].includes(action)) throw Error('Desktop is quitting.');
-  const record = action.startsWith('model') ? null : active(args[0]);
+  if (quitting && action !== 'cancel') throw Error('Desktop is quitting.');
+  const record = active(args[0]);
   if (action === 'start') {
     // The preloaded renderer keeps the usual single shortcut path fast.
     const slot = primary.id ? createRuntime() : primary;
     slot.id = record.id;
     record.runtime = slot;
+    // Join downloads immediately, before waiting for a new renderer to load.
+    await prepareGraph(record);
   }
-  const slot = record === null ? primary : record?.runtime;
-  if (!slot) return;
-  if (action === 'cancel') record.download?.controller.abort();
-  if (action === 'modelCancel') modelOperation?.download?.controller.abort();
+  if (record?.runtime) return command(record.runtime, record, action, args);
+}
+
+// A cache inspection can spend minutes waiting for Web Locks. Each outstanding
+// cache command has its own renderer, so its timeout can only end that command.
+// Reuse an idle renderer for the next file without keeping it resident.
+const idleModels = new Set();
+async function runModel(action, key, file, signal, progress) {
+  if (quitting) throw Error('Desktop is quitting.');
+  const slot = idleModels.values().next().value || createRuntime();
+  idleModels.delete(slot);
+  clearTimeout(slot.expiry);
+  const args = [key];
+  const cancel = () => resetRuntime(slot, 'Model preparation canceled.');
+  if (file) {
+    const token = crypto.randomUUID();
+    args.push(file.url, token);
+    slot.download = '/model-asset/' + token;
+    slot.progress = progress;
+    downloads.set(slot.download, { sources: new Map([[file.sourceURL, file.bytes]]), signal });
+    signal.addEventListener('abort', cancel, { once: true });
+  }
+  try {
+    return await command(slot, null, action, args);
+  } finally {
+    signal?.removeEventListener('abort', cancel);
+    downloads.delete(slot.download);
+    slot.download = slot.progress = null;
+    if (runtimes.has(slot.contents)) {
+      idleModels.add(slot);
+      slot.expiry = setTimeout(() => resetRuntime(slot), 1000);
+    }
+  }
+}
+
+async function command(slot, record, action, args) {
   try { await slot.ready; }
   catch (error) {
     resetRuntime(slot, error.message);
@@ -292,26 +351,20 @@ async function run(action, ...args) {
   }
   if (slot.window.isDestroyed()) throw Error('The local graph runtime closed.');
   if (record && slot.id !== record.id) return;
-  if (action === 'start') {
-    if (record.controller.state.phase !== 'preparing') return;
-    record.download = { controller: new AbortController(), sources: sourcesFor(record.controller.current.plan.modelKeys) };
-  }
+  if (action === 'start' && record.controller.state.phase !== 'preparing') return;
   const request = ++runtimeSequence;
-  const timeout = ['start', 'modelPrepare'].includes(action) ? 3_600_000 : action === 'press' ? 300_000 : 180_000;
+  const timeout = ['start', 'prepareFile'].includes(action) ? 3_600_000 : action === 'press' ? 300_000 : 180_000;
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => resetRuntime(slot, 'The local graph runtime did not respond.'), timeout);
+    const timer = setTimeout(() => resetRuntime(slot, record
+      ? 'The local graph runtime did not respond.' : 'The model operation timed out. Retry in Models.'), timeout);
     slot.pending.set(request, { id: record?.id, complete({ error, value }) {
       clearTimeout(timer);
       slot.pending.delete(request);
-      if (error) reject(Error(error));
+      if (error) reject(Error(desktopMessage(error)));
+      else if (!record && value?.error) resolve({ ...value, error: desktopMessage(value.error) });
       else resolve(value);
     } });
     send(slot.window, 'runtime:command', { request, action, args });
-  }).finally(() => {
-    if (action === 'start') {
-      record.download.controller.abort();
-      record.download = null;
-    }
   });
 }
 
@@ -355,13 +408,13 @@ function releaseRuntime(record) {
 
 function resetRuntime(slot, error) {
   if (!runtimes.delete(slot.contents)) return;
+  idleModels.delete(slot);
   const record = active(slot.id);
   if (record) {
-    record.download?.controller.abort();
+    record.preparing?.abort();
     record.runtime = null;
   }
   if (slot === primary) {
-    modelOperation?.download?.controller.abort();
     if (!quitting) primary = createRuntime();
   }
   if (!slot.window.isDestroyed()) slot.window.destroy();
@@ -447,37 +500,10 @@ function bindIPC() {
     });
     if (!result.canceled && result.filePath) await writeFile(result.filePath, new Uint8Array(await audioToWav(audio).arrayBuffer()), { mode: 0o600 });
   });
-  const updateModel = (key, value, reset = false) => {
-    if (reset) modelViews.clear();
-    modelViews.set(key, value);
-    send(management, 'management:model', { key, value, operation: modelActivity(), reset });
-  };
   ui('model', async (action, key = defaultModel) => {
     if (!['modelStatus', 'modelPrepare', 'modelCancel', 'modelDelete'].includes(action)
         || !desktopModels.some(model => model.key === key)) throw Error('Unknown model action or model.');
-    if (action === 'modelCancel') {
-      if (modelOperation?.key === key && modelOperation.action === 'modelPrepare') return run(action);
-      return;
-    }
-    if (modelOperation) {
-      if (action === 'modelStatus') return modelViews.get(key);
-      throw Error('Wait for the current model operation to finish.');
-    }
-    if (action === 'modelDelete' && executions.active.size) throw Error('Stop the active sessions before deleting cached models.');
-    modelOperation = { key, action };
-    if (action === 'modelPrepare') modelOperation.download = { controller: new AbortController(), sources: sourcesFor([key]) };
-    updateModel(key, { state: action === 'modelDelete' ? 'Deleting' : 'Checking' });
-    let value;
-    try { value = await run(action, key); }
-    catch (error) { value = { state: 'Error', error: error.message, retry: action }; }
-    finally {
-      modelOperation.download?.controller.abort();
-      modelOperation = null;
-    }
-    if (action === 'modelStatus' && value.state === 'Error') value.retry = action;
-    // Voice variants can share the removed files.
-    updateModel(key, value, action === 'modelDelete' && value.state !== 'Error');
-    return value;
+    return models.request(action, key);
   });
   runtimeRequest('microphone', async id => {
     const controller = controllerFor(id);
@@ -505,9 +531,9 @@ function bindIPC() {
   runtimeRequest('insert', (id, text) => controllerFor(id).insert(id, text));
   runtimeRequest('observe-selection', id => controllerFor(id).observeSelection(id));
   ipcMain.on('runtime:response', (event, result) => source(event)?.pending.get(result.request)?.complete(result));
-  fromRuntime('failure', (id, message) => { void controllerFor(id).cancel(String(message).slice(0, 700), id); });
+  fromRuntime('failure', (id, message) => { void controllerFor(id).cancel(desktopMessage(message).slice(0, 700), id); });
   fromRuntime('capture-state', (id, capturing, message) => {
-    if (typeof capturing === 'boolean') controllerFor(id).captureState(id, capturing, typeof message === 'string' ? message.slice(0, 700) : undefined);
+    if (typeof capturing === 'boolean') controllerFor(id).captureState(id, capturing, typeof message === 'string' ? desktopMessage(message).slice(0, 700) : undefined);
   });
   fromRuntime('display', (id, ...args) => controllerFor(id).display(id, ...args));
   fromRuntime('floating-display', (id, ...args) => controllerFor(id).floatingDisplay(id, ...args));
@@ -518,16 +544,9 @@ function bindIPC() {
   fromRuntime('status', (id, node, message, severity, needsActivation) => {
     const record = active(id);
     if (!record.controller.current.admitted) return;
-    const status = { id, node, message: String(message).slice(0, 700), severity, needsActivation: needsActivation === true };
+    const status = { id, node, message: desktopMessage(message).slice(0, 700), severity, needsActivation: needsActivation === true };
     record.status.set(node, status);
     send(management, 'management:node-status', status);
-  });
-  fromRuntime('preparation', (id, key, title, value) => {
-    const record = active(id);
-    if (!record.controller.current.admitted || record.controller.state.phase !== 'preparing') return;
-    record.preparation = { ...value, id, key, title };
-    send(management, 'management:preparation', record.preparation);
-    updateModel(key, value);
   });
   fromRuntime('audio', (id, node, audio) => {
     const record = active(id);
@@ -537,8 +556,9 @@ function bindIPC() {
     record.audio.set(item.clip, item);
     send(management, 'management:audio', item);
   });
-  ipcMain.on('runtime:model-progress', (event, key, progress) => {
-    if (source(event) === primary && modelOperation?.key === key && modelOperation.action === 'modelPrepare') updateModel(key, progress);
+  ipcMain.on('runtime:model-progress', (event, token, progress) => {
+    const slot = source(event);
+    if (slot?.download === '/model-asset/' + token) slot.progress(progress);
   });
   fromIndicator('stop', id => { void controllerFor(id)?.toggle(); });
   fromIndicator('dismiss', graphId => {
@@ -558,7 +578,7 @@ app.on('before-quit', async event => {
   indicator?.hide();
   let deadline;
   const runtimeCleanup = Promise.race([
-    Promise.allSettled([executions.quit(), run('modelCancel')]),
+    Promise.allSettled([executions.quit(), ...Array.from(models.operations.keys(), key => models.request('modelCancel', key))]),
     new Promise(resolve => { deadline = setTimeout(resolve, 3000); }),
   ]).finally(() => clearTimeout(deadline));
   await Promise.all([runtimeCleanup, mac && target.closeGracefully()]);
@@ -593,9 +613,7 @@ else {
     shortcuts = new GraphShortcuts(library, target, id => { if (!deleting.has(id)) void executions.toggle(id); });
     executions = new DesktopExecutions(library, {
       platform: process.platform, target, run, focusPollMs: mac ? 0 : 350,
-      checkModels(keys) {
-        if (modelOperation?.action === 'modelDelete' && keys.length) throw Error('Wait for model deletion to finish, then start again.');
-      },
+      checkModels: keys => models.check(keys),
       onChange: updateSession, onFloatingDisplay: showFloatingDisplay,
       onSelection: update => send(active(update.id)?.runtime?.window, 'runtime:selection', update),
       onDisplay: item => send(management, 'management:display', item),

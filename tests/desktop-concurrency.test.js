@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { DesktopExecutions } from '../desktop/executions.js';
 import { DesktopLibrary, DEFAULT_SHORTCUT } from '../desktop/library.js';
+import { ModelRequests } from '../desktop/model-requests.js';
+import { desktopHost } from '../desktop/graph-tools.js';
 import { GraphShortcuts } from '../desktop/shortcuts.js';
 import { createGraphRuntime } from '../desktop/graph-runtime.js';
 import { edge, graphNode, GRAPH_VERSION } from '../extension/graph.js';
@@ -182,4 +184,65 @@ test('runtime routes identical actions and selection subscriptions by execution 
   await runtime.cancel('B');
   assert.equal(listeners.size, 0);
   assert.deepEqual(seen, [['A', 'display', 'A initial'], ['B', 'display', 'updated']]);
+});
+
+test('desktop host and Node help use the graph execution labels', () => {
+  assert.ok(desktopHost.modes.includes('Run graphs'));
+  for (const { help } of Object.values(desktopHost.types)) assert.doesNotMatch(help || '', /\bLive\b/);
+});
+
+test('graph reservations cover authorization through Stop even if the saved dependencies change', async t => {
+  const { library, a } = fixture(t);
+  const key = 'moonshine-small-ja';
+  const authorizing = Promise.withResolvers(), draining = Promise.withResolvers();
+  const models = new ModelRequests({ [key]: [{ url: 'speech' }] }, () => runs.active.values(),
+    async () => ({ state: 'Not downloaded' }), () => {});
+  const runs = new DesktopExecutions(library, {
+    platform: 'darwin', onChange() {}, onDisplay() {},
+    checkModels: keys => models.check(keys),
+    target: { async request(action) { if (action === 'authorize') await authorizing.promise; } },
+    async run(action) { if (action === 'stop') await draining.promise; },
+  });
+  const starting = runs.start(a.id);
+  await assert.rejects(models.request('modelDelete', key), /before deleting files/);
+  authorizing.resolve();
+  await starting;
+  library.save(a.id, a.revision, { version: GRAPH_VERSION, nodes: [graphNode('Text', 'text'), graphNode('Display', 'view')],
+    edges: [edge('text', 'value', 'view', 'input1')] });
+  const stopping = runs.toggle(a.id);
+  await assert.rejects(models.request('modelDelete', key), /before deleting files/);
+  draining.resolve();
+  await stopping;
+  assert.equal((await models.request('modelDelete', key)).state, 'Not downloaded');
+});
+
+test('late inspection and canceled listeners cannot overwrite shared transfer progress', async () => {
+  const inspection = Promise.withResolvers(), transfer = Promise.withResolvers();
+  let report;
+  const models = new ModelRequests({ key: [{ url: 'shared', bytes: 100 }] }, () => [],
+    (action, key, file, signal, progress) => {
+      if (action === 'modelStatus') return inspection.promise;
+      assert.equal(action, 'prepareFile');
+      report = progress;
+      return transfer.promise;
+    }, () => {});
+  const stale = models.request('modelStatus', 'key');
+  const first = new AbortController(), second = new AbortController();
+  const updates = [[], []];
+  const start = (controller, index) => models.prepare('key', controller.signal, view => updates[index].push(view.downloadedBytes));
+  const canceling = start(first, 0);
+  report({ state: 'Downloading', downloadedBytes: 20 });
+  const surviving = start(second, 1);
+  assert.equal(updates[1].at(-1), 20);
+  first.abort();
+  assert.equal((await canceling).state, 'Canceled');
+  report({ state: 'Downloading', downloadedBytes: 70 });
+  assert.equal(updates[0].at(-1), 20);
+  assert.equal(updates[1].at(-1), 70);
+  transfer.resolve({ state: 'Ready' });
+  assert.equal((await surviving).state, 'Ready');
+  inspection.resolve({ state: 'Not downloaded' });
+  assert.equal((await stale).state, 'Ready');
+  assert.equal(models.views.get('key').state, 'Ready');
+  assert.equal(models.files.size, 0);
 });

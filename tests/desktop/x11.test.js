@@ -254,7 +254,7 @@ test('packaged app uses the real tray, editor, shortcut and focused desktop cont
   await expect(template).toHaveValue('before {1} after');
   await page.getByRole('button', { name: 'Back to graphs' }).click();
 
-  await page.getByRole('button', { name: 'Live', exact: true }).click();
+  await page.getByRole('button', { name: 'Run graphs', exact: true }).click();
   await page.locator('#live-graph').selectOption({ label: 'Live fixture' });
   await page.locator('#start-live').click();
   await phase('running');
@@ -264,7 +264,7 @@ test('packaged app uses the real tray, editor, shortcut and focused desktop cont
   if (!await template.isVisible()) await page.locator('[data-node="format"] .graph-heading').click();
   await template.fill('next {1}');
   await page.getByRole('button', { name: 'Back to graphs' }).click();
-  await page.getByRole('button', { name: 'Live', exact: true }).click();
+  await page.getByRole('button', { name: 'Run graphs', exact: true }).click();
   await expect(page.getByRole('tabpanel')).toHaveText('before 東京🙂 after');
   await page.locator('#stop-live').click();
   await phase('idle');
@@ -345,7 +345,7 @@ test('packaged app uses the real tray, editor, shortcut and focused desktop cont
 
   // Quit through the real XEmbed tray menu with a graph still running.
   await show();
-  await page.getByRole('button', { name: 'Live', exact: true }).click();
+  await page.getByRole('button', { name: 'Run graphs', exact: true }).click();
   await page.locator('#live-graph').selectOption({ label: 'Live fixture' });
   await page.locator('#start-live').click();
   await phase('running');
@@ -543,7 +543,7 @@ test('packaged X11 shortcut observes GTK read-only selection and keeps it for Li
     edge('action', 'trigger', 'held', 'trigger'), edge('held', 'value', 'result', 'input1')] };
   await importGraph(page, 'Selection fixture', graph);
   await selectGraph(page, 'Selection fixture');
-  await page.getByRole('button', { name: 'Live', exact: true }).click();
+  await page.getByRole('button', { name: 'Run graphs', exact: true }).click();
   const native = await gtkFixture(t, dir, '--selection');
   await activate(native.id);
   x('key', 'ctrl+a');
@@ -701,55 +701,6 @@ test('authorized focused TEXT waits for the Stop shortcut grab and follows the c
   assert.deepEqual(native.get().values, [text, afterStop[1]]);
 });
 
-test('Models can retry cache inspection and preparation after the packaged runtime crashes', { timeout: 60000 }, async t => {
-  const { app, page } = await launch(t);
-  // Hold the model request open so the real download stays in progress without using the network.
-  await app.evaluate(() => {
-    globalThis.fetch = async (_url, { signal }) => new Promise((_, reject) => {
-      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
-    });
-  });
-  const runtime = await eventually(() => app.windows().find(win => win.url().endsWith('/runtime.html')),
-    'Runtime renderer did not load');
-  // Pause the real first inspection at the cache boundary, before it can reply.
-  await runtime.evaluate(() => {
-    CacheStorage.prototype.open = () => {
-      window.inspectPending = true;
-      return new Promise(() => {});
-    };
-  });
-  const crashRuntime = () => app.evaluate(({ BrowserWindow }) => {
-    const runtime = BrowserWindow.getAllWindows().find(win => win.webContents.getURL().endsWith('/runtime.html'));
-    runtime.webContents.forcefullyCrashRenderer();
-  });
-  const status = page.locator('#model-status');
-  const prepare = page.locator('#prepare');
-  await page.getByRole('button', { name: 'Models' }).click();
-  await runtime.waitForFunction(() => window.inspectPending);
-  await expect(status).toHaveText('Checking cache…');
-  await expect(prepare).toBeDisabled();
-  await crashRuntime();
-  await expect(status).toHaveText('Error');
-  await expect(page.locator('#model-error')).toContainText('runtime closed unexpectedly');
-  await expect(prepare).toHaveText('Retry');
-  await prepare.click();
-  await expect(status).toHaveText('Not downloaded');
-  await expect(page.locator('#model-error')).toBeEmpty();
-  await expect(page.locator('#errors')).toBeEmpty();
-  await expect(prepare).toHaveText('Prepare');
-  await prepare.click();
-  await expect(status).toHaveText('Downloading');
-  await crashRuntime();
-  await expect(status).toHaveText('Error');
-  await expect(page.locator('#model-error')).toContainText('runtime closed unexpectedly');
-  await expect(prepare).toHaveText('Retry');
-  await expect(prepare).toBeEnabled();
-  await prepare.click();
-  await expect(status).toHaveText('Downloading');
-  await page.locator('#cancel-download').click();
-  await expect(status).toHaveText('Canceled');
-});
-
 test('pinned Japanese Moonshine captures PulseAudio and inserts a real offline final', {
   skip: process.env.DESKTOP_REAL_ASR !== '1', timeout: 900000,
 }, async t => {
@@ -795,7 +746,7 @@ test('pinned Japanese Moonshine captures PulseAudio and inserts a real offline f
   assert.equal(x('getwindowfocus'), native.id);
   const audio = spawn('paplay', ['--device=voice_fixture', 'tests/desktop/fixtures/konnichiwa.wav'], { stdio: 'inherit' });
   assert.equal((await once(audio, 'exit'))[0], 0);
-  await assert.rejects(page.evaluate(() => window.desktop.model('modelDelete')), /Stop the active session/);
+  await assert.rejects(page.evaluate(() => window.desktop.model('modelDelete')), /before deleting files/);
   const indicator = await windowId('^Voice typing status$');
   x('mousemove', '--window', indicator, '350', '25', 'click', '1');
   await phase('idle', 90000);

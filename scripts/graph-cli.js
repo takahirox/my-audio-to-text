@@ -16,7 +16,7 @@ const usage = `node scripts/graph-cli.js
   live update ID REVISION FILE
   mcp
 HOST is desktop or extension. FILE may be - for stdin.
-Live and MCP use the running desktop app's MAT_GRAPH_SOCKET.`;
+The live subcommands and MCP use the running desktop app's MAT_GRAPH_SOCKET.`;
 const invalid = () => { throw Object.assign(Error(usage), { code: 'USAGE' }); };
 const read = file => JSON.parse(readFileSync(file === '-' ? 0 : file, 'utf8'));
 async function run([command, ...args]) {

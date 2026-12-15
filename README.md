@@ -16,7 +16,7 @@ count (1–32)** in Settings to summarize, proofread, extract, classify or compa
 texts. Connect `input1 … inputN: TEXT` and `result → Display.input1`. Inputs are
 separate user data; the saved prompt defines the task, language and format.
 Models use existing Auto Save-prepared local WebGPU assets. Each TEXT update runs
-inference: control frequency with TextWindow, Hold or a [Live Button](docs/graph-actions.md).
+inference: control frequency with TextWindow, Hold or a [Button](docs/graph-actions.md).
 Rolling history belongs to explicit Hold feedback. Verify AI results against
 the source. Saved Summary graphs receive explicit repair guidance.
 
@@ -31,7 +31,8 @@ Speech-to-text is the most-developed processing capability today. The Chrome ext
 The standalone [desktop app](docs/desktop.md) runs saved graphs locally on
 Apple Silicon macOS and Linux X11. You can [run several graphs at once and
 assign each a global shortcut](docs/desktop.md#run-several-graphs-and-set-shortcuts).
-Its Graph Editor and Live runtime support
+Use **Launch** in Graph Library or select a graph in **Run graphs**. You can
+prepare other models while a graph runs. The editor and runtime support
 the shared Node catalog, including local CPU/WASM and WebGPU models, Graph
 Actions, audio playback, and reusable Subgraph bundles. Each app keeps its own
 graph library and verified model cache.
@@ -59,7 +60,7 @@ assets on demand. See the [Android build, install and device test guide](docs/an
 Add **Playback Audio** and connect its `audio` output to Japanese or English
 Moonshine. Connect `final` to `TextAccumulator.append`, then
 `TextAccumulator.text` to `Display.input1`. Start the graph, play a video, and
-read the transcript in **Live**. The same graph captures the authorized tab in
+read the transcript in the Display. The same graph captures the authorized tab in
 [Chrome](docs/chrome-extension.md#capture-one-playing-video), system playback on
 [macOS or Linux X11](docs/desktop.md#transcribe-playback-audio), and eligible app
 playback on [Android](docs/android.md#transcribe-playback-audio). Android's

@@ -64,19 +64,19 @@ automation can use these same controls.
    silently unless its trigger is connected. See [port contracts](port-contracts.md).
 4. Call `validate_graph` with the graph object. Check the resolved model
    requirements, actual ports, warnings and mode errors. A valid draft can
-   have inactive branches. Desktop checks Live and shortcut/tray eligibility.
+   have inactive branches. Desktop checks eligibility for **Run graphs**, shortcuts and the tray.
    The extension checks Web voice eligibility separately. Execution still
    depends on permissions, models and hardware.
 5. Save with `create_graph`, then use the returned ID with `get_graph` to
    verify the result. For edits, read the current revision, validate with
    the ID, then call `update_graph`. On conflict fetch again and reconcile
-   changes before retrying. Saving leaves shortcut and Live assignments intact.
+   changes before retrying. Saving preserves desktop shortcuts and extension assignments.
 
 [Japanese dictation](examples/japanese-dictation.json) connects microphone
 audio to Japanese Moonshine. Only `final` feeds Text Accumulator. One Display
 tab shows the complete transcript. Button triggers Hold to send that snapshot
 to Text Processing LFM2 for Japanese proofreading on demand. The second tab
-shows the result. This example is for **Live**. Running it requires the ASR
+shows the result. On desktop, open it in **Run graphs**. Running it requires the ASR
 and text models and WebGPU with shader-f16. Authoring needs none of them.
 
 [Bracketed text](examples/brackets-bundle.json) demonstrates a version 1

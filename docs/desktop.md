@@ -63,11 +63,11 @@ its GTK/XEmbed fallback. [Electron Linux tray behavior](https://www.electronjs.o
 1. Prepare the Japanese or English Moonshine model in **Models**. In Graph
    Editor connect **Playback Audio** `audio` to Moonshine `audio`. Connect
    Moonshine `final` → Text accumulator `append` → Display `input1`.
-2. Open **Live**, select the graph, and press **Start**. On macOS, allow
+2. Open **Run graphs**, select the graph, and press **Start**. On macOS, allow
    **Screen & System Audio Recording** for My Audio to Text in System Settings
    → Privacy & Security. Older macOS versions call it **Screen Recording**. Reopen the app and start again if macOS requires it.
 3. Play a video in your browser or media player. Playback stays audible. Read
-   the transcript in Live and press **Stop** to finish accepted audio or
+   the transcript in the graph’s Display and press **Stop** to finish accepted audio or
    **Cancel** to discard pending work.
 
 On Apple Silicon macOS 13 and later, ScreenCaptureKit uses the primary
@@ -98,11 +98,13 @@ a shortcut leaves the management window in the background. Closing that window
 keeps the tray and shortcuts available. **Quit** releases all shortcuts,
 capture devices, and executions.
 
-In **Live**, pick a graph and click **Start**. Choose an activity button to
+Choose **Launch** on a Graph Library entry to open its view without starting
+it. The heading and window title show the graph name. You can also select
+a graph in **Run graphs**. Click **Start** to run it. Choose an activity button to
 inspect a different execution, use its Graph Actions, play or save its clips,
 and stop or cancel it. The indicator names each active graph and marks
 recording with a red dot. The tray also lists controls by graph name. Choose
-**Live outputs and actions** in the tray to open a graph's details. **Stop**
+**Launch** in the tray to open a graph's details. **Stop**
 finishes accepted work for that graph. **Cancel** discards pending work.
 Each Floating Display belongs to one graph execution and Node.
 
@@ -128,7 +130,7 @@ macOS clipboard cleanup before the next Paste.
 The first launch keeps a copy of the original library as
 `desktop-library.json.v1` beside the profile file and atomically replaces
 the library with version 2. The old shortcut stays with the previously
-selected graph. Changing the Live selection never moves a shortcut. New,
+selected graph. Selecting a different graph in **Run graphs** never moves a shortcut. New,
 duplicated and imported graphs have no binding. Subgraph definitions cannot
 own one. Stop a graph before deleting it. Deletion releases its shortcut.
 Portable JSON, bundles and CLI/MCP graph edits keep desktop shortcuts separate.
@@ -205,14 +207,14 @@ input field**. The session holds up to 128 chunks or 1,000,000 UTF-16 code units
 in memory and reports if additional text cannot be retained. On return to a
 usable field, the app sends pending chunks in order, even during a pause in
 speech. Stop finishes capture and sends what it can. Choose the graph under
-**Live outputs and actions** in the tray and use **Review retained text** to
+**Launch** in the tray and use **Review retained text** to
 manually copy remaining text before restarting that graph. Cancel or Quit
 discards pending chunks.
 The helper consumes an edit with an uncertain result and reports it. A browser or
 custom editor may expose text for reading without an editing interface. In
 the Debian X11 fixture, Chromium 156 exposes its tested web fields that way.
 The shortcut starts or stops on key release. The desktop app supports macOS
-and Linux X11. Use Live to [transcribe playback audio](#transcribe-playback-audio).
+and Linux X11. Use **Run graphs** to [transcribe playback audio](#transcribe-playback-audio).
 
 ## Manual test on macOS
 
@@ -283,7 +285,7 @@ own window and controls.
 
 To try two windows, connect **Selected Text** to one **Floating Display**
 and a **Text** Node with a fixed string to another. Save the graph and start
-it in Live, then select text in another app. Move both windows by their
+it in **Run graphs**, then select text in another app. Move both windows by their
 handles. Select different text to check that only the first window updates.
 Clear the selection or switch to an app with no selection. Both windows
 should keep showing their text until you press **Stop** to close them.
@@ -310,14 +312,14 @@ Nested Subgraphs are outside the shared format. Existing version 15 graphs
 with `ChromeTabAudio` open as Playback Audio. Focused text output uses the
 current native caret on desktop.
 
-**Live** runs graphs with a connected Display, Floating Display, Speaker,
+To run a graph, connect a Display, Floating Display, Speaker,
 Audio player / WAV, or Focused Application Text Output. Button Nodes with executable paths appear under **Graph
 Actions**. A Button wired to `Hold.trigger` emits the held `TEXT` at every
 accepted click. Display renders text, keyed pairs, and keyed history snapshots
 in their configured tabs. Speaker plays clips and streaming audio. Audio player
 / WAV retains generated clips for replay and saving. For focused output, use a
 shortcut or the tray to keep the intended field focused at Start. You can
-also start from Live and switch focus before the first delivery.
+also start from **Run graphs** and switch focus before the first delivery.
 
 ### Process selected text
 
@@ -338,11 +340,11 @@ another app. Selecting different text replaces the value. **Stop** and
 - On-demand processing — connect `Selected Text.text → Hold.input` and
   `Button.trigger → Hold.trigger`, then connect
   `Hold.value → Text Processing.input1` and `Text Processing.result → Display.input1`.
-  Each accepted click in **Live → Graph Actions** processes the latest selection,
+  Each accepted click in **Run graphs → Graph Actions** processes the latest selection,
   including when it matches the previous click. Select text before pressing
   the Button because Text Processing requires a nonempty input.
 
-Prepare the processor's model as usual. For either graph, start in **Live** and
+Prepare the processor's model as usual. For either graph, start in **Run graphs** and
 switch to the application that has the text. You can also assign the graph
 a shortcut, select text in the external app, and use its shortcut or the
 graph's **Start** entry in the tray. Start requires neither microphone
@@ -353,7 +355,7 @@ On macOS, grant [Accessibility access](#packaged-app-permissions). On X11,
 enable AT-SPI accessibility in the desktop session. Selection is available
 from editable and read-only controls that expose it through the OS. Protected
 fields are skipped. Some applications or document views expose no usable
-selection. Graph Actions in Live use the last selection from an external
+selection. Graph Actions use the last selection from an external
 app. Selected Text uses neither the clipboard nor keyboard shortcuts to
 read text.
 
@@ -361,11 +363,25 @@ read text.
 
 Choose a model and, where applicable, a voice in **Models**. Each entry lists
 download size, requirements, and license or source notices. The editor and
-Live link directly to graph requirements. Start verifies files for the
+**Run graphs** link directly to graph requirements. Start verifies files for the
 executable graph, downloads missing ones with progress and cancellation,
 and initializes its Workers before requesting microphone access or running
-sources. Prepared files are reverified and reused offline. Stop all graphs
-before deleting cached files. Voice variants can share files.
+sources. Prepared files are reverified and reused offline.
+
+You can start a ready graph while other graphs or **Models** download files.
+Select another model and click **Prepare** to prepare it independently.
+Switch back to see its progress, **Cancel download**, or **Retry** after a
+failure. Graphs and manual requests share a transfer for the same file.
+Canceling a request leaves the transfer running for anyone still waiting.
+A failed download affects only graphs that need that file. Retry reuses
+files already verified in the cache.
+
+**Delete** is available for unused files while other graphs run. The app
+reserves a graph's files from Start through teardown, including dependencies
+in Subgraphs and weights shared by different voices. If Delete is unavailable,
+check the message in **Models** for the graph or operation using those files.
+During deletion, wait for it to finish before starting a graph that needs
+any of those files. Other graphs can start immediately.
 
 - **CPU/WASM** runs both Moonshine recognizers, IfCondition, Supertonic 3, and
   Kokoro. Kokoro's Japanese `jf_alpha` voice also requires the OpenJTalk
@@ -374,7 +390,7 @@ before deleting cached files. Voice variants can share files.
   available RAM for PLaMo.
 - **Worker WebGPU** runs TranslateGemma, LFM2.5, Qwen3.5, Qwen3-TTS, and
   CosyVoice3. LFM2.5 and Qwen3.5 also require `shader-f16`. Models can need
-  several GB of free RAM/GPU memory per Node. Live reports the specific
+  several GB of free RAM/GPU memory per Node. The graph view reports the specific
   capability or initialization error if the machine cannot load a model.
   WebGPU availability depends on the GPU, driver, and OS. Linux X11 can run
   the same graphs where its Chromium Worker exposes the required features.
@@ -385,7 +401,7 @@ details and [Moonshine pins and notices](optional-asr-nodes.md) for ASR.
 ### Example graphs
 
 Add the listed Nodes in Graph Editor, wire their named ports, and choose the
-saved graph in Live.
+saved graph in **Run graphs**.
 
 - **Translation**. For Japanese to English, connect a Japanese `Text.value`
   to `TranslateGemma4B.text`, then connect the translation's `text` output
@@ -419,8 +435,9 @@ Each live execution has a sandboxed hidden renderer that owns its capture,
 Pipeline, inference Workers, and Speaker playback. The management and indicator use
 their own narrowly scoped bridges. Only the runtime can request microphone
 access during an intentional Start. Packaged resources load through a local
-Electron protocol. The main process transports only the pinned files for
-each authorized preparation. Speech and text are processed locally.
+Electron protocol. Cache operations run in separate sandboxed
+renderers. The main process authorizes each transfer for a single pinned
+file and its requesting renderer. Speech and text are processed locally.
 
 The Electron profile holds `desktop-library.json`, graph editor draft
 recovery state, and the verified model cache. The profile lives in
@@ -453,7 +470,7 @@ including cancellation while another Paste is in flight. See the
 [concurrency validation record](evidence/desktop-439.md) for the tested hosts
 and fixture limits.
 
-The basic macOS check exercises the packaged management and Live renderers,
+The basic macOS check exercises the packaged management and graph renderers,
 native shortcut conflicts, residency after closing the window, and shortcut
 release at Quit. The suite also relaunches the package to verify Auto Save
 draft recovery. A controlled AppKit editor uses its native pasteboard
@@ -548,7 +565,7 @@ submission state are preserved, and verifies the next chunk reaches an
 eligible editor in another app. Put
 `chromium` on `PATH` or set `DESKTOP_TEST_CHROMIUM` to its executable path.
 The Playback Audio smoke plays a fixture into a separate default output,
-checks its 16 kHz mono monitor stream and Live transcript with fixture ASR,
+checks its 16 kHz mono monitor stream and displayed transcript with fixture ASR,
 then checks cleanup on Stop and monitor removal.
 The model smoke additionally downloads the pinned
 weights, plays a licensed speech fixture into a virtual microphone, and tests

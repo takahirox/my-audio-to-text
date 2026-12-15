@@ -16,7 +16,7 @@ const sections = [...document.querySelectorAll('main > section')];
 const nav = [...document.querySelectorAll('nav [data-page]')];
 const displays = new Map(), audioPlayers = new Map(), modelViews = new Map(), statusRows = new Map();
 const liveModelKeys = new Map();
-let desktopView, modelOperation, sessionId, licenseTicket = 0;
+let desktopView, androidOperation, sessionId, licenseTicket = 0;
 let current, currentPage, editor, draft, editorId, lastLibrary, lastDisplaySpecs, actionError = '';
 
 function errorNotice() { element('errors').textContent = actionError || current?.session.error || ''; }
@@ -37,8 +37,20 @@ function button(label, action) {
   return control;
 }
 
+if (android) {
+  nav.find(control => control.dataset.page === 'live').textContent = 'Live';
+  element('live-title').textContent = 'Live';
+}
+
+function windowTitle() {
+  if (android) return;
+  const name = element('live-title').textContent;
+  document.title = currentPage === 'live' ? name + ' · My Audio to Text' : 'My Audio to Text';
+}
+
 function navigate(page) {
   currentPage = page;
+  windowTitle();
   for (const section of sections) section.hidden = section.id !== page;
   for (const control of nav) {
     if (control.dataset.page === (page === 'editor' ? 'library' : page)) control.setAttribute('aria-current', 'page');
@@ -169,7 +181,11 @@ function renderLibrary(library) {
     row.append(name, actions);
     graphs.append(row);
     if (!android && entry.kind !== 'subgraph') {
-      actions.append(button('Delete', async () => {
+      actions.append(button('Launch', () => {
+        picker.value = entry.id;
+        update(desktopView);
+        navigate('live');
+      }), button('Delete', async () => {
         if (!confirm('Delete ' + entry.name + ' and its shortcut?')) return;
         await flush();
         await host.remove(entry.id);
@@ -214,18 +230,29 @@ function progressBar(id, view) {
   }
 }
 
+function renderStart(value) {
+  const keys = liveModelKeys.get(element('live-graph').value);
+  const deleting = keys?.find(key => desktopView?.modelOperations[key]?.deleting);
+  element('start-live').disabled = value.session.phase !== 'idle' || !keys || !!deleting;
+  element('start-live').title = deleting ? 'Wait for file deletion to finish for ' + deleting : '';
+}
+
 function renderModel() {
   const model = modelViews.get(modelPicker.value), state = model?.state || 'Unchecked';
-  const active = android ? current?.session.phase !== 'idle' : desktopView.executions.some(run => run.session.phase !== 'idle');
-  const busy = !!modelOperation;
+  const active = android && current?.session.phase !== 'idle';
+  const operation = android ? androidOperation : desktopView.modelOperations[modelPicker.value];
+  const busy = !!(operation?.action || operation?.deleting);
+  const conflict = element('model-conflict');
+  conflict.textContent = operation?.conflict ? 'Delete unavailable. ' + operation.conflict : '';
+  conflict.hidden = !conflict.textContent;
   element('model-status').textContent = state === 'Checking' ? 'Checking cache…' : state;
   element('model-error').textContent = model?.error || '';
   const prepare = element('prepare');
   prepare.textContent = ['Error', 'Canceled'].includes(state) ? 'Retry' : 'Prepare';
-  prepare.disabled = (android && active) || busy || state === 'Ready';
+  prepare.disabled = !!active || busy || state === 'Ready';
   prepare.onclick = () => modelAction(model?.retry || 'modelPrepare');
-  element('cancel-download').hidden = modelOperation?.key !== modelPicker.value || modelOperation.action !== 'modelPrepare';
-  element('delete-model').disabled = active || busy || !model?.cachedBytes;
+  element('cancel-download').hidden = (android && operation?.key !== modelPicker.value) || operation?.action !== 'modelPrepare';
+  element('delete-model').disabled = !!active || busy || !!operation?.conflict || !model?.cachedBytes;
   progressBar('model-progress', model);
 }
 
@@ -234,18 +261,20 @@ const modelAction = run(async (action, key = modelPicker.value) => {
   // Progress and the final state arrive through the model update event.
 });
 
-function modelUpdate({ key, value, operation, reset }) {
+function modelUpdate({ key, value, operation, operations, reset }) {
   if (!android) {
-    desktopView.modelOperation = operation;
+    desktopView.modelOperations = operations;
     if (reset) desktopView.models = {};
     desktopView.models[key] = value;
   }
-  const finished = modelOperation && !operation;
-  modelOperation = operation;
+  const finished = androidOperation && !operation;
+  androidOperation = operation;
   if (reset) modelViews.clear();
   modelViews.set(key, value);
   renderModel();
   renderGraphModels();
+  if (!android && value.state === 'Unchecked' && key === modelPicker.value && currentPage === 'models') void inspectModel();
+  if (!android) renderStart(current);
   if (finished && currentPage === 'models' && key !== modelPicker.value) void modelAction('modelStatus');
 }
 
@@ -256,7 +285,9 @@ async function inspectModel() {
   element('model-requirements').textContent = model.requirements || '';
   const notice = element('model-license');
   notice.textContent = '';
-  const verifying = modelOperation ? undefined : modelAction('modelStatus');
+  const state = modelViews.get(model.key)?.state;
+  const verifying = androidOperation || (!android && ['Error', 'Canceled'].includes(state))
+    ? undefined : modelAction('modelStatus');
   const licenses = [model.url, ...(model.links || []).map(link => link.url).filter(url => url.endsWith('.txt'))];
   try {
     const contents = await Promise.all(licenses.map(async url => {
@@ -425,6 +456,8 @@ function update(value) {
       picker.value = live[0].graphId;
     }
     const selected = runs.find(run => run.graphId === picker.value);
+    element('live-title').textContent = selected?.name || picker.selectedOptions[0]?.text || 'Run graphs';
+    windowTitle();
     const list = element('live-sessions');
     const rows = runs.filter(run => run.session.phase !== 'idle' || run.session.error || run.session.retainedText);
     list.hidden = !rows.length;
@@ -449,7 +482,7 @@ function update(value) {
   } else renderLibrary(value.library);
   current = value;
   if (editor) editor.definitions = value.library.graphs;
-  modelOperation = value.modelOperation;
+  androidOperation = value.modelOperation;
   modelViews.clear();
   for (const [key, model] of Object.entries(value.models)) modelViews.set(key, model);
   const next = android ? value.session.id : value.execution;
@@ -474,7 +507,7 @@ function update(value) {
   }
   const { phase, microphone } = value.session;
   const active = phase !== 'idle';
-  element('start-live').disabled = active || !liveModelKeys.has(element('live-graph').value);
+  renderStart(value);
   element('live-graph').disabled = !!android && active;
   element('stop-live').hidden = phase !== 'running';
   element('cancel-live').hidden = !active || phase === 'canceling';
