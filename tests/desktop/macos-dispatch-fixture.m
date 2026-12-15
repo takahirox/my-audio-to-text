@@ -185,8 +185,11 @@ static AXError copyParameterized(AXUIElementRef element, CFStringRef attribute, 
 static AXError setAttribute(AXUIElementRef element, CFStringRef attribute, CFTypeRef value) {
     (void)element;
     assert(CFEqual(attribute, CFSTR("AXEnhancedUserInterface")));
-    if (value == kCFBooleanTrue) chromeEnables++;
-    else chromeDisables++;
+    if (value == kCFBooleanTrue) {
+        chromeEnables++;
+        if (provider[@"activationUnsupported"]) return kAXErrorAttributeUnsupported;
+        if ([provider[@"activationDelay"] floatValue] > globalAXTimeout) return kAXErrorCannotComplete;
+    } else chromeDisables++;
     return kAXErrorSuccess;
 }
 

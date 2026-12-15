@@ -134,6 +134,7 @@ static id focusedField(AXUIElementRef application, pid_t pid, BOOL *unverifiedOw
 static NSString *selectionToken;
 static NSString *lastSelection;
 static NSMutableDictionary<NSNumber *, id> *chromeApplications;
+static NSMutableSet<NSNumber *> *chromeActivationUnsupported;
 static NSMutableSet<NSString *> *selectionWarnings;
 static BOOL showingSelectionWarning;
 static pid_t slowSelectionPID;
@@ -173,6 +174,7 @@ static void stopSelection(void) {
             CFSTR("AXEnhancedUserInterface"), kCFBooleanFalse);
     }
     chromeApplications = nil;
+    chromeActivationUnsupported = nil;
 }
 
 static void warnSelection(AXError error) {
@@ -201,12 +203,14 @@ static NSString *readSelectedText(AXUIElementRef field, BOOL webArea, AXQuery *q
     NSString *direct = webArea ? nil : directSelection(field, query);
     if (direct.length) return direct;
 
-    // Web areas can return an empty conventional selection even when their
-    // opaque marker range spans text in several different DOM nodes.
+    // Web areas prefer markers for selections spanning DOM nodes, but either
+    // representation can be empty while the other still has selected text.
     id markers = attribute(field, CFSTR("AXSelectedTextMarkerRange"), query);
+    NSString *markerText = nil;
     if (markers) {
         id text = queryValue(field, CFSTR("AXStringForTextMarkerRange"), markers, query);
-        if ([text isKindOfClass:NSString.class]) return text;
+        if ([text isKindOfClass:NSString.class]) markerText = text;
+        if (markerText.length) return markerText;
     }
     if (webArea) direct = directSelection(field, query);
     if (direct.length) return direct;
@@ -214,7 +218,7 @@ static NSString *readSelectedText(AXUIElementRef field, BOOL webArea, AXQuery *q
     CFRange range;
     if (rangeValue && CFGetTypeID((__bridge CFTypeRef)rangeValue) == AXValueGetTypeID() &&
         AXValueGetValue((__bridge AXValueRef)rangeValue, kAXValueCFRangeType, &range) && range.location >= 0) {
-        if (!range.length && !markers) return @"";
+        if (!range.length && (!markers || markerText)) return @"";
         if (range.length > 0) {
             id text = queryValue(field, kAXStringForRangeParameterizedAttribute, rangeValue, query);
             if ([text isKindOfClass:NSString.class] && [text length]) return text;
@@ -223,7 +227,8 @@ static NSString *readSelectedText(AXUIElementRef field, BOOL webArea, AXQuery *q
         }
     }
     // An unresolved range or failed query is not evidence of a clear.
-    return markers || rangeValue || query->error ? nil : direct;
+    if (rangeValue || query->error) return nil;
+    return markers ? markerText : direct;
 }
 
 // Terminal can report a window or scroll area instead of its text view.
@@ -260,11 +265,20 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query) 
     pid_t pid = front.processIdentifier;
     id application = CFBridgingRelease(AXUIElementCreateApplication(pid));
     AXUIElementRef app = (__bridge AXUIElementRef)application;
-    if ([front.bundleIdentifier isEqual:@"com.google.Chrome"] && !chromeApplications[@(pid)]) {
+    if ([front.bundleIdentifier isEqual:@"com.google.Chrome"] && !chromeApplications[@(pid)] &&
+        ![chromeActivationUnsupported containsObject:@(pid)]) {
         // Chrome builds its web tree asynchronously. Repeated writes restart
-        // its debounce timer. Other providers need no activation.
-        AXUIElementSetAttributeValue(app, CFSTR("AXEnhancedUserInterface"), kCFBooleanTrue);
-        chromeApplications[@(pid)] = application;
+        // its debounce timer. Only successful requests need balancing on Stop.
+        AXError status = AXUIElementSetAttributeValue(app, CFSTR("AXEnhancedUserInterface"), kCFBooleanTrue);
+        if (status == kAXErrorSuccess) {
+            chromeApplications[@(pid)] = application;
+        } else if (status == kAXErrorAttributeUnsupported || status == kAXErrorNotImplemented) {
+            [chromeActivationUnsupported addObject:@(pid)];
+        } else {
+            // Use the same poll backoff and longer timeout as failed reads.
+            query->error = status;
+            return nil;
+        }
     }
     id field = selectionFocus(app, front, query);
     id element = field;
@@ -631,6 +645,7 @@ static void handle(NSDictionary *message) {
             respond(request, permissionError);
         } else {
             chromeApplications = [NSMutableDictionary dictionary];
+            chromeActivationUnsupported = [NSMutableSet set];
             selectionWarnings = [NSMutableSet set];
             selectionToken = id;
             nextSelectionRead = 0;
