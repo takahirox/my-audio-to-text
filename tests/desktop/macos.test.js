@@ -590,6 +590,53 @@ test('macOS Selected Text keeps complete web ranges and verifies slow child fall
   }
 });
 
+test('macOS Selected Text keeps a complete page across slow, recovered and slow markers', async t => {
+  const tool = await compileDispatchFixture(t);
+  for (const bundle of ['com.google.Chrome', 'com.apple.Safari']) {
+    for (const path of ['direct', 'range']) {
+      for (const focusDelay of [0.5, 0.7]) {
+        await t.test(`${bundle} ${path} focus=${focusDelay}`, async t => {
+          const { configure, controller, selections } = dispatchFixture(t, tool);
+          const text = 'first\nsecond';
+          const page = { bundle, webParent: true, childDirect: 'first', marker: 'opaque',
+            text, [path]: text, [path + 'Delay']: 1.5, focusDelay, delay: 2.5 };
+          const poll = async (provider, count, options = {}) => {
+            for (let i = 0; i < count; i++) {
+              const state = await configure({ provider, advance: 1000, ...options });
+              assert.ok(state.pollMs <= 3000, `poll took ${state.pollMs} ms`);
+            }
+          };
+          const emitted = () => selections.map(update => update.text);
+          await configure({ fieldRole: 'AXStaticText', provider: page });
+          await controller.start({ selectedText: true, displays: [], graph: {} });
+          await controller.observeSelection(controller.current.id); // First slow poll.
+          await poll(page, 3);
+          assert.deepEqual(emitted(), ['first', text]);
+          await poll({ ...page, delay: 0.1 }, 1);
+          await poll(page, 4);
+          assert.deepEqual(emitted(), ['first', text]);
+
+          // Let the child answer quickly while every page route times out.
+          const unavailable = { bundle, webParent: true, childDirect: 'first', marker: 'opaque',
+            delay: 2.5, range: 'late', rangeDelay: 2.5, focusDelay: 0.1 };
+          await poll(unavailable, 8);
+          assert.deepEqual(emitted(), ['first', text]);
+          const changed = { ...unavailable, childDirect: 'changed' };
+          await poll(changed, 4);
+          assert.deepEqual(emitted(), ['first', text, 'changed']);
+
+          // Another focus in the same web area can select the same fragment.
+          const recovered = { ...changed, delay: 0.1, text: 'changed\nsecond' };
+          await poll(recovered, 1);
+          await poll(changed, 1, { focused: 1 });
+          assert.deepEqual(emitted(), ['first', text, 'changed', recovered.text, 'changed']);
+          await controller.stop();
+        });
+      }
+    }
+  }
+});
+
 test('macOS Selected Text budgets activation, discovery and a slower final focus check', async t => {
   const { configure, controller, selections, warnings } = dispatchFixture(t, await compileDispatchFixture(t));
   await configure({ fieldRole: 'AXStaticText', selection: 'previous' });
