@@ -2,6 +2,8 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, protocol, scre
 import { mkdirSync, readFileSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { dirname, extname, join, resolve, sep } from 'node:path';
+import { desktopTools } from './graph-tools.js';
+import { serveGraphs } from './graph-socket.js';
 import { DesktopLibrary } from './library.js';
 import { planGraph } from './graph.js';
 import { exportDraft } from '../extension/graph-library.js';
@@ -37,7 +39,7 @@ let library, controller, target, tray, runtime, management, indicator, runtimeRe
 let shortcutError = '', registeredShortcut, quitting = false, shutDown = false;
 let modelOperation, graphDownload, shortcutChanging = false, runtimeSequence = 0, audioSequence = 0;
 let shortcutSession, shortcutContext = 0;
-let trayMenu;
+let trayMenu, graphServer;
 const playback = new PlaybackCapture(join(dirname(process.execPath), 'playback-audio'),
   (id, pcm) => send(runtime, 'runtime:playback-audio', id, pcm),
   (id, message) => { void controller.cancel(message, id); });
@@ -533,6 +535,7 @@ app.on('before-quit', async event => {
   event.preventDefault();
   if (quitting) return;
   quitting = true;
+  graphServer?.close();
   tray?.destroy();
   indicator?.hide();
   let deadline;
@@ -600,6 +603,17 @@ else {
     }
     publish();
     management.show();
+    if (process.env.MAT_GRAPH_SOCKET) {
+      const failed = error => console.error('Graph tools unavailable:', error.message);
+      try {
+        const call = desktopTools(library, publish);
+        graphServer = serveGraphs(process.env.MAT_GRAPH_SOCKET, (name, args) => {
+          if (quitting) throw Error('Desktop app is quitting.');
+          return call(name, args);
+        });
+        graphServer.on('error', failed);
+      } catch (error) { failed(error); }
+    }
   }).catch(error => {
     console.error(error.message);
     if (Notification.isSupported()) new Notification({ title: 'My Audio to Text', body: error.message }).show();

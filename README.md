@@ -37,6 +37,13 @@ See the [desktop guide](docs/desktop.md#graphs-and-models) for model
 requirements, portable graphs, and translation, text processing, and speech
 synthesis examples.
 
+## Author graphs with an agent
+
+[Discover Node contracts, validate JSON and manage saved graphs](docs/graph-authoring.md)
+with the CLI, desktop MCP or experimental Chrome WebMCP. Try the
+[Japanese dictation and proofreading graph](docs/examples/japanese-dictation.json)
+without loading any models during authoring.
+
 ## Android
 
 The standalone [Android app](docs/android.md) runs saved graphs on Android 13
