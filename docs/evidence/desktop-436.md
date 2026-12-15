@@ -26,9 +26,11 @@ after the fix.
 - The production `focused-text` helper compiled with the packaging flags,
   including `-O2 -mmacosx-version-min=13.0 -Wall -Wextra -Werror`.
 - `npm run test:desktop -- --test-name-pattern="macOS (keeps the last nonempty AX|Cancel ends active AX|Selected Text|clipboard paste|WebKit Paste)"`
-  reported 27 passes and zero failures, including eight selection tests.
+  reported 29 passes and zero failures, including ten selection tests.
   The selection checks posted no keys and left the private pasteboard unchanged.
-- Two X11 selection tests passed in an arm64 Linux container under Xvfb.
+- Two X11 selection tests passed in an arm64 Linux container under Xvfb
+  during main integration. The macOS timeout revision left Linux unchanged
+  and did not rerun those tests.
   GTK and Mousepad exercised clears, app switches and repeated selections.
   On both platforms, Cancel ended observation and a fresh session emitted
   the same text again while ignoring late events from the previous session.
@@ -47,6 +49,21 @@ A focus change during an empty marker read followed by an
 `AXSelectedTextRange` timeout produced no warning. After recovery, a
 timeout on the current field warned once despite repeated failures.
 Successful reads cleared the warning even when the text was unchanged.
+
+## Persistent AX timeout regressions
+
+On the reviewed PR head `5ed4b89`, four simulated polls made no direct
+selection reads in either of two fixtures. Safari's web marker lookup and
+Chrome's tree activation each had a 2.5-second delay in their respective
+fixtures. Both exceeded the one-second timeout and the two-second retry.
+
+With the fixes, Safari returned exact direct and range text, discarded a
+fallback after focus moved and skipped protected content. Chrome returned
+the exact field text while activation kept failing. The fixture also charged
+the simulated clock for both timeouts on a Chrome page. A poll without an
+activation attempt left time to read the page and recheck focus. When the
+provider recovered, complete markers took precedence again and Stop
+balanced the one successful activation.
 
 ## Optional live application checks
 

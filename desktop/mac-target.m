@@ -135,6 +135,7 @@ static NSString *selectionToken;
 static NSString *lastSelection;
 static NSMutableDictionary<NSNumber *, id> *chromeApplications;
 static NSMutableSet<NSNumber *> *chromeActivationUnsupported;
+static pid_t deferredActivationPID;
 static NSMutableSet<NSString *> *selectionWarnings;
 static BOOL showingSelectionWarning;
 static pid_t slowSelectionPID;
@@ -168,6 +169,7 @@ static void stopSelection(void) {
     selectionWarnings = nil;
     showingSelectionWarning = NO;
     slowSelectionPID = 0;
+    deferredActivationPID = 0;
     for (id application in chromeApplications.allValues) {
         // Balance Chrome's reference-counted request, including on pipe closure.
         AXUIElementSetAttributeValue((__bridge AXUIElementRef)application,
@@ -199,18 +201,25 @@ static NSString *directSelection(AXUIElementRef field, AXQuery *query) {
     return [text isKindOfClass:NSString.class] ? text : nil;
 }
 
-static NSString *readSelectedText(AXUIElementRef field, BOOL webArea, AXQuery *query) {
+static NSString *readSelectedText(AXUIElementRef field, BOOL webArea, BOOL retry, AXQuery *query) {
     NSString *direct = webArea ? nil : directSelection(field, query);
-    if (direct.length) return direct;
+    if (direct.length || query->error) return direct;
 
     // Web areas prefer markers for selections spanning DOM nodes, but either
     // representation can be empty while the other still has selected text.
-    id markers = attribute(field, CFSTR("AXSelectedTextMarkerRange"), query);
+    AXQuery markerQuery = *query;
+    id markers = attribute(field, CFSTR("AXSelectedTextMarkerRange"), &markerQuery);
     NSString *markerText = nil;
     if (markers) {
-        id text = queryValue(field, CFSTR("AXStringForTextMarkerRange"), markers, query);
+        id text = queryValue(field, CFSTR("AXStringForTextMarkerRange"), markers, &markerQuery);
         if ([text isKindOfClass:NSString.class]) markerText = text;
         if (markerText.length) return markerText;
+    }
+    // Give complete markers the longer retry before accepting a conventional
+    // selection. Both paths share the deadline for the final focus check.
+    if (markerQuery.error == kAXErrorCannotComplete && !retry) {
+        query->error = markerQuery.error;
+        return nil;
     }
     if (webArea) direct = directSelection(field, query);
     if (direct.length) return direct;
@@ -218,7 +227,7 @@ static NSString *readSelectedText(AXUIElementRef field, BOOL webArea, AXQuery *q
     CFRange range;
     if (rangeValue && CFGetTypeID((__bridge CFTypeRef)rangeValue) == AXValueGetTypeID() &&
         AXValueGetValue((__bridge AXValueRef)rangeValue, kAXValueCFRangeType, &range) && range.location >= 0) {
-        if (!range.length && (!markers || markerText)) return @"";
+        if (!range.length && !markerQuery.error && (!markers || markerText)) return @"";
         if (range.length > 0) {
             id text = queryValue(field, kAXStringForRangeParameterizedAttribute, rangeValue, query);
             if ([text isKindOfClass:NSString.class] && [text length]) return text;
@@ -227,6 +236,7 @@ static NSString *readSelectedText(AXUIElementRef field, BOOL webArea, AXQuery *q
         }
     }
     // An unresolved range or failed query is not evidence of a clear.
+    if (!query->error) query->error = markerQuery.error;
     if (rangeValue || query->error) return nil;
     return markers ? markerText : direct;
 }
@@ -263,9 +273,16 @@ static id selectionFocus(AXUIElementRef app, NSRunningApplication *front, AXQuer
 
 static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, BOOL *stale) {
     pid_t pid = front.processIdentifier;
+    BOOL retry = slowSelectionPID == pid;
+    AXError activationError = kAXErrorSuccess;
     id application = CFBridgingRelease(AXUIElementCreateApplication(pid));
     AXUIElementRef app = (__bridge AXUIElementRef)application;
-    if ([front.bundleIdentifier isEqual:@"com.google.Chrome"] && !chromeApplications[@(pid)] &&
+    if (deferredActivationPID == pid) {
+        // Reserve a full poll for reads. Another two-second activation attempt
+        // could leave too little time for web markers and the focus recheck.
+        deferredActivationPID = 0;
+        activationError = kAXErrorCannotComplete;
+    } else if ([front.bundleIdentifier isEqual:@"com.google.Chrome"] && !chromeApplications[@(pid)] &&
         ![chromeActivationUnsupported containsObject:@(pid)]) {
         // Chrome builds its web tree asynchronously. Repeated writes restart
         // its debounce timer. Only successful requests need balancing on Stop.
@@ -274,14 +291,20 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, 
             chromeApplications[@(pid)] = application;
         } else if (status == kAXErrorAttributeUnsupported || status == kAXErrorNotImplemented) {
             [chromeActivationUnsupported addObject:@(pid)];
-        } else {
-            // Use the same poll backoff and longer timeout as failed reads.
+        } else if (status == kAXErrorCannotComplete && !retry) {
             query->error = status;
             return nil;
+        } else {
+            // Keep retrying activation, but Chrome may already expose the field.
+            activationError = status;
+            if (status == kAXErrorCannotComplete) deferredActivationPID = pid;
         }
     }
     id field = selectionFocus(app, front, query);
-    if (!field) return nil;
+    if (!field) {
+        if (!query->error) query->error = activationError;
+        return nil;
+    }
     id element = field;
     id terminalArea = nil;
     id textElement = nil;
@@ -319,7 +342,7 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, 
         BOOL webArea = [role isEqual:@"AXWebArea"];
         BOOL textField = [role isEqual:@"AXTextField"] || [role isEqual:@"AXTextArea"];
         if (!text.length || webArea || textField) {
-            NSString *selection = readSelectedText(candidate, webArea, query);
+            NSString *selection = readSelectedText(candidate, webArea, retry, query);
             if (!text.length || selection.length) {
                 text = selection;
                 textElement = element;
@@ -342,6 +365,7 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, 
         if (!query->error) query->error = check.error;
         return nil;
     }
+    if (!text.length && !query->error) query->error = activationError;
     if (query->error) return nil;
     if (text) watchSelection(textElement, provider);
     return text;

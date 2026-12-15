@@ -158,14 +158,20 @@ static AXError copyAttribute(AXUIElementRef element, CFStringRef attribute, CFTy
     return result ? kAXErrorSuccess : kAXErrorAttributeUnsupported;
 }
 
+static BOOL providerTimedOut(NSString *key) {
+    float delay = [provider[key] floatValue];
+    timeMs += MIN(delay, globalAXTimeout) * 1000;
+    return delay > globalAXTimeout;
+}
+
 static AXError copyParameterized(AXUIElementRef element, CFStringRef attribute, CFTypeRef parameter, CFTypeRef *value) {
     if (CFEqual(attribute, CFSTR("AXStringForTextMarkerRange"))) {
         assert((__bridge id)parameter == provider[@"marker"]);
         if (provider[@"webParent"]) assert((__bridge id)element == fields[2]);
         markerReads++;
         if (provider[@"unresolved"]) return kAXErrorParameterizedAttributeUnsupported;
-        if ([provider[@"delay"] floatValue] > globalAXTimeout) return kAXErrorCannotComplete;
         if (provider[@"moveFocus"]) focused = 1;
+        if (providerTimedOut(@"delay")) return kAXErrorCannotComplete;
         *value = CFBridgingRetain(provider[@"text"]);
     } else {
         CFRange range;
@@ -189,7 +195,7 @@ static AXError setAttribute(AXUIElementRef element, CFStringRef attribute, CFTyp
     if (value == kCFBooleanTrue) {
         chromeEnables++;
         if (provider[@"activationUnsupported"]) return kAXErrorAttributeUnsupported;
-        if ([provider[@"activationDelay"] floatValue] > globalAXTimeout) return kAXErrorCannotComplete;
+        if (providerTimedOut(@"activationDelay")) return kAXErrorCannotComplete;
     } else chromeDisables++;
     return kAXErrorSuccess;
 }

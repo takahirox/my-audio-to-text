@@ -390,6 +390,61 @@ test('macOS Selected Text retries Chrome activation and disables only successful
   assert.deepEqual(selections.map(update => update.text), ['previous', 'page', 'field']);
 });
 
+test('macOS Selected Text reads Chrome fields while tree activation keeps timing out', async t => {
+  const { configure, controller, selections } = dispatchFixture(t, await compileDispatchFixture(t));
+  const direct = '  Chrome café\t東京🙂\n ';
+  const field = { bundle: 'com.google.Chrome', direct, activationDelay: 2.5 };
+  await configure({ fieldRole: 'AXTextField', provider: field });
+  await controller.start({ selectedText: true, displays: [], graph: {} });
+  const { id } = controller.current;
+  await controller.observeSelection(id);
+  for (let i = 0; i < 3; i++) await configure({ advance: 1000 });
+  const state = await configure();
+  assert.ok(state.chromeEnables >= 2);
+  assert.ok(state.selectionReads > 0);
+  assert.equal(await controller.observeSelection(id), direct);
+  assert.equal(controller.state.selectionWarning, '');
+  await configure({ provider: { ...field, direct: '' }, advance: 1000 });
+  assert.equal(await controller.observeSelection(id), direct);
+  // Two consecutive two-second timeouts would exhaust the three-second poll.
+  const page = { ...field, marker: 'opaque', text: 'page', direct: 'page', delay: 2.5 };
+  await configure({ fieldRole: 'AXWebArea', provider: page, advance: 1000 });
+  await configure({ advance: 1000 });
+  assert.equal(await controller.observeSelection(id), page.direct);
+  await configure({ provider: { ...page, activationDelay: 0, delay: 0, text: 'complete' }, advance: 1000 });
+  assert.deepEqual(selections.map(update => update.text), [direct, 'page', 'complete']);
+  await controller.stop();
+  assert.equal((await configure()).chromeDisables, 1);
+});
+
+test('macOS Selected Text reads Safari text and ranges when web markers keep timing out', async t => {
+  const { configure, controller, selections, warnings } = dispatchFixture(t, await compileDispatchFixture(t));
+  const text = '  Safari café\n\t東京🙂 ';
+  const page = { bundle: 'com.apple.Safari', marker: 'opaque', text, direct: text, delay: 2.5 };
+  await configure({ fieldRole: 'AXWebArea', provider: page });
+  await controller.start({ selectedText: true, displays: [], graph: {} });
+  const { id } = controller.current;
+  await controller.observeSelection(id);
+  for (let i = 0; i < 3; i++) await configure({ advance: 1000 });
+  const state = await configure();
+  assert.ok(state.markerReads >= 2);
+  assert.ok(state.selectionReads > 0);
+  assert.equal(await controller.observeSelection(id), text);
+  assert.equal(controller.state.selectionWarning, '');
+  await configure({ provider: { ...page, direct: 'stale', moveFocus: true }, advance: 1000 });
+  const protectedState = await configure({ protectedContent: true, provider: page, advance: 1000 });
+  assert.equal(protectedState.selectionReads, state.selectionReads + 1);
+  assert.equal(await controller.observeSelection(id), text);
+  const range = '  range\n東京🙂 ';
+  await configure({ protectedContent: false, provider: { ...page, direct: '', range }, advance: 1000 });
+  await configure({ provider: { ...page, direct: '' }, advance: 1000 });
+  assert.equal(await controller.observeSelection(id), range);
+  assert.equal(warnings.length, 1);
+  await configure({ provider: { ...page, delay: 0, text: 'complete', direct: 'partial' }, advance: 1000 });
+  assert.deepEqual(selections.map(update => update.text), [text, range, 'complete']);
+  await controller.stop();
+});
+
 test('macOS Selected Text checks conventional selections for empty web markers and retains the last text', async t => {
   const { configure, controller, selections } = dispatchFixture(t, await compileDispatchFixture(t));
   const empty = { marker: 'opaque', text: '' };
