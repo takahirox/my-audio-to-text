@@ -322,6 +322,32 @@ test('macOS keeps the last nonempty AX selection across app switches and clears 
   await controller.cancel();
 });
 
+test('macOS Cancel ends active AX observation and lets a fresh session emit the same selection', async t => {
+  const { configure, controller, selections } = dispatchFixture(t, await compileDispatchFixture(t));
+  const plan = { selectedText: true, displays: [], graph: {} };
+  const text = 'selected before Cancel';
+  await configure({ selection: text });
+  await controller.start(plan);
+  const first = controller.current.id;
+  assert.equal(await controller.observeSelection(first), text);
+  assert.equal(selections.length, 1);
+
+  const canceling = controller.cancel();
+  controller.selection(first, 'late during Cancel');
+  await canceling;
+  assert.equal(controller.state.phase, 'idle');
+  assert.equal((await configure({ advance: 500 })).selectionReads, 1);
+  assert.equal(selections.length, 1);
+
+  await controller.start(plan);
+  const second = controller.current.id;
+  assert.notEqual(second, first);
+  assert.equal(await controller.observeSelection(second), text);
+  controller.selection(first, 'late after restart');
+  assert.deepEqual(selections.map(({ id, text }) => [id, text]), [[first, text], [second, text]]);
+  await controller.stop();
+});
+
 test('macOS clipboard paste', async t => {
   const tool = await compileDispatchFixture(t);
 

@@ -11,6 +11,7 @@ import { expect } from '@playwright/test';
 import { _electron } from 'playwright';
 import { FocusedTarget } from '../../desktop/focused-target.js';
 import { FOCUSED_OUTPUT } from '../../desktop/graph.js';
+import { DesktopSession } from '../../desktop/session.js';
 import { edge, graphNode, GRAPH_VERSION } from '../../extension/graph.js';
 import { browserFixture } from './browser-fixture.js';
 
@@ -467,6 +468,53 @@ test('X11 emits only changed nonempty selections across GTK and Mousepad', { tim
   await target.request('observe-selection', 'second');
   await eventually(() => selections.length === 3, 'New session did not read the current selection');
   assert.deepEqual(selections, [initial, 'left|right', 'left|right']);
+});
+
+test('X11 Cancel ends active GTK observation and lets a fresh session emit the same selection', { timeout: 30000 }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'desktop-x11-cancel-'));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10 }));
+  const native = await gtkFixture(t, dir, '--selection');
+  const observed = [], delivered = [];
+  const target = new FocusedTarget('/usr/bin/python3', ['-B', 'desktop/x11-accessibility.py'], {
+    onSelection: (id, text, error) => {
+      observed.push([id, text]);
+      controller.selection(id, text, error);
+    },
+    onLost: () => {},
+  });
+  t.after(() => target.close());
+  const controller = new DesktopSession({
+    platform: 'linux', target, run: async () => {}, onChange: () => {},
+    onSelection: ({ id, text }) => delivered.push([id, text]),
+  });
+  const plan = { selectedText: true, displays: [], graph: {} };
+  await activate(native.id);
+  await controller.start(plan);
+  const first = controller.current.id;
+  await controller.observeSelection(first);
+  x('key', 'ctrl+a');
+  const text = '  東京🙂\n next  ';
+  await eventually(() => delivered.length, 'No GTK selection before Cancel');
+  assert.deepEqual(delivered, [[first, text]]);
+
+  const canceling = controller.cancel();
+  controller.selection(first, 'late during Cancel');
+  await canceling;
+  assert.equal(controller.state.phase, 'idle');
+  assert.deepEqual(delivered, [[first, text]]);
+
+  await controller.start(plan);
+  const second = controller.current.id;
+  assert.notEqual(second, first);
+  await controller.observeSelection(second);
+  await eventually(() => delivered.length === 2, 'No GTK selection after Cancel');
+  controller.selection(first, 'late after restart');
+  assert.deepEqual(delivered, [[first, text], [second, text]]);
+
+  await controller.cancel();
+  x('key', 'ctrl+Home', 'shift+End');
+  await wait(500); // A still-active helper would report the first line.
+  assert.deepEqual(observed, [[first, text], [second, text]]);
 });
 
 test('packaged X11 shortcut observes GTK read-only selection and keeps it for Live Graph Actions', { timeout: 45000 }, async t => {
