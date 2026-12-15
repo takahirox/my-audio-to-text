@@ -165,7 +165,11 @@ static NSMutableDictionary<NSNumber *, id> *chromeApplications;
 static NSMutableSet<NSNumber *> *chromeActivationUnsupported;
 static pid_t deferredActivationPID;
 static pid_t slowSelectionPID;
-static id retryDirectFocus;
+typedef enum {
+    SelectionInitial, SelectionFallbacks, SelectionFocusFirst, SelectionWebDirect, SelectionWebRange
+} SelectionPass;
+static id retryFocus;
+static SelectionPass retryPass;
 static AXObserverRef selectionObserver;
 static id selectionElement;
 static CFAbsoluteTime nextSelectionRead;
@@ -193,7 +197,7 @@ static void stopSelection(void) {
     watchSelection(nil, 0);
     [selections removeAllObjects];
     slowSelectionPID = 0;
-    retryDirectFocus = nil;
+    retryFocus = nil;
     deferredActivationPID = 0;
     for (id application in chromeApplications.allValues) {
         // Balance Chrome's reference-counted request, including on pipe closure.
@@ -238,10 +242,11 @@ static AXError selectionError(AXError first, AXError next) {
     return !first || next == kAXErrorCannotComplete ? next : first;
 }
 
-static NSString *readSelectedText(AXUIElementRef field, BOOL webArea, BOOL retry, BOOL reserveRange, AXQuery *query,
+static NSString *readSelectedText(AXUIElementRef field, BOOL webArea, SelectionPass pass, AXQuery *query,
                                   BOOL *unresolvedRange) {
     // Optional representations share a deadline, but a failure in one must
     // not short-circuit another. Only nonempty text overrides a read error.
+    BOOL reserveRange = pass == SelectionFallbacks || pass == SelectionWebRange;
     AXQuery directQuery = *query;
     NSString *direct = webArea ? nil : directSelection(field, &directQuery, reserveRange);
     if (direct.length) return direct;
@@ -249,6 +254,11 @@ static NSString *readSelectedText(AXUIElementRef field, BOOL webArea, BOOL retry
     // Web areas prefer markers for selections spanning DOM nodes, but either
     // representation can be empty while the other still has selected text.
     AXQuery markerQuery = *query;
+    // After a full marker retry, probe both marker calls under one short
+    // deadline. A recovered marker still wins, and even two short probes
+    // leave room for a two-second conventional read and the focus check.
+    if (pass == SelectionWebDirect || pass == SelectionWebRange)
+        markerQuery.deadline = MIN(markerQuery.deadline, CFAbsoluteTimeGetCurrent() + 0.2);
     id markers = attribute(field, CFSTR("AXSelectedTextMarkerRange"), &markerQuery);
     NSString *markerText = nil;
     if (markers) {
@@ -258,7 +268,7 @@ static NSString *readSelectedText(AXUIElementRef field, BOOL webArea, BOOL retry
     }
     // Give complete markers the longer retry before accepting a conventional
     // selection. Both paths share the deadline for the final focus check.
-    if (markerQuery.error == kAXErrorCannotComplete && !retry) {
+    if (markerQuery.error == kAXErrorCannotComplete && pass == SelectionInitial) {
         query->error = markerQuery.error;
         return nil;
     }
@@ -364,7 +374,9 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, 
         return nil;
     }
     id element = field;
-    BOOL preferFallbacks = retry && ![field isEqual:retryDirectFocus];
+    SelectionPass pass = retry ? SelectionFallbacks : SelectionInitial;
+    if (retry && [field isEqual:retryFocus]) pass = retryPass;
+    BOOL preferFallbacks = pass == SelectionFallbacks;
     id terminalArea = nil;
     id webArea = nil, textField = nil;
     NSMutableArray *candidates = [NSMutableArray array];
@@ -419,7 +431,7 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, 
         // Keep time for focus and, on web-first retries, a fresh descendant.
         AXQuery attempt = { .deadline = query->deadline - 0.25, .messageTimeout = retry ? 2.0 : 1.0 };
         if (preferFallbacks && item == webArea && candidates.count > 1) attempt.deadline -= 0.5;
-        NSString *selection = readSelectedText((__bridge AXUIElementRef)item, item == webArea, retry, preferFallbacks,
+        NSString *selection = readSelectedText((__bridge AXUIElementRef)item, item == webArea, pass,
                                                &attempt, &unresolvedRange);
         if (item == webArea && attempt.error == kAXErrorCannotComplete) webTimeout = YES;
         readError = selection.length || (item == webArea && text.length)
@@ -446,9 +458,19 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, 
         return nil;
     }
     if (!text.length && !query->error) query->error = activationError;
-    // If the web/range-first budget also failed, give the focused item and
-    // its direct representation a full attempt next time. Never cache text.
-    retryDirectFocus = preferFallbacks && query->error == kAXErrorCannotComplete ? field : nil;
+    // A focused web area has no descendant to try first. Give direct and
+    // range reads separate turns if both compete with a slow marker. After
+    // success (or exhausting those turns), restore full marker preference.
+    retryFocus = nil;
+    if (query->error == kAXErrorCannotComplete) {
+        if (preferFallbacks) {
+            retryFocus = field;
+            retryPass = field == webArea ? SelectionWebDirect : SelectionFocusFirst;
+        } else if (pass == SelectionWebDirect) {
+            retryFocus = field;
+            retryPass = SelectionWebRange;
+        }
+    }
     if (query->error) return nil;
     if (webTimeout) slowSelectionPID = pid;
     if (text) watchSelection(textElement, provider);

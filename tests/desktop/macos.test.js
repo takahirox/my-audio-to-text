@@ -449,6 +449,57 @@ test('macOS Selected Text reads Safari text and ranges when web markers keep tim
   await controller.stop();
 });
 
+test('macOS Selected Text reserves time for slow web selections after marker timeouts', async t => {
+  const tool = await compileDispatchFixture(t);
+  for (const bundle of ['com.google.Chrome', 'com.apple.Safari']) {
+    for (const path of ['direct', 'range']) {
+      await t.test(`${bundle} ${path}`, async t => {
+        const { configure, controller, selections, warnings } = dispatchFixture(t, tool);
+        await configure({ fieldRole: 'AXWebArea', selection: 'previous' });
+        await controller.start({ selectedText: true, displays: [], graph: {} });
+        const { id } = controller.current;
+        assert.equal(await controller.observeSelection(id), 'previous');
+        const short = '  か\u3099 東京🙂\t\n';
+        const page = { bundle, marker: 'opaque', text: 'complete', delay: 2.5,
+          [path]: short, [path + 'Delay']: 1.5 };
+        const poll = async provider => {
+          const state = await configure({ provider, focused: 0, advance: 1000 });
+          assert.ok(state.pollMs <= 3000, `poll took ${state.pollMs} ms`);
+        };
+        await poll(page);
+        assert.match(controller.state.selectionWarning, /timed out/);
+        assert.equal(await controller.observeSelection(id), 'previous');
+        await poll(page);
+        await poll(page);
+        assert.equal(await controller.observeSelection(id), short);
+        assert.equal(controller.state.selectionWarning, '');
+
+        // A second unresponsive representation must not starve the working
+        // one. Discard its reply if focus changed during the marker probe.
+        const long = short.repeat(1024);
+        const other = path === 'direct' ? { range: 'late', rangeDelay: 2.5 } : { directDelay: 2.5 };
+        const slow = { ...page, ...other, [path]: long, focusDelay: 0.2 };
+        await poll(slow);
+        if (path === 'range') await poll(slow);
+        await poll({ ...slow, moveFocus: true });
+        assert.equal(await controller.observeSelection(id), short);
+        await poll(slow);
+        assert.equal(await controller.observeSelection(id), long);
+        assert.equal(controller.state.selectionWarning, '');
+
+        // Restore the full marker budget after success, and prefer a fast
+        // marker even during a retry reserved for conventional reads.
+        await poll({ ...page, delay: 1.5 });
+        await poll(page);
+        await poll({ ...page, delay: 0.1, text: 'recovered' });
+        assert.deepEqual(selections.map(update => update.text), ['previous', short, long, page.text, 'recovered']);
+        assert.equal(warnings.length, 1);
+        await controller.stop();
+      });
+    }
+  }
+});
+
 test('macOS Selected Text falls back across AX providers after optional query failures', async t => {
   const tool = await compileDispatchFixture(t);
   const text = '  café 東京🙂\n\tsecond line  \n';
