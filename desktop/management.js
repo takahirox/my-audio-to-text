@@ -3,7 +3,7 @@ import { GraphDraftSession, recoveryDrafts } from '../extension/graph-draft-sess
 import { DisplayNode } from '../web/display-node.js';
 import { audioToWav } from '../web/synthesized-audio.js';
 import { graphModelRequirements } from '../extension/graph-model-preparation.js';
-import { resolveSubgraphs } from '../extension/subgraphs.js';
+import { references, resolveSubgraphs } from '../extension/subgraphs.js';
 import { desktopModels } from './models.js';
 import { assertDesktopGraph, defaultDesktopGraph, desktopNodeTypes, planGraph } from './graph.js';
 
@@ -391,7 +391,7 @@ function showAudio({ id, graphId, clip, node, audio }) {
 
 function renderDisplays(specs) {
   const signature = JSON.stringify(specs);
-  if (lastDisplaySpecs === signature) return;
+  if (lastDisplaySpecs === signature) return false;
   lastDisplaySpecs = signature;
   displays.clear();
   element('displays').replaceChildren();
@@ -436,6 +436,7 @@ function renderDisplays(specs) {
     element('displays').append(card);
     displays.set(id, display);
   }
+  return true;
 }
 
 function showItem({ node, port, item }) { displays.get(node)?.render(item, port); }
@@ -519,11 +520,13 @@ function update(value) {
   if (!retainedText) element('retained-output').open = false;
   const recovery = element('retained-output-text');
   if (recovery.value !== retainedText) recovery.value = retainedText;
-  renderDisplays(value.session.displays || []);
-  if (phase === 'preparing') for (const display of displays.values()) {
+  const rebuilt = renderDisplays(value.session.displays || []);
+  if (android && phase === 'preparing') for (const display of displays.values()) {
     for (const port of Object.keys(display.inputs)) display.render([], port);
   }
-  value.items.forEach(showItem);
+  // Desktop receives each change through onDisplay. Replaying snapshots over
+  // mounted panels would discard text selections on unrelated session updates.
+  if (android || rebuilt) value.items.forEach(showItem);
   renderModel();
   errorNotice();
 }
@@ -554,7 +557,17 @@ element('live-graph').onchange = () => {
   element('start-live').disabled = current.session.phase !== 'idle' || !element('live-graph').value;
   renderGraphModels();
 };
-element('start-live').onclick = run(async () => { await flush(); await host.startLive(element('live-graph').value); });
+element('start-live').onclick = run(async () => {
+  if (android) {
+    await flush();
+    return host.startLive(element('live-graph').value);
+  }
+  const graphId = element('live-graph').value;
+  if (editorId && (editorId === graphId || references(current.library, editorId).some(entry => entry.id === graphId))) {
+    await flush();
+  }
+  await host.startLive(graphId);
+});
 element('stop-live').onclick = run(() => host.stop(current.session.id));
 element('cancel-live').onclick = run(() => host.cancel(current.session.id));
 element('enable-speakers').onclick = run(() => host.enableSpeakers(current.session.id));

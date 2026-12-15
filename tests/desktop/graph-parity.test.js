@@ -805,6 +805,78 @@ test('packaged desktop runs prepared CPU and WebGPU models offline and saves rea
   assert.equal((await status('modelStatus', 'kokoro:af_heart')).state, 'Ready');
 });
 
+async function formatterGraphs(t) {
+  const { page } = await launch(t);
+  const entries = [];
+  for (const name of ['Alpha', 'Beta']) {
+    const value = graph([
+      spec('Text', 'literal', { value: name }), spec('TextFormatter', 'format', {}, 300),
+      spec('Display', 'output', {}, 600),
+    ], [edge('literal', 'value', 'format', 'input1'), edge('format', 'text', 'output', 'input1')]);
+    entries.push(await page.evaluate(({ name, value }) => window.desktop.add(name, value), { name, value }));
+  }
+  const edit = async entry => {
+    await page.getByRole('article', { name: entry.name }).getByRole('button', { name: 'Edit' }).click();
+    await page.getByRole('button', { name: 'Select format', exact: true }).click();
+    return page.getByRole('textbox', { name: 'format template' });
+  };
+  return { page, alpha: entries[0], beta: entries[1], edit };
+}
+
+test('desktop Start ignores an invalid draft in a running peer', { timeout: 30000 }, async t => {
+  const { page, alpha, beta, edit } = await formatterGraphs(t);
+  await page.evaluate(id => window.desktop.startLive(id), alpha.id);
+  await phase(page, 'running');
+  await (await edit(alpha)).fill('{99}');
+  await expect(page.locator('#graph-state')).toHaveText('Save failed');
+  await page.getByRole('button', { name: 'Run graphs' }).click();
+  await page.locator('#live-graph').selectOption(beta.id);
+  await page.locator('#start-live').click();
+  await expect(page.getByRole('tabpanel')).toHaveText('Beta');
+  await expect(page.locator('#live-sessions button')).toHaveText(['Alpha · running', 'Beta · running']);
+  await expect(page.locator('#graph-state')).toHaveText('Save failed');
+});
+
+test('desktop Start keeps the clicked graph while its draft saves and the picker changes', { timeout: 30000 }, async t => {
+  const { page, alpha, beta, edit } = await formatterGraphs(t);
+  const template = await edit(beta);
+  // Switch before the save IPC can resolve, without relying on timer delays.
+  await template.evaluate((control, { alpha, beta }) => {
+    control.value = 'Updated {1}';
+    control.dispatchEvent(new Event('input', { bubbles: true }));
+    document.querySelector('nav [data-page="live"]').click();
+    const picker = document.getElementById('live-graph');
+    picker.value = beta;
+    picker.dispatchEvent(new Event('change'));
+    document.getElementById('start-live').click();
+    picker.value = alpha;
+    picker.dispatchEvent(new Event('change'));
+  }, { alpha: alpha.id, beta: beta.id });
+  await phase(page, 'running');
+  assert.deepEqual((await get(page)).executions.map(run => run.graphId), [beta.id]);
+  await expect(page.getByRole('tabpanel')).toHaveText('Updated Beta');
+});
+
+test('desktop Display keeps a text selection across peer Start and Stop', { timeout: 30000 }, async t => {
+  const { page, alpha, beta } = await formatterGraphs(t);
+  await page.getByRole('article', { name: alpha.name }).getByRole('button', { name: 'Launch' }).click();
+  await page.locator('#start-live').click();
+  await expect(page.locator('#live-state')).toHaveText('Running');
+  const panel = page.getByRole('tabpanel');
+  await expect(panel).toHaveText('Alpha');
+  await panel.evaluate(element => getSelection().selectAllChildren(element));
+  const selection = () => page.evaluate(() => getSelection().toString());
+  assert.equal(await selection(), 'Alpha');
+  await page.evaluate(id => window.desktop.startLive(id), beta.id);
+  const peer = page.locator('#live-sessions button').filter({ hasText: 'Beta' });
+  await expect(peer).toHaveText('Beta · running');
+  assert.equal(await selection(), 'Alpha');
+  const execution = (await get(page)).executions.find(run => run.graphId === beta.id);
+  await page.evaluate(id => window.desktop.stop(id), execution.session.id);
+  await expect(peer).toHaveCount(0);
+  assert.equal(await selection(), 'Alpha');
+});
+
 test('packaged Live keeps same-ID Actions and displays separate and edits two native shortcuts', { timeout: 30000 }, async t => {
   const { app, page } = await launch(t);
   const entries = [];
