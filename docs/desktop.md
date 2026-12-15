@@ -359,11 +359,12 @@ text fields, Terminal.app and TextEdit. Support depends on the focused view
 exposing the selection. [Native fixtures](evidence/desktop-436.md) cover
 these paths. Live app checks were unavailable without Accessibility access.
 
-If a macOS app times out or the focused item cannot provide a selection,
-Live and the indicator show each warning once per session. The helper keeps
-polling and retains the previous text. The warning clears on a successful
-read, even if the text is unchanged. If focus moves during a read, the
-helper discards the old result and any warning from that read.
+If the available reads time out or the focused item does not support
+selection, **Run graphs** and the indicator show each warning once per
+graph session. The helper keeps polling and retains the previous text.
+A successful read clears the warning, even if the text is unchanged.
+Clearing a selection does not trigger an unsupported-item warning. If focus
+moves during a read, the helper discards the old result and its warning.
 
 On X11, enable AT-SPI accessibility in the desktop session.
 

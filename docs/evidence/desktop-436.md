@@ -1,7 +1,7 @@
 # macOS Selected Text verification for #436
 
 Checked on 2026-12-15 with macOS 27.2.1 arm64 and Node 26.12.1 after
-integrating main at `08fdf7b` (#435) into PR #438.
+integrating main at `c870066` (#439) into PR #438.
 
 ## Automated acceptance
 
@@ -14,9 +14,9 @@ emitted strings and the retained value.
 | --- | --- | --- |
 | Google Chrome page | Passed. Web-area markers supplied the complete multiline selection when a focused child returned empty or partial text. | Unavailable without Accessibility access |
 | Google Chrome text field | Passed. Field selections took precedence over the page and preserved Unicode, tabs, surrounding spaces and line breaks exactly. An empty field retained the preceding value. | Unavailable without Accessibility access |
-| Safari page | Passed for a focused web area with a WebKit marker range. | Unavailable without Accessibility access. The remote WebContent process boundary remains unverified. |
+| Safari page | Passed for a focused web area and a noneditable descendant with a selection on the enclosing web area. | Unavailable without Accessibility access. The remote WebContent process boundary remains unverified. |
 | Terminal.app | Passed for a window containing a scroll area and focused text area. Plain and attributed ranges preserved the text. An inactive area was ignored. | Unavailable without Accessibility access, including long scrollback |
-| TextEdit | Passed for direct selected text in a text area. Clearing the selection kept the last value. | Unavailable without Accessibility access |
+| TextEdit | Passed for direct and range reads. Clearing the selection kept the last value without an unsupported warning. | Unavailable without Accessibility access |
 
 Earlier regression testing found five failures in the previous helper.
 Four checks observed empty output in place of retained text. The fifth
@@ -25,18 +25,18 @@ after the fix.
 
 - The production `focused-text` helper compiled with the packaging flags,
   including `-O2 -mmacosx-version-min=13.0 -Wall -Wextra -Werror`.
-- `npm run test:desktop -- --test-name-pattern="macOS (keeps the last nonempty AX|Cancel ends active AX|Selected Text|clipboard paste|WebKit Paste)"`
-  reported 29 passes and zero failures, including ten selection tests.
-  The selection checks posted no keys and left the private pasteboard unchanged.
+- `npm run build:desktop` built and verified the signed macOS bundle.
+  `npm run test:desktop` used the extracted archive and
+  `DESKTOP_TEST_SHORTCUT=Control+Alt+Super+F10`. It reported 81 passes,
+  zero failures and seven skips (X11 playback, real models, four opt-in
+  editor tests and virtual microphone ASR). Concurrent observation, Paste
+  cleanup and the packaged translation and dictation fixture passed.
 - Two X11 selection tests passed in an arm64 Linux container under Xvfb
-  during main integration. The macOS timeout revision left Linux unchanged
-  and did not rerun those tests.
+  during the earlier #435 integration. This macOS revision did not rerun them.
   GTK and Mousepad exercised clears, app switches and repeated selections.
   On both platforms, Cancel ended observation and a fresh session emitted
   the same text again while ignoring late events from the previous session.
-- `npm test` passed 972 tests with zero failures, including all three tests
-  in `tests/selected-text.test.js`. One unrelated runtime archive check
-  skipped because optional ASR assets were absent.
+- `npm test` passed all 983 tests, including `tests/selected-text.test.js`.
 - `git diff --check` passed against the base commit.
 
 The fixtures cover Chrome tree activation retries, empty marker fallbacks
@@ -65,6 +65,22 @@ activation attempt left time to read the page and recheck focus. When the
 provider recovered, complete markers took precedence again and Stop
 balanced the one successful activation.
 
+## Optional AX reads after integrating #439
+
+Before the fix, four simulated polls with an `AXSelectedText` timeout
+kept the previous value in Chrome fields, Terminal and TextEdit despite
+a valid range. A timed-out `AXSelectedTextRange` on a noneditable child
+also prevented all four marker reads in both Chrome and Safari. A
+TextEdit clear returning `kAXErrorNoValue` used the unsupported warning.
+
+The same cases now deliver exact Unicode, tabs, surrounding spaces and
+line breaks once per changed selection. The page fixtures each made four
+marker reads. Terminal recovered through a focused text area inside a
+window and through an attributed range when the plain range lookup timed
+out. Focus changes discarded the result. Protected and editable controls
+blocked traversal to the page. A clear retained the last value, and a
+subsequent unsupported control warned once for each observing graph.
+
 ## Optional live application checks
 
 All four apps were installed. The production helper rejected
@@ -73,7 +89,7 @@ selection was read and no permissions were changed. Live testing and
 human confirmation are optional for #436.
 
 To repeat on a Mac with Accessibility granted to the desktop build, start
-`Selected Text.text → Floating Display.text` in Live. Use the following
+`Selected Text.text → Floating Display.text` in **Run graphs**. Use the following
 two lines in ordinary page text, a multiline Chrome field, a plain TextEdit
 document and Terminal output with Secure Keyboard Entry off.
 

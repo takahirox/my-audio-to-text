@@ -165,6 +165,7 @@ static BOOL providerTimedOut(NSString *key) {
 }
 
 static AXError copyParameterized(AXUIElementRef element, CFStringRef attribute, CFTypeRef parameter, CFTypeRef *value) {
+    if ([(__bridge NSString *)attribute isEqual:axFailure]) return kAXErrorCannotComplete;
     if (CFEqual(attribute, CFSTR("AXStringForTextMarkerRange"))) {
         assert((__bridge id)parameter == provider[@"marker"]);
         if (provider[@"webParent"]) assert((__bridge id)element == fields[2]);

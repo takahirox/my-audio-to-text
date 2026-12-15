@@ -20,6 +20,7 @@ static const int64_t pasteSettleTime = 250 * NSEC_PER_MSEC;
 typedef struct {
     AXError error;
     CFAbsoluteTime deadline;
+    BOOL noValue;
 } AXQuery;
 
 static id queryValue(AXUIElementRef element, CFStringRef key, id parameter, AXQuery *query) {
@@ -34,7 +35,8 @@ static id queryValue(AXUIElementRef element, CFStringRef key, id parameter, AXQu
         ? AXUIElementCopyParameterizedAttributeValue(element, key, (__bridge CFTypeRef)parameter, &value)
         : AXUIElementCopyAttributeValue(element, key, &value);
     if (status == kAXErrorSuccess) return CFBridgingRelease(value);
-    if (status != kAXErrorAttributeUnsupported && status != kAXErrorNoValue &&
+    if (status == kAXErrorNoValue) query->noValue = YES;
+    else if (status != kAXErrorAttributeUnsupported &&
         status != kAXErrorNotImplemented && !(parameter && status == kAXErrorParameterizedAttributeUnsupported))
         query->error = status;
     return nil;
@@ -215,9 +217,17 @@ static NSString *directSelection(AXUIElementRef field, AXQuery *query) {
     return [text isKindOfClass:NSString.class] ? text : nil;
 }
 
+// If all representations fail, keep a timeout eligible for the longer retry.
+static AXError selectionError(AXError first, AXError next) {
+    return !first || next == kAXErrorCannotComplete ? next : first;
+}
+
 static NSString *readSelectedText(AXUIElementRef field, BOOL webArea, BOOL retry, AXQuery *query) {
-    NSString *direct = webArea ? nil : directSelection(field, query);
-    if (direct.length || query->error) return direct;
+    // Optional representations share a deadline, but a failure in one must
+    // not short-circuit another. Only nonempty text overrides a read error.
+    AXQuery directQuery = *query;
+    NSString *direct = webArea ? nil : directSelection(field, &directQuery);
+    if (direct.length) return direct;
 
     // Web areas prefer markers for selections spanning DOM nodes, but either
     // representation can be empty while the other still has selected text.
@@ -235,23 +245,27 @@ static NSString *readSelectedText(AXUIElementRef field, BOOL webArea, BOOL retry
         query->error = markerQuery.error;
         return nil;
     }
-    if (webArea) direct = directSelection(field, query);
+    if (webArea) direct = directSelection(field, &directQuery);
     if (direct.length) return direct;
+    AXError error = selectionError(directQuery.error, markerQuery.error);
     id rangeValue = attribute(field, kAXSelectedTextRangeAttribute, query);
     CFRange range;
     if (rangeValue && CFGetTypeID((__bridge CFTypeRef)rangeValue) == AXValueGetTypeID() &&
         AXValueGetValue((__bridge AXValueRef)rangeValue, kAXValueCFRangeType, &range) && range.location >= 0) {
-        if (!range.length && !markerQuery.error && (!markers || markerText)) return @"";
+        if (!range.length && !error && (!markers || markerText)) return @"";
         if (range.length > 0) {
-            id text = queryValue(field, kAXStringForRangeParameterizedAttribute, rangeValue, query);
+            AXQuery plainQuery = *query;
+            id text = queryValue(field, kAXStringForRangeParameterizedAttribute, rangeValue, &plainQuery);
             if ([text isKindOfClass:NSString.class] && [text length]) return text;
+            error = selectionError(error, plainQuery.error);
             id styled = queryValue(field, kAXAttributedStringForRangeParameterizedAttribute, rangeValue, query);
             if ([styled isKindOfClass:NSAttributedString.class] && [styled length]) return [styled string];
         }
     }
     // An unresolved range or failed query is not evidence of a clear.
-    if (!query->error) query->error = markerQuery.error;
+    query->error = selectionError(error, query->error);
     if (rangeValue || query->error) return nil;
+    if (!markers && (directQuery.noValue || markerQuery.noValue || query->noValue)) return @"";
     return markers ? markerText : direct;
 }
 
@@ -323,6 +337,7 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, 
     id terminalArea = nil;
     id textElement = nil;
     NSString *text = nil;
+    AXError readError = kAXErrorSuccess;
     pid_t provider = pid;
     for (unsigned depth = 0; element && depth < 12; depth++) {
         AXUIElementRef candidate = (__bridge AXUIElementRef)element;
@@ -346,6 +361,7 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, 
         if (!depth && [front.bundleIdentifier isEqual:@"com.apple.Terminal"] &&
             ([role isEqual:@"AXWindow"] || [role isEqual:@"AXScrollArea"] || [role isEqual:@"AXGroup"])) {
             terminalArea = terminalTextArea(candidate, pid, 3, query);
+            if (query->error) break;
             if (terminalArea) {
                 element = terminalArea;
                 continue;
@@ -356,18 +372,22 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, 
         BOOL webArea = [role isEqual:@"AXWebArea"];
         BOOL textField = [role isEqual:@"AXTextField"] || [role isEqual:@"AXTextArea"];
         if (!text.length || webArea || textField) {
-            NSString *selection = readSelectedText(candidate, webArea, retry, query);
+            // Keep selection failures separate from mandatory checks on the
+            // route to a parent. Never relax owner, protection or editability.
+            AXQuery attempt = { .deadline = query->deadline };
+            NSString *selection = readSelectedText(candidate, webArea, retry, &attempt);
+            readError = selection.length ? kAXErrorSuccess : selectionError(readError, attempt.error);
             if (!text.length || selection.length) {
                 text = selection;
                 textElement = element;
             }
         }
-        if (query->error) break;
         if (webArea || [role isEqual:@"AXWindow"] || [role isEqual:@"AXApplication"]) break;
         // An editable control owns its selection even when it cannot be read.
         if (textField || [attribute(candidate, CFSTR("AXEditable"), query) isEqual:@YES]) break;
         element = elementAttribute(candidate, kAXParentAttribute, query);
     }
+    if (!query->error) query->error = readError;
     // A failed query short-circuits further AX calls. Recheck focus within
     // the same deadline before attributing either text or a warning to it.
     AXQuery check = { .deadline = query->deadline };
