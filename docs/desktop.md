@@ -237,9 +237,9 @@ own window and controls.
 To try two windows, connect **Selected Text** to one **Floating Display**
 and a **Text** Node with a fixed string to another. Save the graph and start
 it in Live, then select text in another app. Move both windows by their
-handles. Change and then clear the selection to check that only its window
-updates and hides. Select text again to check that it reopens in place,
-then press **Stop** to close both windows.
+handles. Select different text to check that only the first window updates.
+Clear the selection or switch to an app with no selection. Both windows
+should keep showing their text until you press **Stop** to close them.
 
 ### Supported Nodes
 
@@ -276,13 +276,20 @@ apply at the next Start.
 
 ### Process selected text
 
-Add **Selected Text** from **Sources / inputs**. It has no inputs or settings
-and emits the current `text: TEXT` when available. It preserves Unicode,
-spaces, and line breaks, emits only changed selections, and emits an empty
-string when the target clears its selection. The graph wiring controls when
-processing runs.
+Add **Selected Text** from **Sources / inputs**. It has no inputs or settings.
+On macOS and X11, it reads the selection in the foreground app and emits
+`text: TEXT` only when the selection is nonempty and differs from the last
+value. It preserves Unicode, spaces, and line breaks.
+
+Clearing the selection, moving focus to a control without a selection, or
+switching to an app with no selection leaves the last value in place. You
+can keep reading a translation in **Floating Display** while working in
+another app. Selecting different text replaces the value. **Stop** and
+**Cancel** end the session and close its floating windows.
 
 - Automatic translation — `Selected Text.text → TranslateGemma.text → Floating Display.text`.
+  To translate English into Japanese, connect two **Text** Nodes with
+  values `en` and `ja` to `source_lang` and `target_lang`, respectively.
 - On-demand processing — connect `Selected Text.text → Hold.input` and
   `Button.trigger → Hold.trigger`, then connect
   `Hold.value → Text Processing.input1` and `Text Processing.result → Display.input1`.
@@ -301,11 +308,9 @@ On macOS, grant [Accessibility access](#packaged-app-permissions). On X11,
 enable AT-SPI accessibility in the desktop session. Selection is available
 from editable and read-only controls that expose it through the OS. Protected
 fields are skipped. Some applications or document views expose no usable
-selection. Temporary unavailability can leave the previous snapshot in place
-until the observer sees a change. Live keeps the last external snapshot while
-its own window has focus, so pressing a Graph Action can use it. Observation
-ends when the graph stops and uses neither the clipboard nor keyboard shortcuts
-to read text.
+selection. Graph Actions in Live use the last selection from an external
+app. Selected Text uses neither the clipboard nor keyboard shortcuts to
+read text.
 
 ### Models and hardware
 
