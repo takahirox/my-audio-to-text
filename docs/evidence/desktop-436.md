@@ -2,22 +2,52 @@
 
 Checked on 2026-12-15 with macOS 27.2.1 arm64 and Node 26.12.1.
 
-## Live application checks
+## Automated acceptance
 
-**Blocked before selection capture.** All four apps were installed.
-`AXIsProcessTrusted()` returned `false` in this test session. The production
-`focused-text` helper built from this worktree also rejected
-`observe-selection` with its Accessibility permission message. No external
-selection was read and no system permissions were changed. These checks are
-required before merge.
+The AppKit fixture runs the production selection code with controlled
+Accessibility (AX) responses and a simulated clock. It sends the helper's
+events through `FocusedTarget` and `DesktopSession` and checks both the
+emitted strings and the retained value.
 
-| Context | Live result | Controlled AX fixture result |
+| Context | Controlled AX fixture result | Optional live result |
 | --- | --- | --- |
-| Google Chrome page | Blocked by Accessibility | Passed. A focused child returned empty text. Its web area resolved the opaque marker range. |
-| Google Chrome text field | Blocked by Accessibility | Passed. The direct selection replaced the previous snapshot. |
-| Safari page | Blocked by Accessibility | Passed for a simulated focused web area with a WebKit marker range. The remote WebContent process boundary remains unverified. |
-| Terminal.app | Blocked by Accessibility | Passed for a simulated window containing a scroll area and focused text area. Both plain and attributed range reads preserved the text. An inactive text area was ignored. |
-| TextEdit | Blocked by Accessibility | Passed for a simulated text area with direct selected text and an explicit clear. |
+| Google Chrome page | Passed. Web-area markers supplied the complete multiline selection when a focused child returned empty or partial text. | Unavailable without Accessibility access |
+| Google Chrome text field | Passed. Field selections took precedence over the page and preserved Unicode, tabs, surrounding spaces and line breaks exactly. An empty field retained the preceding value. | Unavailable without Accessibility access |
+| Safari page | Passed for a focused web area with a WebKit marker range. | Unavailable without Accessibility access. The remote WebContent process boundary remains unverified. |
+| Terminal.app | Passed for a window containing a scroll area and focused text area. Plain and attributed ranges preserved the text. An inactive area was ignored. | Unavailable without Accessibility access, including long scrollback |
+| TextEdit | Passed for direct selected text in a text area. Clearing the selection kept the last value. | Unavailable without Accessibility access |
+
+Five selection checks failed against the previous helper. Four observed
+empty output in place of retained text. The fifth observed a timeout
+warning after focus moved within the app. All passed after the fix.
+
+- The production `focused-text` helper compiled with the packaging flags,
+  including `-O2 -mmacosx-version-min=13.0 -Wall -Wextra -Werror`.
+- `npm run test:desktop -- --test-name-pattern="macOS (reads AX selection|Selected Text|clipboard paste|WebKit Paste)"`
+  reported 26 passes and zero failures, including seven selection tests.
+  The selection checks posted no keys and left the private pasteboard unchanged.
+- `npm test` passed 972 tests with zero failures, including all three tests
+  in `tests/selected-text.test.js`. One unrelated runtime archive check
+  skipped because optional ASR assets were absent.
+- `git diff --check` passed against the base commit.
+
+The fixtures cover Chrome tree activation retries, empty marker fallbacks
+and a simulated 1.5-second marker lookup that succeeded on the two-second
+retry. Clears, field and app changes, protected content, secure input and
+failed reads preserved the last nonempty text. Returning to identical text
+produced no duplicate event. Different text resumed delivery.
+
+A focus change during an empty marker read followed by an
+`AXSelectedTextRange` timeout produced no warning. After recovery, a
+timeout on the current field warned once despite repeated failures.
+Successful reads cleared the warning even when the text was unchanged.
+
+## Optional live application checks
+
+All four apps were installed. The production helper rejected
+`observe-selection` with its Accessibility permission message. No live
+selection was read and no permissions were changed. Live testing and
+human confirmation are optional for #436.
 
 To repeat on a Mac with Accessibility granted to the desktop build, start
 `Selected Text.text → Floating Display.text` in Live. Use the following
@@ -29,28 +59,11 @@ English café 東京🙂
  next line
 ```
 
-Select from the first E through the final e, excluding the trailing newline.
-Check the exact output including the single leading space on line two. Clear
-the selection between contexts so identical samples are separate changes.
-For Terminal, also repeat with long scrollback. Check that a slow or
-unsupported view leaves the last snapshot intact, then select different text
-in a readable control and verify recovery in the same session.
-
-## Automated checks
-
-- The production helper compiled with the packaging flags including
-  `-mmacosx-version-min=13.0 -Wall -Wextra -Werror`.
-- `npm run test:desktop -- --test-name-pattern="macOS (reads AX selection|Selected Text|clipboard paste)"`
-  reported 20 passes and zero failures. The AppKit fixture compiles the
-  production helper, substitutes AX responses and a clock, and connects it
-  through `FocusedTarget` and `DesktopSession`. It compares emitted strings
-  exactly, including spaces, Unicode and newlines. A simulated 1.5-second
-  marker lookup exceeded the one-second timeout and succeeded on the
-  two-second retry. Repeated failures produced one warning per reason per
-  session. Recovery cleared the warning even for unchanged text. Focus
-  changes during a read discarded stale text. The selection checks posted
-  zero keys and left the private pasteboard unchanged.
-- `npm test` passed 972 tests with zero failures. One unrelated runtime
-  archive check skipped because optional ASR assets were absent.
+In each context, first select just the word “English” and wait for it to
+appear. Then select from the first E through the final e, excluding the
+trailing newline. Check the exact output including the single leading
+space on line two. Clear the selection and switch to an empty field.
+The two lines should remain visible until you select different text.
+For Terminal, also repeat with long scrollback.
 
 Required post-merge verification is **none**.

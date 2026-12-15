@@ -281,6 +281,7 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, 
         }
     }
     id field = selectionFocus(app, front, query);
+    if (!field) return nil;
     id element = field;
     id terminalArea = nil;
     id textElement = nil;
@@ -289,17 +290,22 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, 
     for (unsigned depth = 0; element && depth < 12; depth++) {
         AXUIElementRef candidate = (__bridge AXUIElementRef)element;
         pid_t owner = 0;
-        if (AXUIElementGetPid(candidate, &owner) != kAXErrorSuccess) return nil;
+        if (AXUIElementGetPid(candidate, &owner) != kAXErrorSuccess) {
+            text = nil;
+            break;
+        }
         // Safari may directly identify a remote WebContent object as focus.
         // Never cross from that focused tree to another process via a parent.
         if (!depth && owner != pid && [front.bundleIdentifier isEqual:@"com.apple.Safari"] &&
             [[NSRunningApplication runningApplicationWithProcessIdentifier:owner].bundleIdentifier
                 isEqual:@"com.apple.WebKit.WebContent"]) provider = owner;
-        if (owner != provider) return nil;
-        id role = attribute(candidate, kAXRoleAttribute, query);
-        if (!role) return nil;
+        id role = owner == provider ? attribute(candidate, kAXRoleAttribute, query) : nil;
+        if (!role) {
+            text = nil;
+            break;
+        }
         if (protectedElement(candidate, role, query)) return @"";
-        if (query->error) return nil;
+        if (query->error) break;
         if (!depth && [front.bundleIdentifier isEqual:@"com.apple.Terminal"] &&
             ([role isEqual:@"AXWindow"] || [role isEqual:@"AXScrollArea"] || [role isEqual:@"AXGroup"])) {
             terminalArea = terminalTextArea(candidate, pid, 3, query);
@@ -319,22 +325,24 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, 
                 textElement = element;
             }
         }
-        if (query->error) return nil;
+        if (query->error) break;
         if (webArea || [role isEqual:@"AXWindow"] || [role isEqual:@"AXApplication"]) break;
         if (text && (textField || [attribute(candidate, CFSTR("AXEditable"), query) isEqual:@YES])) break;
         element = elementAttribute(candidate, kAXParentAttribute, query);
     }
-    if (query->error) return nil;
-    if (text) {
-        if (![field isEqual:selectionFocus(app, front, query)] ||
-            (terminalArea && ![attribute((__bridge AXUIElementRef)terminalArea,
-                                         kAXFocusedAttribute, query) isEqual:@YES]) ||
-            pid != foregroundPID()) {
-            *stale = !query->error;
-            return nil;
-        }
-        watchSelection(textElement, provider);
+    // A failed query short-circuits further AX calls. Recheck focus within
+    // the same deadline before attributing either text or a warning to it.
+    AXQuery check = { .deadline = query->deadline };
+    if (![field isEqual:selectionFocus(app, front, &check)] ||
+        (terminalArea && ![attribute((__bridge AXUIElementRef)terminalArea,
+                                     kAXFocusedAttribute, &check) isEqual:@YES]) ||
+        pid != foregroundPID()) {
+        *stale = !check.error;
+        if (!query->error) query->error = check.error;
+        return nil;
     }
+    if (query->error) return nil;
+    if (text) watchSelection(textElement, provider);
     return text;
 }
 
@@ -352,7 +360,6 @@ static void pollSelection(void) {
     if (pid <= 0 || pid == getppid()) return;
     NSString *text = nil;
     if (IsSecureEventInputEnabled()) {
-        text = @"";
         watchSelection(nil, 0);
     } else {
         // Paste resets the process-wide timeout to 250 ms for its own checks.
@@ -375,7 +382,8 @@ static void pollSelection(void) {
         showingSelectionWarning = NO;
         emitMessage(@{@"selection": selectionToken, @"warning": @""});
     }
-    if (![lastSelection isEqualToString:text]) {
+    // Keep the last nonempty snapshot across clears and protected input.
+    if (text.length && ![lastSelection isEqualToString:text]) {
         lastSelection = text;
         emitMessage(@{@"selection": selectionToken, @"text": text});
     }

@@ -237,9 +237,9 @@ own window and controls.
 To try two windows, connect **Selected Text** to one **Floating Display**
 and a **Text** Node with a fixed string to another. Save the graph and start
 it in Live, then select text in another app. Move both windows by their
-handles. Change and then clear the selection to check that only its window
-updates and hides. Select text again to check that it reopens in place,
-then press **Stop** to close both windows.
+handles. Select different text to check that only the selection window
+updates. On macOS, clear the selection and check that the last text stays
+visible. Press **Stop** to close both windows.
 
 ### Supported Nodes
 
@@ -278,9 +278,8 @@ apply at the next Start.
 
 Add **Selected Text** from **Sources / inputs**. It has no inputs or settings
 and emits the current `text: TEXT` when available. It preserves Unicode,
-spaces, and line breaks, emits only changed selections, and emits an empty
-string when the target clears its selection. The graph wiring controls when
-processing runs.
+spaces, and line breaks and emits only changed selections. The graph wiring
+controls when processing runs.
 
 - Automatic translation — `Selected Text.text → TranslateGemma.text → Floating Display.text`.
 - On-demand processing — connect `Selected Text.text → Hold.input` and
@@ -302,17 +301,23 @@ requests Chrome’s web accessibility tree while observing selections. It can
 take a few seconds to become available. The helper checks web text markers
 for Chrome and Safari pages, and reads selected text or ranges in Chrome
 text fields, Terminal.app and TextEdit. Support depends on the focused view
-exposing the selection. See the [per-app verification results](evidence/desktop-436.md)
-for the current test coverage and pending live checks.
+exposing the selection. [Native fixtures](evidence/desktop-436.md) cover
+these paths. Live app checks were unavailable without Accessibility access.
+
+On macOS, clearing the selection, changing fields or apps, and entering
+protected fields or secure input leave the last nonempty selection available
+until you select different text or end the session. Selecting the same text
+again after a clear does not trigger another update.
 
 If a macOS app times out or the focused item cannot provide a selection,
 Live and the indicator show each warning once per session. The helper keeps
 polling and retains the previous text. The warning clears on a successful
-read, even if the text is unchanged. A confirmed empty selection still
-clears the output.
+read, even if the text is unchanged. If focus moves during a read, the
+helper discards the old result and any warning from that read.
 
-On X11, enable AT-SPI accessibility in the desktop session. Both platforms
-skip protected fields. Live keeps the last external snapshot while its own
+On X11, enable AT-SPI accessibility in the desktop session. Clearing the
+selection on X11 emits an empty string. Both platforms skip protected
+fields. Live keeps the last external snapshot while its own
 window has focus, so pressing a Graph Action can use it. Observation ends
 when the graph stops and uses neither the clipboard nor keyboard shortcuts
 to read text.

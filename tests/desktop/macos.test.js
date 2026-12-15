@@ -293,6 +293,7 @@ test('macOS reads AX selection from read-only text and keeps it across Live focu
   assert.equal(await controller.observeSelection(id), initial);
   await configure({ frontPid: 100, selection: 'new external text', advance: 500 });
   await configure({ selection: '', advance: 500 });
+  assert.equal(await controller.observeSelection(id), 'new external text');
   await configure({ selection: 'text before button click', advance: 500 });
   state = await configure({ focused: 1, button: true, selection: '', advance: 500 });
   assert.equal(state.selectionReads, 5);
@@ -301,18 +302,22 @@ test('macOS reads AX selection from read-only text and keeps it across Live focu
   await configure({ focused: 0, button: false, selection: 'text before protected field', advance: 500 });
   state = await configure({ protected: true, selection: 'secret', advance: 500 });
   assert.equal(state.selectionReads, 6);
+  assert.equal(await controller.observeSelection(id), 'text before protected field');
+  state = await configure({ protected: false, secureInput: true, selection: 'private', advance: 500 });
+  assert.equal(state.selectionReads, 6);
+  await configure({ secureInput: false, axFailure: 'AXFocusedUIElement', advance: 500 });
+  assert.equal(await controller.observeSelection(id), 'text before protected field');
+  await configure({ axFailure: '', selection: 'recovered', advance: 1000 });
   assert.deepEqual(selections.map(update => update.text), [
-    initial, 'new external text', '', 'text before button click', 'text before protected field', '',
+    initial, 'new external text', 'text before button click', 'text before protected field', 'recovered',
   ]);
-  await configure({ protected: false, axFailure: 'AXFocusedUIElement', advance: 500 });
-  assert.equal(selections.length, 6);
   await controller.stop();
   controller.selection(id, 'late');
-  state = await configure({ axFailure: '', selection: 'after stop', advance: 500 });
-  assert.equal(state.selectionReads, 6);
+  state = await configure({ selection: 'after stop', advance: 500 });
+  assert.equal(state.selectionReads, 7);
   assert.equal(state.keyDowns, 0);
   assert.deepEqual(state.clipboard, originalClipboard);
-  assert.equal(selections.length, 6);
+  assert.equal(selections.length, 5);
 
   await configure({ trusted: false });
   await controller.start(plan);
@@ -355,22 +360,27 @@ test('macOS Selected Text retries Chrome activation and disables only successful
   assert.deepEqual(selections.map(update => update.text), ['previous', 'page', 'field']);
 });
 
-test('macOS Selected Text checks conventional selections before clearing an empty web marker', async t => {
+test('macOS Selected Text checks conventional selections for empty web markers and retains the last text', async t => {
   const { configure, controller, selections } = dispatchFixture(t, await compileDispatchFixture(t));
   const empty = { marker: 'opaque', text: '' };
   const direct = '  direct 東京🙂\n';
   const range = '  range café\n';
-  await configure({ fieldRole: 'AXWebArea', provider: { ...empty, direct, range } });
+  const styled = '  styled café\n';
+  await configure({ fieldRole: 'AXWebArea', provider: empty });
   await controller.start({ selectedText: true, displays: [], graph: {} });
-  assert.equal(await controller.observeSelection(controller.current.id), direct);
+  const { id } = controller.current;
+  assert.equal(await controller.observeSelection(id), undefined);
+  await configure({ provider: { ...empty, direct, range }, advance: 500 });
   await configure({ provider: { ...empty, direct: '', range }, advance: 500 });
   await configure({ provider: { ...empty, direct: '', range: '' }, advance: 500 });
-  await configure({ provider: { ...empty, range, styled: true }, advance: 500 });
+  assert.equal(await controller.observeSelection(id), range);
+  await configure({ provider: { ...empty, range: styled, styled: true }, advance: 500 });
   await configure({ provider: empty, axFailure: 'AXSelectedTextRange', advance: 500 });
   assert.match(controller.state.selectionWarning, /timed out/);
-  assert.deepEqual(selections.map(update => update.text), [direct, range, '', range]);
   await configure({ axFailure: '', advance: 1000 });
-  assert.deepEqual(selections.map(update => update.text), [direct, range, '', range, '']);
+  assert.equal(controller.state.selectionWarning, '');
+  assert.equal(await controller.observeSelection(id), styled);
+  assert.deepEqual(selections.map(update => update.text), [direct, range, styled]);
   await controller.stop();
 });
 
@@ -382,11 +392,18 @@ test('macOS Selected Text prefers complete web markers over partial descendants 
   await controller.start({ selectedText: true, displays: [], graph: {} });
   assert.equal(await controller.observeSelection(controller.current.id), page.text);
   await configure({ provider: { ...page, text: '' }, advance: 500 });
-  await configure({ fieldRole: 'AXTextField', provider: { ...page, childDirect: 'field' }, advance: 500 });
-  await configure({ fieldRole: 'AXTextArea', provider: { ...page, childDirect: '' }, advance: 500 });
+  const field = '  café 東京🙂\t ';
+  const multiline = '  first café\n\t東京🙂 second  \n';
+  await configure({ fieldRole: 'AXTextField', provider: { ...page, childDirect: field }, advance: 500 });
+  await configure({ focused: 1, fieldRole: 'AXTextArea', provider: { ...page, childDirect: '' }, advance: 500 });
+  assert.equal(await controller.observeSelection(controller.current.id), field);
+  await configure({ provider: { ...page, childDirect: multiline }, advance: 500 });
+  await configure({ frontPid: 200, provider: { direct: '' }, advance: 500 });
+  assert.equal(await controller.observeSelection(controller.current.id), multiline);
+  await configure({ frontPid: 100, provider: { ...page, childDirect: multiline }, advance: 500 });
   const state = await configure({ fieldRole: 'AXGroup', provider: { ...page, editable: true, childDirect: 'editor' }, advance: 500 });
   assert.equal(state.markerReads, 2);
-  assert.deepEqual(selections.map(update => update.text), [page.text, page.childDirect, 'field', '', 'editor']);
+  assert.deepEqual(selections.map(update => update.text), [page.text, page.childDirect, field, multiline, 'editor']);
   await controller.stop();
 });
 
@@ -406,6 +423,31 @@ test('macOS Selected Text discards stale reads without consuming the unsupported
   assert.deepEqual(selections.map(update => update.text), ['previous', 'current']);
   assert.match(controller.state.selectionWarning, /does not expose/);
   assert.equal(warnings.length, 1);
+  await controller.stop();
+});
+
+test('macOS Selected Text discards a stale range timeout without consuming the first real timeout warning', async t => {
+  const { configure, controller, selections, warnings } = dispatchFixture(t, await compileDispatchFixture(t));
+  await configure({ fieldRole: 'AXWebArea', provider: { direct: 'previous' } });
+  await controller.start({ selectedText: true, displays: [], graph: {} });
+  const { id } = controller.current;
+  assert.equal(await controller.observeSelection(id), 'previous');
+
+  const empty = { marker: 'opaque', text: '' };
+  const state = await configure({ provider: { ...empty, moveFocus: true }, axFailure: 'AXSelectedTextRange', advance: 500 });
+  assert.equal(state.markerReads, 1);
+  assert.deepEqual(warnings, []);
+  assert.equal(await controller.observeSelection(id), 'previous');
+  await configure({ provider: { direct: 'current' }, axFailure: '', advance: 500 });
+  assert.equal(await controller.observeSelection(id), 'current');
+  await configure({ provider: empty, axFailure: 'AXSelectedTextRange', advance: 500 });
+  await configure({ advance: 1000 });
+  assert.equal(warnings.length, 1);
+  assert.match(controller.state.selectionWarning, /timed out/);
+  assert.equal(await controller.observeSelection(id), 'current');
+  await configure({ provider: { direct: 'recovered' }, axFailure: '', advance: 1000 });
+  assert.equal(controller.state.selectionWarning, '');
+  assert.deepEqual(selections.map(update => update.text), ['previous', 'current', 'recovered']);
   await controller.stop();
 });
 
@@ -459,7 +501,8 @@ test('macOS Selected Text resolves web markers and retries slow AX providers wit
   const before = await configure();
   state = await configure({ protectedContent: true, provider: chrome, advance: 500 });
   assert.equal(state.markerReads, before.markerReads);
-  assert.deepEqual(selections.map(update => update.text), [text, slow.text, 'field', 'Safari\n' + text, terminal.range, text, '']);
+  assert.equal(await controller.observeSelection(id), text);
+  assert.deepEqual(selections.map(update => update.text), [text, slow.text, 'field', 'Safari\n' + text, terminal.range, text]);
   await controller.stop();
   state = await configure();
   assert.equal(state.chromeEnables, state.chromeDisables);
