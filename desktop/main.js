@@ -403,7 +403,7 @@ function bindIPC() {
   ui('save', (id, revision, graph) => { const entry = library.save(id, revision, graph); publish(); return entry; });
   ui('export', async (graph, id) => {
     const entry = id === undefined ? { id: 'graph', name: 'Graph', description: '' } : library.lookup(id);
-    const json = exportDraft({ ...entry, description: entry.description ?? '' }, graph, library.value);
+    const json = exportDraft(entry, graph, library.value);
     const result = await dialog.showSaveDialog(management, {
       title: 'Export graph JSON', defaultPath: 'processing-graph.json',
       filters: [{ name: 'Graph JSON', extensions: ['json'] }],

@@ -8,10 +8,11 @@ import { DesktopLibrary } from '../desktop/library.js';
 import { desktopHost, desktopTools } from '../desktop/graph-tools.js';
 import { serveGraphs } from '../desktop/graph-socket.js';
 import { GRAPH_VERSION, NODE_TYPES, assertGraph, defaultGraph, graphNode, nodeDefinition } from '../extension/graph.js';
-import { GraphLibrary, openLibrary, readLibrary } from '../extension/graph-library.js';
+import { GraphLibrary, openLibrary, readLibrary, resolvedEntryGraph } from '../extension/graph-library.js';
 import { callGraphTool, catalog, extensionHost, graphTools } from '../extension/graph-tools.js';
 import { registerGraphTools } from '../extension/graph-webmcp.js';
 import { extractSubgraph } from '../extension/subgraphs.js';
+import { KeyedTextCoalesceNode } from '../web/keyed-text-coalesce-node.js';
 import { compatiblePorts } from '../web/port-contracts.js';
 import { connectMcp, runCli } from './graph-tool-client.js';
 
@@ -65,6 +66,26 @@ test('catalog tracks every canonical port, compatible output, group and factory 
 });
 
 for (const host of [desktopHost, extensionHost]) {
+  test(`KeyedTextCoalesce output groups match runtime delivery before and after extraction on ${host.name}`, async () => {
+    const node = new KeyedTextCoalesceNode(), deliveries = [];
+    const context = { signal: new AbortController().signal, emitOutputs: values => deliveries.push(values) };
+    node.start(context);
+    node.receiveInputs({ id1: 7, input1: 'hello' }, context);
+    assert.deepEqual(deliveries, [{ id: 7, text: 'hello' }]);
+    const groups = deliveries.map(Object.keys);
+    assert.deepEqual(catalog(host).nodes.KeyedTextCoalesce.outputGroups, groups);
+
+    const graph = defaultGraph();
+    const direct = await callGraphTool(host, 'validate_graph', { graph });
+    assert.deepEqual(direct.nodes.find(node => node.id === 'coalesce').outputGroups, groups);
+    const { shared, parent, instance } = extractSubgraph(graph, ['coalesce'], 'shared');
+    const exposed = Object.fromEntries(shared.interface.outputs.map(({ port, id }) => [port, id]));
+    const library = { read: () => ({ graphs: [{ id: 'shared', kind: 'subgraph', graph: shared }] }) };
+    const extracted = await callGraphTool(host, 'validate_graph', { graph: parent }, library);
+    assert.deepEqual(extracted.nodes.find(node => node.id === instance.id).outputGroups,
+      groups.map(group => group.map(port => exposed[port])));
+  });
+
   test(`validate_graph maps atomic Subgraph outputs separately for each producer on ${host.name}`, async () => {
     const { shared, parent, instance } = extractSubgraph(defaultGraph(), ['speech'], 'asr');
     const exposed = Object.fromEntries(shared.interface.outputs.map(({ port, id }) => [port, id]));
@@ -133,11 +154,8 @@ test('CLI discovers host contracts, checks and edits portable files without an a
   await assert.rejects(cli('live', 'list'), { code: 3, stderr: /Desktop app unavailable/ });
 });
 
-test('CLI and initialized SDK client share desktop persistence, revision conflicts and portable dependencies', async t => {
-  const { cli, file, path, socket } = fixture(t);
-  const library = new DesktopLibrary(path), selected = library.value.selected;
-  let published = 0;
-  const server = serveGraphs(socket, desktopTools(library, () => published++));
+async function serveLibrary(t, socket, library, publish) {
+  const server = serveGraphs(socket, desktopTools(library, publish));
   await once(server, 'listening');
   t.after(() => server.close());
   const client = await connectMcp(t, socket);
@@ -148,6 +166,33 @@ test('CLI and initialized SDK client share desktop persistence, revision conflic
     if (result.isError) throw Error(result.content[0].text);
     return JSON.parse(result.content[0].text);
   }
+  return { server, call };
+}
+
+test('CLI and MCP round-trip a legacy desktop graph without a description after Subgraph extraction', async t => {
+  const { cli, file, path, socket } = fixture(t);
+  const legacy = { id: 'legacy', revision: 'original', name: 'Legacy', graph: defaultGraph() };
+  writeFileSync(path, JSON.stringify({ version: 1, shortcut: '', selected: legacy.id, graphs: [legacy] }));
+  const library = new DesktopLibrary(path);
+  const { shared, parent } = extractSubgraph(legacy.graph, ['coalesce'], 'shared');
+  library.extract(legacy.id, legacy.revision, { id: 'shared', name: 'Coalesce', graph: shared, replacementGraph: parent });
+  const { call } = await serveLibrary(t, socket, library, () => {});
+  const graph = await cli('live', 'export', legacy.id);
+  assert.deepEqual((await call('get_graph', { id: legacy.id })).graph, graph);
+  assert.equal(graph.graphs.find(entry => entry.id === graph.root).description, '');
+  writeFileSync(file, JSON.stringify(graph));
+  assert.equal((await cli('validate', 'desktop', file)).valid, true);
+  const imported = await call('create_graph', { name: 'Copy', graph });
+  assert.notEqual(imported.id, legacy.id);
+  assert.deepEqual(resolvedEntryGraph(library.lookup(imported.id), library.value),
+    resolvedEntryGraph(library.lookup(legacy.id), library.value));
+});
+
+test('CLI and initialized SDK client share desktop persistence, revision conflicts and portable dependencies', async t => {
+  const { cli, file, path, socket } = fixture(t);
+  const library = new DesktopLibrary(path), selected = library.value.selected;
+  let published = 0;
+  const { server, call } = await serveLibrary(t, socket, library, () => published++);
   assert.equal((await call('list_node_types')).host, 'desktop');
   const graph = read(example);
   assert.deepEqual(await call('validate_graph', { graph }), await cli('live', 'validate', example));
