@@ -236,7 +236,7 @@ function dispatchFixture(t, tool) {
     onSelection: (...args) => controller.selection(...args),
     onLost: () => {},
   });
-  const runtime = [], selections = [];
+  const runtime = [], selections = [], warnings = [];
   const controller = new DesktopSession({
     platform: 'darwin',
     target,
@@ -256,6 +256,7 @@ function dispatchFixture(t, tool) {
   lines.on('line', line => {
     const message = JSON.parse(line);
     state = message.fixture ?? state;
+    if (message.warning) warnings.push(message.warning);
     waiting = message.waiting ?? waiting;
     focusReadPaused = message.focusReadPaused ?? focusReadPaused;
   });
@@ -273,7 +274,7 @@ function dispatchFixture(t, tool) {
   };
   // The stdin reader signals the blocked AX call without waiting for main.
   const resumeFocus = () => target.connect().process.stdin.write('{"action":"resume-focus"}\n');
-  return { target, controller, configure, dispatched, start, runtime, selections, resumeFocus, waiting: () => waiting, focusReadPaused: () => focusReadPaused };
+  return { target, controller, configure, dispatched, start, runtime, selections, warnings, resumeFocus, waiting: () => waiting, focusReadPaused: () => focusReadPaused };
 }
 
 test('macOS reads AX selection from read-only text and keeps it across Live focus without posting keys', async t => {
@@ -295,28 +296,95 @@ test('macOS reads AX selection from read-only text and keeps it across Live focu
   await configure({ selection: 'text before button click', advance: 500 });
   state = await configure({ focused: 1, button: true, selection: '', advance: 500 });
   assert.equal(state.selectionReads, 5);
-  assert.equal(await controller.observeSelection(id), '');
+  assert.equal(await controller.observeSelection(id), 'text before button click');
+  assert.match(controller.state.selectionWarning, /does not expose/);
   await configure({ focused: 0, button: false, selection: 'text before protected field', advance: 500 });
   state = await configure({ protected: true, selection: 'secret', advance: 500 });
   assert.equal(state.selectionReads, 6);
   assert.deepEqual(selections.map(update => update.text), [
-    initial, 'new external text', '', 'text before button click', '', 'text before protected field', '',
+    initial, 'new external text', '', 'text before button click', 'text before protected field', '',
   ]);
   await configure({ protected: false, axFailure: 'AXFocusedUIElement', advance: 500 });
-  assert.equal(selections.length, 7);
+  assert.equal(selections.length, 6);
   await controller.stop();
   controller.selection(id, 'late');
   state = await configure({ axFailure: '', selection: 'after stop', advance: 500 });
   assert.equal(state.selectionReads, 6);
   assert.equal(state.keyDowns, 0);
   assert.deepEqual(state.clipboard, originalClipboard);
-  assert.equal(selections.length, 7);
+  assert.equal(selections.length, 6);
 
   await configure({ trusted: false });
   await controller.start(plan);
   await assert.rejects(controller.observeSelection(controller.current.id), /Accessibility/);
   assert.equal(controller.state.phase, 'running');
   await controller.cancel();
+});
+
+test('macOS Selected Text resolves web markers and retries slow AX providers without clearing', async t => {
+  const { configure, controller, selections, warnings } = dispatchFixture(t, await compileDispatchFixture(t));
+  const plan = { selectedText: true, displays: [], graph: {} };
+  const text = '  English café 東京🙂\n next line  ';
+  const chrome = { bundle: 'com.google.Chrome', webParent: true, direct: '', marker: 'opaque', text };
+  await configure({ provider: chrome });
+  await controller.start(plan);
+  const { id } = controller.current;
+  assert.equal(await controller.observeSelection(id), text);
+  let state = await configure({ advance: 500 });
+  assert.equal(state.markerReads, 2);
+  assert.equal(state.chromeEnables, 1);
+  assert.deepEqual(selections.map(update => update.text), [text]);
+
+  const slow = { ...chrome, delay: 1.5, text: 'after timeout' };
+  state = await configure({ provider: slow, advance: 500 });
+  assert.equal(state.globalAXTimeout, 1);
+  assert.match(controller.state.selectionWarning, /timed out/);
+  assert.equal(await controller.observeSelection(id), text);
+  state = await configure({ advance: 400 });
+  assert.equal(state.markerReads, 3);
+  state = await configure({ advance: 400 });
+  assert.equal(state.globalAXTimeout, 2);
+  assert.equal(controller.state.selectionWarning, '');
+  assert.equal(await controller.observeSelection(id), slow.text);
+
+  await configure({ frontPid: 200, axFailure: 'AXFocusedUIElement', advance: 500 });
+  await configure({ advance: 1000 });
+  assert.equal(warnings.length, 1);
+  await configure({ axFailure: '', provider: { ...chrome, unresolved: true }, advance: 1000 });
+  await configure({ advance: 500 });
+  assert.match(controller.state.selectionWarning, /does not expose/);
+  assert.equal(warnings.length, 2);
+  assert.deepEqual(selections.map(update => update.text), [text, slow.text]);
+  assert.equal(controller.state.phase, 'running');
+  await configure({ provider: { ...chrome, moveFocus: true, text: 'stale' }, advance: 500 });
+  await configure({ focused: 0, fieldRole: 'AXTextField', provider: { bundle: chrome.bundle, direct: slow.text }, advance: 500 });
+  assert.equal(controller.state.selectionWarning, '');
+  assert.equal(selections.length, 2);
+  await configure({ provider: { bundle: chrome.bundle, direct: 'field' }, advance: 500 });
+  await configure({ fieldRole: 'AXWebArea', provider: { bundle: 'com.apple.Safari', noValue: true,
+    marker: 'webkit', text: 'Safari\n' + text }, advance: 500 });
+  const terminal = { bundle: 'com.apple.Terminal', terminal: true, noValue: true, range: 'Terminal\n' + text };
+  await configure({ provider: { ...terminal, inactive: true, range: 'background' }, advance: 500 });
+  await configure({ provider: terminal, advance: 500 });
+  await configure({ missingField: true, provider: { ...terminal, styled: true, range: text }, advance: 500 });
+  await configure({ missingField: false, provider: { ...terminal, range: '' }, advance: 500 });
+  const before = await configure();
+  state = await configure({ protectedContent: true, provider: chrome, advance: 500 });
+  assert.equal(state.markerReads, before.markerReads);
+  assert.deepEqual(selections.map(update => update.text), [text, slow.text, 'field', 'Safari\n' + text, terminal.range, text, '']);
+  await controller.stop();
+  state = await configure();
+  assert.equal(state.chromeEnables, state.chromeDisables);
+  assert.equal(state.keyDowns, 0);
+  assert.deepEqual(state.clipboard, originalClipboard);
+
+  await configure({ protectedContent: false, axFailure: 'AXFocusedUIElement' });
+  await controller.start(plan);
+  assert.equal(await controller.observeSelection(controller.current.id), undefined);
+  assert.match(controller.state.selectionWarning, /timed out/);
+  assert.equal(warnings.length, 3);
+  await controller.cancel();
+  assert.equal(controller.state.selectionWarning, '');
 });
 
 test('macOS clipboard paste', async t => {

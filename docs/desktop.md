@@ -297,14 +297,24 @@ shortcut or **Start graph** in the tray. Start requires neither microphone
 access nor a focused output Node. Use **Stop** to finish and drain accepted
 work, or **Cancel** to discard pending work.
 
-On macOS, grant [Accessibility access](#packaged-app-permissions). On X11,
-enable AT-SPI accessibility in the desktop session. Selection is available
-from editable and read-only controls that expose it through the OS. Protected
-fields are skipped. Some applications or document views expose no usable
-selection. Temporary unavailability can leave the previous snapshot in place
-until the observer sees a change. Live keeps the last external snapshot while
-its own window has focus, so pressing a Graph Action can use it. Observation
-ends when the graph stops and uses neither the clipboard nor keyboard shortcuts
+On macOS, grant [Accessibility access](#packaged-app-permissions). The helper
+requests Chrome’s web accessibility tree while observing selections. It can
+take a few seconds to become available. The helper checks web text markers
+for Chrome and Safari pages, and reads selected text or ranges in Chrome
+text fields, Terminal.app and TextEdit. Support depends on the focused view
+exposing the selection. See the [per-app verification results](evidence/desktop-436.md)
+for the current test coverage and pending live checks.
+
+If a macOS app times out or the focused item cannot provide a selection,
+Live and the indicator show each warning once per session. The helper keeps
+polling and retains the previous text. The warning clears on a successful
+read, even if the text is unchanged. A confirmed empty selection still
+clears the output.
+
+On X11, enable AT-SPI accessibility in the desktop session. Both platforms
+skip protected fields. Live keeps the last external snapshot while its own
+window has focus, so pressing a Graph Action can use it. Observation ends
+when the graph stops and uses neither the clipboard nor keyboard shortcuts
 to read text.
 
 ### Models and hardware

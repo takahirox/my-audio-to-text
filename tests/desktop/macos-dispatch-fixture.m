@@ -23,6 +23,8 @@ static BOOL switchDuringProtection, switchLayoutAfterStage;
 static pid_t switchAppAfterStage;
 static NSString *axFailure;
 static NSString *fixtureSelection;
+static NSDictionary *provider;
+static NSUInteger markerReads, chromeEnables, chromeDisables;
 static NSUInteger selectionReads;
 static float globalAXTimeout;
 static BOOL currentHostOnly;
@@ -40,6 +42,7 @@ static void emitMessage(NSDictionary *message);
 @interface FixtureWorkspace : NSObject
 @property (readonly) NSRunningApplication *frontmostApplication;
 @property (readonly) pid_t processIdentifier;
+@property (readonly) NSString *bundleIdentifier;
 + (instancetype)sharedWorkspace;
 @end
 
@@ -47,6 +50,7 @@ static void emitMessage(NSDictionary *message);
 + (instancetype)sharedWorkspace { return [self new]; }
 - (NSRunningApplication *)frontmostApplication { return (NSRunningApplication *)self; }
 - (pid_t)processIdentifier { return frontPid; }
+- (NSString *)bundleIdentifier { return provider[@"bundle"]; }
 @end
 
 static void copyText(NSString *text) {
@@ -100,10 +104,17 @@ static AXError copyAttribute(AXUIElementRef element, CFStringRef attribute, CFTy
     if ([key isEqual:@"AXFocusedUIElement"]) {
         if (missingField || (appFieldNoValue && object != systemElement)) return kAXErrorNoValue;
         if (object == systemElement ? systemField : !noField) result = fields[focused];
+    } else if ([key isEqual:@"AXFocusedWindow"] && provider[@"terminal"]) {
+        result = fields[0];
     } else if ([key isEqual:@"AXRole"] && !noRole) {
-        if (button) result = @"AXButton";
+        if (provider[@"webParent"]) result = object == fields[2] ? @"AXWebArea" : @"AXStaticText";
+        else if (provider[@"terminal"]) result = object == fields[2] ? @"AXTextArea" :
+            object == fields[1] ? @"AXScrollArea" : @"AXWindow";
+        else if (button) result = @"AXButton";
         else result = menu ? @"AXMenuItem" : fieldRole ?: @"AXTextArea";
     }
+    else if ([key isEqual:@"AXParent"] && provider[@"webParent"] && object != fields[2]) result = fields[2];
+    else if ([key isEqual:@"AXChildren"] && provider[@"terminal"]) result = @[object == fields[0] ? fields[1] : fields[2]];
     else if ([key isEqual:@"AXSubrole"]) {
         // Move focus after the post-staging identity and AXFocused reads.
         if (switchDuringProtection && object == fields[0] &&
@@ -113,13 +124,22 @@ static AXError copyAttribute(AXUIElementRef element, CFStringRef attribute, CFTy
         }
         if (protectedField) result = @"AXSecureTextField";
     } else if ([key isEqual:@"AXEnabled"]) result = @(!disabledField);
-    else if ([key isEqual:@"AXFocused"]) result = @(object == fields[focused]);
+    else if ([key isEqual:@"AXFocused"]) result = @(object == fields[focused] ||
+        (provider[@"terminal"] && object == fields[2] && !provider[@"inactive"]));
     else if ([key isEqual:@"AXReadOnly"] && readOnly) result = @YES;
     else if ([key isEqual:@"AXEditable"] && notEditable) result = @NO;
     else if ([key isEqual:@"AXProtectedContent"] && protectedContent) result = @YES;
     else if ([key isEqual:@"AXSelectedText"]) {
         selectionReads++;
-        if (!button) result = fixtureSelection;
+        if (provider[@"noValue"]) return kAXErrorNoValue;
+        if (!button) result = provider ? provider[@"direct"] : fixtureSelection;
+    } else if ([key isEqual:@"AXSelectedTextMarkerRange"] && provider[@"marker"] &&
+               (!provider[@"webParent"] || object == fields[2])) {
+        result = provider[@"marker"];
+    } else if ([key isEqual:@"AXSelectedTextRange"] && provider[@"range"] &&
+               (!provider[@"terminal"] || object == fields[2])) {
+        CFRange range = CFRangeMake(123, [provider[@"range"] length]);
+        result = CFBridgingRelease(AXValueCreate(kAXValueCFRangeType, &range));
     }
     *value = CFBridgingRetain(result);
     if ([key isEqual:@"AXFocusedUIElement"] && pauseAfterStage && [clipboard availableTypeFromArray:@[@"org.nspasteboard.TransientType"]]) {
@@ -137,6 +157,39 @@ static AXError copyAttribute(AXUIElementRef element, CFStringRef attribute, CFTy
     return result ? kAXErrorSuccess : kAXErrorAttributeUnsupported;
 }
 
+static AXError copyParameterized(AXUIElementRef element, CFStringRef attribute, CFTypeRef parameter, CFTypeRef *value) {
+    if (CFEqual(attribute, CFSTR("AXStringForTextMarkerRange"))) {
+        assert((__bridge id)parameter == provider[@"marker"]);
+        if (provider[@"webParent"]) assert((__bridge id)element == fields[2]);
+        markerReads++;
+        if (provider[@"unresolved"]) return kAXErrorParameterizedAttributeUnsupported;
+        if ([provider[@"delay"] floatValue] > globalAXTimeout) return kAXErrorCannotComplete;
+        if (provider[@"moveFocus"]) focused = 1;
+        *value = CFBridgingRetain(provider[@"text"]);
+    } else {
+        CFRange range;
+        assert(AXValueGetValue((AXValueRef)parameter, kAXValueCFRangeType, &range));
+        assert(range.location == 123 && range.length == (CFIndex)[provider[@"range"] length]);
+        if (provider[@"terminal"]) assert((__bridge id)element == fields[2]);
+        if (CFEqual(attribute, kAXStringForRangeParameterizedAttribute)) {
+            if (provider[@"styled"]) return kAXErrorParameterizedAttributeUnsupported;
+            *value = CFBridgingRetain(provider[@"range"]);
+        } else {
+            assert(CFEqual(attribute, kAXAttributedStringForRangeParameterizedAttribute));
+            *value = CFBridgingRetain([[NSAttributedString alloc] initWithString:provider[@"range"]]);
+        }
+    }
+    return kAXErrorSuccess;
+}
+
+static AXError setAttribute(AXUIElementRef element, CFStringRef attribute, CFTypeRef value) {
+    (void)element;
+    assert(CFEqual(attribute, CFSTR("AXEnhancedUserInterface")));
+    if (value == kCFBooleanTrue) chromeEnables++;
+    else chromeDisables++;
+    return kAXErrorSuccess;
+}
+
 // Used when running the fixture against the helper before #429.
 static __attribute__((unused)) AXError isAttributeSettable(AXUIElementRef element, CFStringRef attribute, Boolean *settable) {
     assert((__bridge id)element == fields[focused] && CFEqual(attribute, kAXValueAttribute));
@@ -151,7 +204,8 @@ static AXError setMessagingTimeout(AXUIElementRef element, float timeout) {
 }
 
 static AXError getPid(AXUIElementRef element, pid_t *pid) {
-    assert((__bridge id)element == fields[focused]);
+    assert((__bridge id)element == fields[focused] || (provider && (__bridge id)element == fields[2]) ||
+        (provider[@"terminal"] && (__bridge id)element == fields[1]));
     *pid = systemFieldPID ?: frontPid;
     return kAXErrorSuccess;
 }
@@ -246,6 +300,8 @@ static void advanceTime(uint64_t ms) {
 #define AXIsProcessTrusted() (trusted)
 #define AXIsProcessTrustedWithOptions(options) (trusted)
 #define AXUIElementCopyAttributeValue copyAttribute
+#define AXUIElementCopyParameterizedAttributeValue copyParameterized
+#define AXUIElementSetAttributeValue setAttribute
 #define AXUIElementIsAttributeSettable isAttributeSettable
 #define AXUIElementCreateSystemWide() ((__bridge_retained AXUIElementRef)systemElement)
 #define AXUIElementGetPid getPid
@@ -280,7 +336,8 @@ static NSDictionary *fixtureState(void) {
     }
     return @{@"text": editors[0].string, @"other": editors[1].string, @"external": editors[2].string, @"reads": reads,
              @"keyDowns": @(keyDowns), @"keyUps": @(keyUps), @"keyCodes": keyCodes, @"clipboard": items,
-             @"currentHostOnly": @(currentHostOnly), @"globalAXTimeout": @(globalAXTimeout), @"selectionReads": @(selectionReads)};
+             @"currentHostOnly": @(currentHostOnly), @"globalAXTimeout": @(globalAXTimeout), @"selectionReads": @(selectionReads),
+             @"markerReads": @(markerReads), @"chromeEnables": @(chromeEnables), @"chromeDisables": @(chromeDisables)};
 }
 
 static void reportQuit(void) {
@@ -316,6 +373,7 @@ static void handleFixture(NSDictionary *message) {
     if (options[@"noRole"]) noRole = [options[@"noRole"] boolValue];
     if (options[@"axFailure"]) axFailure = options[@"axFailure"];
     if (options[@"selection"]) fixtureSelection = options[@"selection"];
+    if (options[@"provider"]) provider = options[@"provider"];
     if (options[@"editorEditable"]) editors[0].editable = [options[@"editorEditable"] boolValue];
     if (options[@"fieldRole"]) fieldRole = options[@"fieldRole"];
     if (options[@"protectedContent"]) protectedContent = [options[@"protectedContent"] boolValue];

@@ -78,15 +78,15 @@ function publish() {
 }
 
 function showIndicator() {
-  const { phase, error, microphone, waitingForInput, outputWarning } = controller.state;
-  send(indicator, 'indicator:update', { phase, error, microphone, waitingForInput, outputWarning });
+  const { phase, error, microphone, waitingForInput, outputWarning, selectionWarning } = controller.state;
+  send(indicator, 'indicator:update', { phase, error, microphone, waitingForInput, outputWarning, selectionWarning });
   const state = controller.state;
   if ((state.phase === 'canceling' && !state.microphone) || (state.phase === 'idle' && !state.error)) {
     indicator?.hide();
     return;
   }
   const { workArea } = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
-  const wide = state.error || outputWarning || waitingForInput;
+  const wide = state.error || outputWarning || selectionWarning || waitingForInput;
   const width = wide ? 430 : 226, height = wide ? 120 : 52;
   const bounds = { width, height, x: workArea.x + workArea.width - width - 16, y: workArea.y + workArea.height - height - 16 };
   const previous = indicator.getBounds();
@@ -564,7 +564,7 @@ else {
       : ['/usr/bin/python3', ['-u', join(import.meta.dirname, 'x11-accessibility.py')]];
     target = new FocusedTarget(...helper, {
       onFailure: (id, error) => { void controller.cancel(error, id); },
-      onSelection: (id, text, error) => controller.selection(id, text, error),
+      onSelection: (...args) => controller.selection(...args),
       onShortcut: shortcutReleased,
       onLost: error => {
         if (controller.current) controller.selection(controller.current.id, undefined, error);

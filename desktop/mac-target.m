@@ -17,38 +17,55 @@ static NSString *const clipboardChangedError = @"The clipboard changed before Pa
 static NSString *const restoreError = @"Could not restore the clipboard. Voice typing stopped.";
 static const int64_t pasteSettleTime = 250 * NSEC_PER_MSEC;
 
-static id attribute(AXUIElementRef element, CFStringRef key, BOOL *queryFailed) {
-    if (!element || *queryFailed) return nil;
+typedef struct {
+    AXError error;
+    CFAbsoluteTime deadline;
+} AXQuery;
+
+static id queryValue(AXUIElementRef element, CFStringRef key, id parameter, AXQuery *query) {
+    if (!element || query->error) return nil;
+    // A chain of individually slow replies must also yield to Stop and shortcuts.
+    if (query->deadline && CFAbsoluteTimeGetCurrent() >= query->deadline) {
+        query->error = kAXErrorCannotComplete;
+        return nil;
+    }
     CFTypeRef value = NULL;
-    AXError status = AXUIElementCopyAttributeValue(element, key, &value);
+    AXError status = parameter
+        ? AXUIElementCopyParameterizedAttributeValue(element, key, (__bridge CFTypeRef)parameter, &value)
+        : AXUIElementCopyAttributeValue(element, key, &value);
     if (status == kAXErrorSuccess) return CFBridgingRelease(value);
-    *queryFailed = status != kAXErrorAttributeUnsupported && status != kAXErrorNoValue &&
-        status != kAXErrorNotImplemented;
+    if (status != kAXErrorAttributeUnsupported && status != kAXErrorNoValue &&
+        status != kAXErrorNotImplemented && !(parameter && status == kAXErrorParameterizedAttributeUnsupported))
+        query->error = status;
     return nil;
 }
 
-static id elementAttribute(AXUIElementRef element, CFStringRef key, BOOL *queryFailed) {
-    id value = attribute(element, key, queryFailed);
+static id attribute(AXUIElementRef element, CFStringRef key, AXQuery *query) {
+    return queryValue(element, key, nil, query);
+}
+
+static id elementAttribute(AXUIElementRef element, CFStringRef key, AXQuery *query) {
+    id value = attribute(element, key, query);
     if (value && CFGetTypeID((__bridge CFTypeRef)value) != AXUIElementGetTypeID()) {
-        *queryFailed = YES;
+        query->error = kAXErrorFailure;
         return nil;
     }
     return value;
 }
 
-static BOOL allowsPaste(AXUIElementRef field, BOOL *queryFailed) {
-    id role = attribute(field, kAXRoleAttribute, queryFailed);
-    id subrole = attribute(field, kAXSubroleAttribute, queryFailed);
-    return ![attribute(field, kAXFocusedAttribute, queryFailed) isEqual:@NO] &&
+static BOOL allowsPaste(AXUIElementRef field, AXQuery *query) {
+    id role = attribute(field, kAXRoleAttribute, query);
+    id subrole = attribute(field, kAXSubroleAttribute, query);
+    return ![attribute(field, kAXFocusedAttribute, query) isEqual:@NO] &&
         ![role isEqual:(__bridge NSString *)kAXSecureTextFieldSubrole] &&
         ![subrole isEqual:(__bridge NSString *)kAXSecureTextFieldSubrole] &&
         ![role isEqual:(__bridge NSString *)kAXMenuRole] &&
         ![role isEqual:(__bridge NSString *)kAXMenuBarRole] &&
         ![role isEqual:(__bridge NSString *)kAXMenuItemRole] &&
         ![role isEqual:(__bridge NSString *)kAXMenuBarItemRole] &&
-        ![attribute(field, kAXEnabledAttribute, queryFailed) isEqual:@NO] &&
-        ![attribute(field, CFSTR("AXReadOnly"), queryFailed) isEqual:@YES] &&
-        ![attribute(field, CFSTR("AXEditable"), queryFailed) isEqual:@NO];
+        ![attribute(field, kAXEnabledAttribute, query) isEqual:@NO] &&
+        ![attribute(field, CFSTR("AXReadOnly"), query) isEqual:@YES] &&
+        ![attribute(field, CFSTR("AXEditable"), query) isEqual:@NO];
 }
 
 static NSString *token;
@@ -96,18 +113,18 @@ static pid_t foregroundPID(void) {
     return NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
 }
 
-static id focusedField(AXUIElementRef application, pid_t pid, BOOL *unverifiedOwner, BOOL *queryFailed) {
+static id focusedField(AXUIElementRef application, pid_t pid, BOOL *unverifiedOwner, AXQuery *query) {
     *unverifiedOwner = NO;
-    id field = elementAttribute(application, kAXFocusedUIElementAttribute, queryFailed);
-    if (field || *queryFailed) return field;
+    id field = elementAttribute(application, kAXFocusedUIElementAttribute, query);
+    if (field || query->error) return field;
 
     AXUIElementRef system = AXUIElementCreateSystemWide();
-    field = elementAttribute(system, kAXFocusedUIElementAttribute, queryFailed);
+    field = elementAttribute(system, kAXFocusedUIElementAttribute, query);
     CFRelease(system);
     if (!field) return nil;
     pid_t owner = 0;
     if (AXUIElementGetPid((__bridge AXUIElementRef)field, &owner) != kAXErrorSuccess) {
-        *queryFailed = YES;
+        query->error = kAXErrorFailure;
         return nil;
     }
     *unverifiedOwner = owner != pid;
@@ -116,8 +133,10 @@ static id focusedField(AXUIElementRef application, pid_t pid, BOOL *unverifiedOw
 
 static NSString *selectionToken;
 static NSString *lastSelection;
-static pid_t selectionPID;
-static id selectionFocus;
+static NSMutableDictionary<NSNumber *, id> *chromeApplications;
+static NSMutableSet<NSString *> *selectionWarnings;
+static BOOL showingSelectionWarning;
+static pid_t slowSelectionPID;
 static AXObserverRef selectionObserver;
 static id selectionElement;
 static CFAbsoluteTime nextSelectionRead;
@@ -145,84 +164,188 @@ static void stopSelection(void) {
     watchSelection(nil, 0);
     selectionToken = nil;
     lastSelection = nil;
-    selectionPID = 0;
-    selectionFocus = nil;
+    selectionWarnings = nil;
+    showingSelectionWarning = NO;
+    slowSelectionPID = 0;
+    for (id application in chromeApplications.allValues) {
+        // Balance Chrome's reference-counted request, including on pipe closure.
+        AXUIElementSetAttributeValue((__bridge AXUIElementRef)application,
+            CFSTR("AXEnhancedUserInterface"), kCFBooleanFalse);
+    }
+    chromeApplications = nil;
 }
 
-static NSString *readSelectedText(AXUIElementRef field, BOOL *queryFailed) {
-    id role = attribute(field, kAXRoleAttribute, queryFailed);
-    id subrole = attribute(field, kAXSubroleAttribute, queryFailed);
-    if (*queryFailed || !role) return nil;
-    if ([role isEqual:(__bridge NSString *)kAXSecureTextFieldSubrole] ||
-        [subrole isEqual:(__bridge NSString *)kAXSecureTextFieldSubrole] ||
-        [attribute(field, CFSTR("AXProtectedContent"), queryFailed) isEqual:@YES]) return @"";
-    if (*queryFailed) return nil;
-    CFTypeRef value = NULL;
-    AXError status = AXUIElementCopyAttributeValue(field, kAXSelectedTextAttribute, &value);
-    if (status == kAXErrorSuccess) {
-        id text = CFBridgingRelease(value);
+static void warnSelection(AXError error) {
+    NSString *warning = error == kAXErrorCannotComplete
+        ? @"Selected Text timed out or could not reach the app. Retrying."
+        : error ? @"Selected Text could not read the focused item. Retrying."
+                : @"The focused item does not expose Selected Text.";
+    if ([selectionWarnings containsObject:warning]) return;
+    [selectionWarnings addObject:warning];
+    showingSelectionWarning = YES;
+    emitMessage(@{@"selection": selectionToken, @"warning": warning});
+}
+
+static BOOL protectedElement(AXUIElementRef field, id role, AXQuery *query) {
+    return [role isEqual:(__bridge NSString *)kAXSecureTextFieldSubrole] ||
+        [attribute(field, kAXSubroleAttribute, query) isEqual:(__bridge NSString *)kAXSecureTextFieldSubrole] ||
+        [attribute(field, CFSTR("AXProtectedContent"), query) isEqual:@YES];
+}
+
+static NSString *directSelection(AXUIElementRef field, AXQuery *query) {
+    id text = attribute(field, kAXSelectedTextAttribute, query);
+    return [text isKindOfClass:NSString.class] ? text : nil;
+}
+
+static NSString *readSelectedText(AXUIElementRef field, BOOL webArea, AXQuery *query) {
+    NSString *direct = webArea ? nil : directSelection(field, query);
+    if (direct.length) return direct;
+
+    // Web areas can return an empty conventional selection even when their
+    // opaque marker range spans text in several different DOM nodes.
+    id markers = attribute(field, CFSTR("AXSelectedTextMarkerRange"), query);
+    if (markers) {
+        id text = queryValue(field, CFSTR("AXStringForTextMarkerRange"), markers, query);
         if ([text isKindOfClass:NSString.class]) return text;
     }
-    id rangeValue = attribute(field, kAXSelectedTextRangeAttribute, queryFailed);
+    if (webArea) direct = directSelection(field, query);
+    if (direct.length) return direct;
+    id rangeValue = attribute(field, kAXSelectedTextRangeAttribute, query);
     CFRange range;
     if (rangeValue && CFGetTypeID((__bridge CFTypeRef)rangeValue) == AXValueGetTypeID() &&
-        AXValueGetValue((__bridge AXValueRef)rangeValue, kAXValueCFRangeType, &range)) {
-        if (range.length == 0) return @"";
-        if (range.location >= 0 && range.length > 0 &&
-            AXUIElementCopyParameterizedAttributeValue(field, kAXStringForRangeParameterizedAttribute,
-                (__bridge CFTypeRef)rangeValue, &value) == kAXErrorSuccess) {
-            id text = CFBridgingRelease(value);
-            if ([text isKindOfClass:NSString.class]) return text;
+        AXValueGetValue((__bridge AXValueRef)rangeValue, kAXValueCFRangeType, &range) && range.location >= 0) {
+        if (!range.length && !markers) return @"";
+        if (range.length > 0) {
+            id text = queryValue(field, kAXStringForRangeParameterizedAttribute, rangeValue, query);
+            if ([text isKindOfClass:NSString.class] && [text length]) return text;
+            id styled = queryValue(field, kAXAttributedStringForRangeParameterizedAttribute, rangeValue, query);
+            if ([styled isKindOfClass:NSAttributedString.class] && [styled length]) return [styled string];
         }
-        return nil;
     }
-    *queryFailed |= status == kAXErrorCannotComplete || status == kAXErrorInvalidUIElement;
-    return status == kAXErrorNoValue && !*queryFailed ? @"" : nil;
+    // An unresolved range or failed query is not evidence of a clear.
+    return markers || rangeValue || query->error ? nil : direct;
+}
+
+// Terminal can report a window or scroll area instead of its text view.
+// Follow only containers and require the text view itself to have focus.
+static id terminalTextArea(AXUIElementRef container, pid_t pid, unsigned depth, AXQuery *query) {
+    id children = attribute(container, kAXChildrenAttribute, query);
+    if (![children isKindOfClass:NSArray.class]) return nil;
+    for (id child in children) {
+        if (query->error || CFGetTypeID((__bridge CFTypeRef)child) != AXUIElementGetTypeID()) return nil;
+        AXUIElementRef element = (__bridge AXUIElementRef)child;
+        pid_t owner = 0;
+        if (AXUIElementGetPid(element, &owner) != kAXErrorSuccess || owner != pid) continue;
+        id role = attribute(element, kAXRoleAttribute, query);
+        if ([role isEqual:@"AXTextArea"] && [attribute(element, kAXFocusedAttribute, query) isEqual:@YES]) return child;
+        if (depth && ([role isEqual:@"AXScrollArea"] || [role isEqual:@"AXGroup"]) &&
+            !protectedElement(element, role, query)) {
+            id area = terminalTextArea(element, pid, depth - 1, query);
+            if (area) return area;
+        }
+    }
+    return nil;
+}
+
+static id selectionFocus(AXUIElementRef app, NSRunningApplication *front, AXQuery *query) {
+    BOOL unverifiedOwner;
+    id field = focusedField(app, front.processIdentifier, &unverifiedOwner, query);
+    if (query->error || unverifiedOwner) return nil;
+    if (!field && [front.bundleIdentifier isEqual:@"com.apple.Terminal"])
+        return elementAttribute(app, kAXFocusedWindowAttribute, query);
+    return field;
+}
+
+static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query) {
+    pid_t pid = front.processIdentifier;
+    id application = CFBridgingRelease(AXUIElementCreateApplication(pid));
+    AXUIElementRef app = (__bridge AXUIElementRef)application;
+    if ([front.bundleIdentifier isEqual:@"com.google.Chrome"] && !chromeApplications[@(pid)]) {
+        // Chrome builds its web tree asynchronously. Repeated writes restart
+        // its debounce timer. Other providers need no activation.
+        AXUIElementSetAttributeValue(app, CFSTR("AXEnhancedUserInterface"), kCFBooleanTrue);
+        chromeApplications[@(pid)] = application;
+    }
+    id field = selectionFocus(app, front, query);
+    id element = field;
+    id terminalArea = nil;
+    NSString *text = nil;
+    pid_t provider = pid;
+    for (unsigned depth = 0; element && depth < 12; depth++) {
+        AXUIElementRef candidate = (__bridge AXUIElementRef)element;
+        pid_t owner = 0;
+        if (AXUIElementGetPid(candidate, &owner) != kAXErrorSuccess) return nil;
+        // Safari may directly identify a remote WebContent object as focus.
+        // Never cross from that focused tree to another process via a parent.
+        if (!depth && owner != pid && [front.bundleIdentifier isEqual:@"com.apple.Safari"] &&
+            [[NSRunningApplication runningApplicationWithProcessIdentifier:owner].bundleIdentifier
+                isEqual:@"com.apple.WebKit.WebContent"]) provider = owner;
+        if (owner != provider) return nil;
+        id role = attribute(candidate, kAXRoleAttribute, query);
+        if (!role) return nil;
+        if (protectedElement(candidate, role, query)) return @"";
+        if (query->error) return nil;
+        if (!depth && [front.bundleIdentifier isEqual:@"com.apple.Terminal"] &&
+            ([role isEqual:@"AXWindow"] || [role isEqual:@"AXScrollArea"] || [role isEqual:@"AXGroup"])) {
+            terminalArea = terminalTextArea(candidate, pid, 3, query);
+            if (terminalArea) {
+                element = terminalArea;
+                continue;
+            }
+        }
+        text = readSelectedText(candidate, [role isEqual:@"AXWebArea"], query);
+        if (query->error) return nil;
+        if (text.length || (text && ([role isEqual:@"AXTextField"] || [role isEqual:@"AXTextArea"])) ||
+            [role isEqual:@"AXWebArea"] || [role isEqual:@"AXWindow"] || [role isEqual:@"AXApplication"]) break;
+        element = elementAttribute(candidate, kAXParentAttribute, query);
+    }
+    if (text) {
+        if (![field isEqual:selectionFocus(app, front, query)]) return nil;
+        if (terminalArea && ![attribute((__bridge AXUIElementRef)terminalArea,
+                                      kAXFocusedAttribute, query) isEqual:@YES]) return nil;
+        if (pid != foregroundPID()) return nil;
+        watchSelection(element, provider);
+    }
+    return text;
 }
 
 static void pollSelection(void) {
-    if (!selectionToken || CFAbsoluteTimeGetCurrent() < nextSelectionRead) return;
+    if (!selectionToken || pasteInFlight || CFAbsoluteTimeGetCurrent() < nextSelectionRead) return;
     nextSelectionRead = CFAbsoluteTimeGetCurrent() + 0.35;
     if (!AXIsProcessTrusted()) {
         emitMessage(@{@"selection": selectionToken, @"error": permissionError});
         stopSelection();
         return;
     }
-    pid_t pid = foregroundPID();
+    NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
+    pid_t pid = front.processIdentifier;
     // Live and Graph Actions can take focus without changing external selection.
     if (pid <= 0 || pid == getppid()) return;
     NSString *text = nil;
-    id focus = nil;
     if (IsSecureEventInputEnabled()) {
         text = @"";
         watchSelection(nil, 0);
     } else {
-        id application = CFBridgingRelease(AXUIElementCreateApplication(pid));
-        BOOL unverifiedOwner, queryFailed = NO;
-        id field = focusedField((__bridge AXUIElementRef)application, pid, &unverifiedOwner, &queryFailed);
-        if (unverifiedOwner || queryFailed) return;
-        id element = field;
-        // Some read-only document views expose the selection on a container.
-        for (unsigned depth = 0; element && depth < 4; depth++) {
-            AXUIElementRef candidate = (__bridge AXUIElementRef)element;
-            pid_t owner = 0;
-            if (AXUIElementGetPid(candidate, &owner) != kAXErrorSuccess || owner != pid) break;
-            if (depth == 0) focus = field;
-            text = readSelectedText(candidate, &queryFailed);
-            if (text || queryFailed) break;
-            element = elementAttribute(candidate, kAXParentAttribute, &queryFailed);
+        // Paste resets the process-wide timeout to 250 ms for its own checks.
+        AXUIElementRef system = AXUIElementCreateSystemWide();
+        AXQuery query = { .error = AXUIElementSetMessagingTimeout(system, slowSelectionPID == pid ? 2.0 : 1.0),
+                          .deadline = CFAbsoluteTimeGetCurrent() + 3.0 };
+        CFRelease(system);
+        if (!query.error) text = selectionSnapshot(front, &query);
+        if (pid != foregroundPID() || IsSecureEventInputEnabled()) return;
+        if (!text) {
+            watchSelection(nil, 0);
+            if (query.error == kAXErrorCannotComplete) slowSelectionPID = pid;
+            if (query.error) nextSelectionRead = CFAbsoluteTimeGetCurrent() + 0.7;
+            warnSelection(query.error);
+            return;
         }
-        if (pid != foregroundPID()) return;
-        watchSelection(text ? element : field, pid);
-        if (queryFailed) focus = nil;
     }
-    BOOL appChanged = selectionPID && pid != selectionPID;
-    BOOL focusChanged = focus && selectionFocus && ![focus isEqual:selectionFocus];
-    // A non-text control can take focus as the external selection clears.
-    if (!text && (appChanged || focusChanged)) text = @"";
-    if (focus || appChanged) selectionFocus = focus;
-    selectionPID = pid;
-    if (text && ![lastSelection isEqualToString:text]) {
+    if (showingSelectionWarning) {
+        showingSelectionWarning = NO;
+        emitMessage(@{@"selection": selectionToken, @"warning": @""});
+    }
+    if (![lastSelection isEqualToString:text]) {
         lastSelection = text;
         emitMessage(@{@"selection": selectionToken, @"text": text});
     }
@@ -242,15 +365,15 @@ static pid_t pasteTarget(void) {
         pid_t pid = foregroundPID();
         if (pid <= 0) return 0;
         id application = CFBridgingRelease(AXUIElementCreateApplication(pid));
-        BOOL queryFailed = NO;
+        AXQuery query = {0};
         BOOL unverifiedOwner, latestUnverifiedOwner;
-        id field = focusedField((__bridge AXUIElementRef)application, pid, &unverifiedOwner, &queryFailed);
-        if (queryFailed) return 0;
+        id field = focusedField((__bridge AXUIElementRef)application, pid, &unverifiedOwner, &query);
+        if (query.error) return 0;
         if (unverifiedOwner) continue;
-        BOOL allowed = allowsPaste((__bridge AXUIElementRef)field, &queryFailed);
-        if (queryFailed) return 0;
-        id latest = focusedField((__bridge AXUIElementRef)application, pid, &latestUnverifiedOwner, &queryFailed);
-        if (queryFailed) return 0;
+        BOOL allowed = allowsPaste((__bridge AXUIElementRef)field, &query);
+        if (query.error) return 0;
+        id latest = focusedField((__bridge AXUIElementRef)application, pid, &latestUnverifiedOwner, &query);
+        if (query.error) return 0;
         // Unsupported metadata still lets the foreground app handle Paste.
         if (!latestUnverifiedOwner &&
             foregroundPID() == pid && (field == latest || [field isEqual:latest])) return allowed ? pid : 0;
@@ -507,9 +630,8 @@ static void handle(NSDictionary *message) {
         } else if (!AXIsProcessTrusted()) {
             respond(request, permissionError);
         } else {
-            AXUIElementRef system = AXUIElementCreateSystemWide();
-            AXUIElementSetMessagingTimeout(system, 0.25);
-            CFRelease(system);
+            chromeApplications = [NSMutableDictionary dictionary];
+            selectionWarnings = [NSMutableSet set];
             selectionToken = id;
             nextSelectionRead = 0;
             pollSelection();
@@ -577,6 +699,7 @@ static void readRequests(void (^receive)(NSDictionary *)) {
             inputClosed = YES;
         }
         dispatch_async(dispatch_get_main_queue(), ^{
+            stopSelection();
             if (!pasteInFlight) exit(0);
         });
     });
