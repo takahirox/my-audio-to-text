@@ -500,6 +500,106 @@ test('macOS Selected Text reserves time for slow web selections after marker tim
   }
 });
 
+test('macOS Selected Text bounds web retries and slow focus checks in the same poll', async t => {
+  const tool = await compileDispatchFixture(t);
+  for (const bundle of ['com.google.Chrome', 'com.apple.Safari']) {
+    for (const path of ['direct', 'range']) {
+      for (const [fieldRole, focusDelay] of [
+        ['AXStaticText', 0], ['AXWebArea', 0.5], ['AXWebArea', 0.7], ['AXStaticText', 0.7],
+      ]) {
+        await t.test(`${bundle} ${fieldRole} ${path} focus=${focusDelay}`, async t => {
+          const { configure, controller, selections, warnings } = dispatchFixture(t, tool);
+          await configure({ fieldRole, selection: 'previous' });
+          await controller.start({ selectedText: true, displays: [], graph: {} });
+          const { id } = controller.current;
+          assert.equal(await controller.observeSelection(id), 'previous');
+          const text = '  か\u3099 東京🙂\t\n';
+          const provider = { bundle, marker: 'opaque', text: 'complete', delay: 2.5,
+            [path]: text, [path + 'Delay']: 1.5, focusDelay };
+          if (fieldRole === 'AXStaticText') {
+            Object.assign(provider, { webParent: true, childDirect: '' });
+            if (path === 'range') provider.childRangeDelay = 2.5;
+          }
+          const durations = [];
+          for (let poll = 0; poll < 10; poll++) {
+            const state = await configure({ provider, advance: 1000 });
+            durations.push(state.pollMs);
+            if (!poll) {
+              assert.equal(await controller.observeSelection(id), 'previous');
+              assert.match(controller.state.selectionWarning, /timed out/);
+            }
+          }
+          assert.ok(Math.max(...durations) <= 3000, `polls in ms: ${durations}`);
+          assert.deepEqual(selections.map(update => update.text), ['previous', text]);
+          assert.equal(warnings.length, 1);
+          await controller.stop();
+        });
+      }
+    }
+  }
+});
+
+test('macOS Selected Text budgets activation, discovery and a slower final focus check', async t => {
+  const { configure, controller, selections, warnings } = dispatchFixture(t, await compileDispatchFixture(t));
+  await configure({ fieldRole: 'AXStaticText', selection: 'previous' });
+  await controller.start({ selectedText: true, displays: [], graph: {} });
+  const { id } = controller.current;
+  assert.equal(await controller.observeSelection(id), 'previous');
+  const page = { bundle: 'com.google.Chrome', webParent: true, childDirect: '',
+    marker: 'opaque', text: 'complete', direct: 'page', focusDelay: 0.1 };
+  const poll = async provider => {
+    const state = await configure({ provider: { ...page, ...provider }, advance: 1000 });
+    assert.ok(state.pollMs <= 3000, `poll took ${state.pollMs} ms`);
+    return state;
+  };
+  const first = await poll({ activationDelay: 1.5 });
+  const second = await poll({ activationDelay: 1.5, roleDelay: 0.7, parentDelay: 1.2 });
+  assert.equal(second.chromeEnables, 2);
+  assert.equal(second.selectionReads, first.selectionReads);
+  assert.equal((await poll({ roleDelay: 0.9, parentDelay: 1.5 })).markerReads, 0);
+  assert.match(controller.state.selectionWarning, /timed out/);
+  assert.equal((await poll({ parentPID: 200 })).selectionReads, first.selectionReads);
+  assert.match(controller.state.selectionWarning, /does not expose/);
+  await poll({ delay: 1.5, recheckDelay: 2.5 });
+  assert.equal(await controller.observeSelection(id), 'previous');
+  assert.equal(warnings.length, 2);
+  const slow = { delay: 2.5, directDelay: 1.5, recheckDelay: 0.9 };
+  for (let i = 0; i < 5; i++) await poll(slow);
+  assert.equal(await controller.observeSelection(id), 'page');
+  await poll({ delay: 0.1 });
+  assert.equal(controller.state.selectionWarning, '');
+  assert.deepEqual(selections.map(update => update.text), ['previous', 'page', 'complete']);
+  await controller.stop();
+  assert.equal((await configure()).chromeDisables, 1);
+});
+
+test('macOS Selected Text restores system focus timeouts across Paste and selection polls', async t => {
+  const { configure, target } = dispatchFixture(t, await compileDispatchFixture(t));
+  const selections = [];
+  target.onSelection = (id, text) => { if (text) selections.push(text); };
+  await configure({ selection: 'previous', fieldRole: 'AXWebArea', noField: true, systemField: true });
+  await target.request('authorize', 'A');
+  await target.request('observe-selection', 'A');
+  const page = { bundle: 'com.apple.Safari', focusDelay: 0.35, marker: 'opaque',
+    delay: 2.5, text: 'complete', direct: 'page', directDelay: 1.5 };
+  for (let poll = 0; poll < 3; poll++) {
+    const state = await configure({ provider: page, advance: 1000 });
+    assert.ok(state.pollMs <= 3000);
+    assert.equal(state.globalAXTimeout, poll ? 2 : 1);
+  }
+  assert.deepEqual(selections, ['previous', 'page']);
+  await target.request('insert', 'A', 'skip');
+  const skipped = await configure();
+  assert.equal(skipped.globalAXTimeout, 0.25);
+  assert.equal(skipped.keyDowns, 0);
+  assert.deepEqual(skipped.clipboard, originalClipboard);
+  const recovered = await configure({ provider: { ...page, delay: 1.5 }, advance: 1000 });
+  assert.equal(recovered.globalAXTimeout, 2);
+  assert.deepEqual(selections, ['previous', 'page', 'complete']);
+  await target.request('stop-selection', 'A');
+  await target.request('release', 'A');
+});
+
 test('macOS Selected Text falls back across AX providers after optional query failures', async t => {
   const tool = await compileDispatchFixture(t);
   const text = '  café 東京🙂\n\tsecond line  \n';
@@ -579,6 +679,19 @@ test('macOS Selected Text keeps a readable descendant when the web area times ou
       const slowPage = { ...page, direct: text, directDelay: 1.9 };
       await configure({ provider: slowPage, axFailure: 'AXSelectedTextRange', advance: 1000 });
       assert.equal(await controller.observeSelection(id), text);
+
+      // A valid child is still only a fallback for a complete page range.
+      const partial = { ...fallback, childDirect: 'first', range: 'first\nsecond', rangeDelay: 1.5 };
+      await configure({ focused: 1, provider: partial, axFailure: '', advance: 1000 });
+      assert.equal(await controller.observeSelection(id), partial.childDirect);
+      await configure({ advance: 1000 });
+      assert.equal(await controller.observeSelection(id), partial.range);
+      const delivered = selections.length;
+      for (let poll = 0; poll < 4; poll++) await configure({ advance: 1000 });
+      assert.equal(selections.length, delivered);
+      const childOnly = { ...partial, rangeDelay: 2.5, childDirect: 'child only' };
+      for (let poll = 0; poll < 3; poll++) await configure({ provider: childOnly, advance: 1000 });
+      assert.equal(await controller.observeSelection(id), childOnly.childDirect);
       await controller.stop();
     });
   }

@@ -21,30 +21,42 @@ typedef struct {
     AXError error;
     CFAbsoluteTime deadline;
     float messageTimeout;
+    AXUIElementRef system;
     BOOL noValue;
 } AXQuery;
 
+// AX timeouts apply per message. Selection shares one deadline across the
+// whole poll. Paste uses its own process default without a poll deadline.
+static AXError axMessage(AXUIElementRef element, const AXQuery *query, AXError (^send)(void)) {
+    if (!query->deadline) return send();
+    CFTimeInterval remaining = query->deadline - CFAbsoluteTimeGetCurrent();
+    if (remaining < 0.001) return kAXErrorCannotComplete;
+    BOOL limit = remaining < query->messageTimeout;
+    if (limit) {
+        AXError status = AXUIElementSetMessagingTimeout(element, (float)remaining);
+        if (status) return status;
+    }
+    AXError status = send();
+    if (limit) {
+        // Zero restores inheritance on an individual object, but resets the
+        // process default on the system-wide object used for focus fallback.
+        AXError restore = AXUIElementSetMessagingTimeout(element, element == query->system ? query->messageTimeout : 0);
+        if (restore) return restore;
+    }
+    return status;
+}
+
 static id queryValue(AXUIElementRef element, CFStringRef key, id parameter, AXQuery *query) {
     if (!element || query->error) return nil;
-    // A chain of individually slow replies must also yield to Stop and shortcuts.
-    CFTimeInterval remaining = query->deadline ? query->deadline - CFAbsoluteTimeGetCurrent() : 0;
-    if (query->deadline && remaining <= 0) {
-        query->error = kAXErrorCannotComplete;
-        return nil;
-    }
-    // The process default applies to each message, not the entire poll.
-    // Limit just this AX object and restore its default before reusing it.
-    BOOL limit = query->messageTimeout && remaining < query->messageTimeout;
-    if (limit) {
-        query->error = AXUIElementSetMessagingTimeout(element, (float)remaining);
-        if (query->error) return nil;
-    }
-    CFTypeRef value = NULL;
-    AXError status = parameter
-        ? AXUIElementCopyParameterizedAttributeValue(element, key, (__bridge CFTypeRef)parameter, &value)
-        : AXUIElementCopyAttributeValue(element, key, &value);
-    if (limit) AXUIElementSetMessagingTimeout(element, 0);
+    __block CFTypeRef value = NULL;
+    AXError status = axMessage(element, query, ^{
+        return parameter
+            ? AXUIElementCopyParameterizedAttributeValue(element, key, (__bridge CFTypeRef)parameter, &value)
+            : AXUIElementCopyAttributeValue(element, key, &value);
+    });
+    if (query->deadline && CFAbsoluteTimeGetCurrent() > query->deadline) status = kAXErrorCannotComplete;
     if (status == kAXErrorSuccess) return CFBridgingRelease(value);
+    if (value) CFRelease(value);
     if (status == kAXErrorNoValue) query->noValue = YES;
     else if (status != kAXErrorAttributeUnsupported &&
         status != kAXErrorNotImplemented && !(parameter && status == kAXErrorParameterizedAttributeUnsupported))
@@ -139,9 +151,9 @@ static id focusedField(AXUIElementRef application, pid_t pid, BOOL *unverifiedOw
     id field = elementAttribute(application, kAXFocusedUIElementAttribute, query);
     if (field || query->error) return field;
 
-    AXUIElementRef system = AXUIElementCreateSystemWide();
+    AXUIElementRef system = query->system ?: AXUIElementCreateSystemWide();
     field = elementAttribute(system, kAXFocusedUIElementAttribute, query);
-    CFRelease(system);
+    if (!query->system) CFRelease(system);
     if (!field) return nil;
     pid_t owner = 0;
     if (AXUIElementGetPid((__bridge AXUIElementRef)field, &owner) != kAXErrorSuccess) {
@@ -179,7 +191,7 @@ static void selectionChanged(AXObserverRef observer, AXUIElementRef element, CFS
     nextSelectionRead = 0;
 }
 
-static void watchSelection(id element, pid_t pid) {
+static void watchSelection(id element, pid_t pid, const AXQuery *query) {
     if (selectionElement == element || [selectionElement isEqual:element]) return;
     if (selectionObserver) {
         CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(selectionObserver), kCFRunLoopCommonModes);
@@ -188,13 +200,16 @@ static void watchSelection(id element, pid_t pid) {
     }
     selectionElement = element;
     if (element && AXObserverCreate(pid, selectionChanged, &selectionObserver) == kAXErrorSuccess) {
-        AXObserverAddNotification(selectionObserver, (__bridge AXUIElementRef)element, kAXSelectedTextChangedNotification, NULL);
+        AXUIElementRef target = (__bridge AXUIElementRef)element;
+        axMessage(target, query, ^{
+            return AXObserverAddNotification(selectionObserver, target, kAXSelectedTextChangedNotification, NULL);
+        });
         CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(selectionObserver), kCFRunLoopCommonModes);
     }
 }
 
 static void stopSelection(void) {
-    watchSelection(nil, 0);
+    watchSelection(nil, 0, NULL);
     [selections removeAllObjects];
     slowSelectionPID = 0;
     retryFocus = nil;
@@ -228,11 +243,16 @@ static BOOL protectedElement(AXUIElementRef field, id role, AXQuery *query) {
         [attribute(field, CFSTR("AXProtectedContent"), query) isEqual:@YES];
 }
 
+// Leave room for a full retry where possible. Even on a tight budget,
+// briefly check for a recovered marker or a fast direct selection.
+static void limitProbe(AXQuery *query) {
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    CFTimeInterval spare = query->deadline - now - query->messageTimeout;
+    query->deadline = MIN(query->deadline, now + MIN(0.2, MAX(0.02, spare)));
+}
+
 static NSString *directSelection(AXUIElementRef field, AXQuery *query, BOOL reserveRange) {
-    // A web-first retry has 2.25 seconds before yielding to the child.
-    // Probe briefly so either a range or a direct-only provider can still
-    // use the two-second timeout.
-    if (reserveRange) query->deadline = MIN(query->deadline, CFAbsoluteTimeGetCurrent() + 0.2);
+    if (reserveRange) limitProbe(query);
     id text = attribute(field, kAXSelectedTextAttribute, query);
     return [text isKindOfClass:NSString.class] ? text : nil;
 }
@@ -254,11 +274,9 @@ static NSString *readSelectedText(AXUIElementRef field, BOOL webArea, SelectionP
     // Web areas prefer markers for selections spanning DOM nodes, but either
     // representation can be empty while the other still has selected text.
     AXQuery markerQuery = *query;
-    // After a full marker retry, probe both marker calls under one short
-    // deadline. A recovered marker still wins, and even two short probes
-    // leave room for a two-second conventional read and the focus check.
+    // After a full marker retry, share one short probe across both marker calls.
     if (pass == SelectionWebDirect || pass == SelectionWebRange)
-        markerQuery.deadline = MIN(markerQuery.deadline, CFAbsoluteTimeGetCurrent() + 0.2);
+        limitProbe(&markerQuery);
     id markers = attribute(field, CFSTR("AXSelectedTextMarkerRange"), &markerQuery);
     NSString *markerText = nil;
     if (markers) {
@@ -353,7 +371,9 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, 
         ![chromeActivationUnsupported containsObject:@(pid)]) {
         // Chrome builds its web tree asynchronously. Repeated writes restart
         // its debounce timer. Only successful requests need balancing on Stop.
-        AXError status = AXUIElementSetAttributeValue(app, CFSTR("AXEnhancedUserInterface"), kCFBooleanTrue);
+        AXError status = axMessage(app, query, ^{
+            return AXUIElementSetAttributeValue(app, CFSTR("AXEnhancedUserInterface"), kCFBooleanTrue);
+        });
         if (status == kAXErrorSuccess) {
             chromeApplications[@(pid)] = application;
         } else if (status == kAXErrorAttributeUnsupported || status == kAXErrorNotImplemented) {
@@ -368,15 +388,22 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, 
             activationError = status;
         }
     }
+    AXQuery check = *query;
+    CFAbsoluteTime focusStart = CFAbsoluteTimeGetCurrent();
     id field = selectionFocus(app, front, query);
     if (!field) {
         if (!query->error) query->error = activationError;
         return nil;
     }
+    // Reserve at least the cost of the first focus lookup, including any
+    // system-wide fallback. Discovery and text reads share the rest.
+    query->deadline -= MAX(0.25, CFAbsoluteTimeGetCurrent() - focusStart + 0.01);
     id element = field;
-    SelectionPass pass = retry ? SelectionFallbacks : SelectionInitial;
-    if (retry && [field isEqual:retryFocus]) pass = retryPass;
-    BOOL preferFallbacks = pass == SelectionFallbacks;
+    BOOL sameFocus = retry && [field isEqual:retryFocus];
+    SelectionPass pass = sameFocus ? retryPass : (retry ? SelectionFallbacks : SelectionInitial);
+    if (!sameFocus) retryFocus = nil;
+    BOOL webFirst = pass == SelectionFallbacks || pass == SelectionWebDirect || pass == SelectionWebRange;
+    BOOL protected = NO;
     id terminalArea = nil;
     id webArea = nil, textField = nil;
     NSMutableArray *candidates = [NSMutableArray array];
@@ -398,7 +425,11 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, 
             [candidates removeAllObjects];
             break;
         }
-        if (protectedElement(candidate, role, query)) return @"";
+        if (protectedElement(candidate, role, query)) {
+            protected = YES;
+            [candidates removeAllObjects];
+            break;
+        }
         if (query->error) break;
         if (!depth && [front.bundleIdentifier isEqual:@"com.apple.Terminal"] &&
             ([role isEqual:@"AXWindow"] || [role isEqual:@"AXScrollArea"] || [role isEqual:@"AXGroup"])) {
@@ -413,7 +444,7 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, 
         // timeout could otherwise starve the complete web selection and focus
         // recheck. Keep descendants available if the web area has no text.
         if ([role isEqual:@"AXWebArea"]) webArea = element;
-        if (preferFallbacks && webArea) [candidates insertObject:element atIndex:0];
+        if (webFirst && webArea) [candidates insertObject:element atIndex:0];
         else [candidates addObject:element];
         if (webArea || [role isEqual:@"AXWindow"] || [role isEqual:@"AXApplication"]) break;
         // An editable control owns its selection even when it cannot be read.
@@ -422,15 +453,19 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, 
         element = elementAttribute(candidate, kAXParentAttribute, query);
     }
     id textElement = nil;
-    NSString *text = nil;
+    NSString *text = protected ? @"" : nil;
     AXError readError = kAXErrorSuccess;
     BOOL unresolvedRange = NO, webTimeout = NO;
     for (id item in candidates) {
         if (query->error) break;
         if (text.length && item != webArea && item != textField) continue;
-        // Keep time for focus and, on web-first retries, a fresh descendant.
-        AXQuery attempt = { .deadline = query->deadline - 0.25, .messageTimeout = retry ? 2.0 : 1.0 };
-        if (preferFallbacks && item == webArea && candidates.count > 1) attempt.deadline -= 0.5;
+        AXQuery attempt = *query;
+        attempt.noValue = NO;
+        if (pass == SelectionFallbacks && item == webArea && candidates.count > 1) {
+            // Save time for a fresh child without shortening the marker retry.
+            CFTimeInterval spare = attempt.deadline - CFAbsoluteTimeGetCurrent() - attempt.messageTimeout;
+            attempt.deadline -= MIN(0.5, MAX(0, spare));
+        }
         NSString *selection = readSelectedText((__bridge AXUIElementRef)item, item == webArea, pass,
                                                &attempt, &unresolvedRange);
         if (item == webArea && attempt.error == kAXErrorCannotComplete) webTimeout = YES;
@@ -448,32 +483,48 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, 
     if (!query->error) query->error = readError;
     // A failed query short-circuits further AX calls. Recheck focus within
     // the same deadline before attributing either text or a warning to it.
-    AXQuery check = { .deadline = query->deadline };
     if (![field isEqual:selectionFocus(app, front, &check)] ||
         (terminalArea && ![attribute((__bridge AXUIElementRef)terminalArea,
                                      kAXFocusedAttribute, &check) isEqual:@YES]) ||
         pid != foregroundPID()) {
-        *stale = !check.error;
-        if (!query->error) query->error = check.error;
-        return nil;
+        if (!check.error) {
+            *stale = YES;
+            return nil;
+        }
+        // A timeout still consumes this turn. Never publish its unverified
+        // result, but let a cheaper path leave more time for the next check.
+        query->error = selectionError(query->error, check.error);
     }
-    if (!text.length && !query->error) query->error = activationError;
-    // A focused web area has no descendant to try first. Give direct and
-    // range reads separate turns if both compete with a slow marker. After
-    // success (or exhausting those turns), restore full marker preference.
+    if (!protected && !text.length && !query->error) query->error = activationError;
+    // Give a slow descendant its own turn, then let either kind of web
+    // area use the full read budget for direct and range in turn.
     retryFocus = nil;
-    if (query->error == kAXErrorCannotComplete) {
-        if (preferFallbacks) {
+    if (query->error == kAXErrorCannotComplete || webTimeout) {
+        if (pass == SelectionFallbacks && field != webArea && !text.length) {
             retryFocus = field;
-            retryPass = field == webArea ? SelectionWebDirect : SelectionFocusFirst;
-        } else if (pass == SelectionWebDirect) {
+            retryPass = SelectionFocusFirst;
+        } else if (webArea && (pass == SelectionFallbacks || pass == SelectionFocusFirst)) {
+            retryFocus = field;
+            retryPass = SelectionWebDirect;
+        } else if (webArea && pass == SelectionWebDirect) {
             retryFocus = field;
             retryPass = SelectionWebRange;
         }
     }
     if (query->error) return nil;
-    if (webTimeout) slowSelectionPID = pid;
-    if (text) watchSelection(textElement, provider);
+    if (webTimeout) {
+        slowSelectionPID = pid;
+        // Don't alternate a complete page with a partial child while the
+        // same page still has a retry left. On the last turn accept the child.
+        if (sameFocus && retryFocus && text.length && [selectionElement isEqual:webArea]) return @"";
+    } else if (text.length && textElement == webArea &&
+               (pass == SelectionWebDirect || pass == SelectionWebRange)) {
+        // Restore full marker preference while remembering which focus
+        // needed a dedicated page read.
+        retryFocus = field;
+        retryPass = SelectionFallbacks;
+    }
+    if (text) watchSelection(textElement, provider, &check);
     return text;
 }
 
@@ -491,18 +542,19 @@ static void pollSelection(void) {
     if (pid <= 0 || pid == getppid()) return;
     NSString *text = nil;
     if (IsSecureEventInputEnabled()) {
-        watchSelection(nil, 0);
+        watchSelection(nil, 0, NULL);
     } else {
         // Paste resets the process-wide timeout to 250 ms for its own checks.
-        AXUIElementRef system = AXUIElementCreateSystemWide();
-        AXQuery query = { .error = AXUIElementSetMessagingTimeout(system, slowSelectionPID == pid ? 2.0 : 1.0),
-                          .deadline = CFAbsoluteTimeGetCurrent() + 3.0 };
-        CFRelease(system);
+        AXQuery query = { .deadline = CFAbsoluteTimeGetCurrent() + 3.0,
+                          .messageTimeout = slowSelectionPID == pid ? 2.0 : 1.0,
+                          .system = AXUIElementCreateSystemWide() };
+        query.error = AXUIElementSetMessagingTimeout(query.system, query.messageTimeout);
         BOOL stale = NO;
         if (!query.error) text = selectionSnapshot(front, &query, &stale);
+        CFRelease(query.system);
         if (stale || pid != foregroundPID() || IsSecureEventInputEnabled()) return;
         if (!text) {
-            watchSelection(nil, 0);
+            watchSelection(nil, 0, NULL);
             if (query.error == kAXErrorCannotComplete) slowSelectionPID = pid;
             if (query.error) nextSelectionRead = CFAbsoluteTimeGetCurrent() + 0.7;
             warnSelection(query.error);
