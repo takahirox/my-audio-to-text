@@ -327,7 +327,8 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, 
         }
         if (query->error) break;
         if (webArea || [role isEqual:@"AXWindow"] || [role isEqual:@"AXApplication"]) break;
-        if (text && (textField || [attribute(candidate, CFSTR("AXEditable"), query) isEqual:@YES])) break;
+        // An editable control owns its selection even when it cannot be read.
+        if (textField || [attribute(candidate, CFSTR("AXEditable"), query) isEqual:@YES]) break;
         element = elementAttribute(candidate, kAXParentAttribute, query);
     }
     // A failed query short-circuits further AX calls. Recheck focus within
