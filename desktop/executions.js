@@ -14,7 +14,8 @@ export class DesktopExecutions {
 
   start(graphId) {
     if (typeof graphId !== 'string') throw Error('Choose a saved graph.');
-    if (this.closed || this.graphs.get(graphId)?.controller.current) return;
+    const previous = this.graphs.get(graphId);
+    if (this.closed || previous?.controller.current) return;
     const entry = this.library.lookup(graphId);
     if (entry.kind === 'subgraph') throw Error('Choose a parent graph to run.');
     const record = { graphId, name: entry.name, items: new Map(), audio: new Map(), status: new Map() };
@@ -34,13 +35,19 @@ export class DesktopExecutions {
       },
     });
     record.controller = controller;
+    let plan;
+    try {
+      plan = structuredClone(planGraph(entry.graph, 'desktop', this.library.value.graphs));
+      this.options.checkModels?.(plan.modelKeys);
+    } catch (error) {
+      // A rejected Start has no execution of its own. Keep the last output.
+      if (!previous) this.graphs.set(graphId, record);
+      (previous || record).controller.update({ error: error.message });
+      return;
+    }
     this.graphs.delete(graphId);
     this.graphs.set(graphId, record);
-    try {
-      const plan = structuredClone(planGraph(entry.graph, 'desktop', this.library.value.graphs));
-      this.options.checkModels?.(plan.modelKeys);
-      return controller.start(plan);
-    } catch (error) { controller.update({ error: error.message }); }
+    return controller.start(plan);
   }
 
   toggle(graphId) {

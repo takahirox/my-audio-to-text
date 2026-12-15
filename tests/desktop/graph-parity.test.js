@@ -641,8 +641,8 @@ test('packaged Kokoro Worker initializes Open JTalk from its prepared Japanese v
 async function holdCache(runtime, key) {
   await runtime.evaluate(async key => {
     const { desktopModels } = await import('/desktop/models.js');
-    const { id, revision, files } = await desktopModels.find(model => model.key === key).manifest();
-    const name = 'model-assets:' + new URL(files[0].url).origin + ':' + id + ':' + revision;
+    const { files } = await desktopModels.find(model => model.key === key).manifest();
+    const name = 'model-assets:' + files[0].url;
     await new Promise(resolve => navigator.locks.request(name, () => new Promise(release => {
       window.releaseInspection = release;
       resolve();
@@ -1019,9 +1019,9 @@ const voice = { key: 'kokoro:af_heart', worker: 'kokoro', manifest: 'kokoro',
       if (type === 'drain') postMessage({type: 'drained', id});
     };` };
 
-async function controlledDownloads(t, missing = [translation, mediumAsr]) {
+async function controlledDownloads(t, missing = [translation, mediumAsr], ready = [summary]) {
   const { app, page, runtime } = await launch(t);
-  const body = await prepareInferenceFixtures(app, runtime, [summary, ...missing]);
+  const body = await prepareInferenceFixtures(app, runtime, [...ready, ...missing]);
   const model = (action, key) => page.evaluate(([action, key]) => window.desktop.model(action, key), [action, key]);
   for (const { key } of missing) assert.equal((await model('modelDelete', key)).state, 'Not downloaded');
   await app.evaluate((_electron, body) => {
@@ -1048,6 +1048,62 @@ async function controlledDownloads(t, missing = [translation, mediumAsr]) {
     await page.locator('#model-picker').selectOption(key);
   };
   return { app, page, runtime, model, transfers, release, run, select };
+}
+
+test('cached Supertonic F1 produces audio while only M1 is downloading', { timeout: 30000 }, async t => {
+  const f1 = { key: 'supertonic3:F1', manifest: 'supertonic3', worker: 'supertonic3',
+    graph: modelGraph('Supertonic3', { voice: 'F1' }), script: voice.script };
+  const { page, select, transfers, release, model } = await controlledDownloads(t, [], [f1]);
+  await addLive(page, 'Ready voice', f1.graph);
+  await select('supertonic3:M1');
+  await page.locator('#prepare').click();
+  await expect.poll(transfers).toHaveLength(1);
+  assert.match((await transfers())[0].url, /\/voice_styles\/M1\.json$/);
+  await page.getByRole('button', { name: 'Run graphs' }).click();
+  await page.locator('#start-live').click();
+  await expect(page.locator('#audio-outputs audio:visible')).toHaveCount(1);
+  await page.locator('#stop-live').click();
+  await phase(page, 'idle');
+  assert.equal((await get(page)).models['supertonic3:M1'].state, 'Downloading');
+  await assert.rejects(model('modelDelete', f1.key), /Wait for the operation/);
+  await release();
+  await expect.poll(async () => (await get(page)).models['supertonic3:M1'].state).toBe('Ready');
+  assert.equal((await transfers()).length, 1);
+});
+
+for (const outcome of ['Error', 'Canceled']) {
+  test(`Models can delete verified files after the first file is missing (${outcome})`, { timeout: 30000 }, async t => {
+    const { page, runtime, select, transfers, release } = await controlledDownloads(t, [], [translation]);
+    const evict = index => runtime.evaluate(async index => {
+      const { translateGemmaManifest } = await import('/extension/translategemma-cache.js');
+      const { MODEL_CACHE_NAME } = await import('/extension/model-asset-cache.js');
+      const { files } = await translateGemmaManifest();
+      const cache = await caches.open(MODEL_CACHE_NAME);
+      await cache.delete(files[index].url);
+      return files.slice(index + 1).reduce((bytes, file) => bytes + file.bytes, 0);
+    }, index);
+    const remaining = await evict(0);
+    const cached = async () => (await get(page)).models[translation.key].cachedBytes;
+    await select(translation.key);
+    await expect.poll(cached).toBe(remaining);
+    await page.locator('#prepare').click();
+    await expect.poll(transfers).toHaveLength(1);
+    if (outcome === 'Canceled') await page.locator('#cancel-download').click();
+    else await release(true);
+    await expect(page.locator('#model-status')).toHaveText(outcome);
+    await expect(page.locator('#prepare')).toHaveText('Retry');
+    await expect.poll(cached).toBe(remaining);
+    await expect(page.locator('#delete-model')).toBeEnabled();
+    await page.locator('#model-picker').selectOption(mediumAsr.key);
+    const afterEviction = await evict(1);
+    await page.locator('#model-picker').selectOption(translation.key);
+    await expect.poll(cached).toBe(afterEviction);
+    await page.locator('#delete-model').click();
+    await expect.poll(cached).toBe(0);
+    await expect(page.locator('#model-status')).toHaveText('Not downloaded');
+    await expect(page.locator('#delete-model')).toBeDisabled();
+    assert.equal((await transfers()).length, 1);
+  });
 }
 
 test('ready graph processes during Models and graph downloads, with independent controls and shared retry', {
@@ -1223,6 +1279,7 @@ test('Models lets a second voice join a shared download before the first voice c
   await release();
   await picker.selectOption('kokoro:jf_alpha');
   await expect(page.locator('#model-status')).toHaveText('Ready');
+  await expect.poll(async () => (await get(page)).models[voice.key].cachedBytes).toBeGreaterThan(0);
   const urls = (await transfers()).map(item => item.url);
   assert.equal(new Set(urls).size, urls.length);
   assert.ok(urls.some(url => url.endsWith('/jf_alpha.bin')));

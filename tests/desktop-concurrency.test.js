@@ -216,6 +216,79 @@ test('graph reservations cover authorization through Stop even if the saved depe
   assert.equal((await models.request('modelDelete', key)).state, 'Not downloaded');
 });
 
+test('rejected shortcut starts retain the previous dictation, display and audio until admission', async t => {
+  const { library, a } = fixture(t);
+  const graph = structuredClone(a.graph);
+  graph.nodes.push(graphNode('Display', 'output'));
+  graph.edges.push(edge('speech', 'final', 'output', 'input1'));
+  library.save(a.id, a.revision, graph);
+  const deleting = Promise.withResolvers(), key = 'moonshine-small-ja';
+  const models = new ModelRequests({ [key]: [{ url: 'speech' }] }, () => runs.active.values(),
+    () => deleting.promise, () => {});
+  const runs = new DesktopExecutions(library, {
+    platform: 'linux', onChange() {}, onDisplay() {}, async run() {},
+    checkModels: keys => models.check(keys),
+    target: { async request(action) { if (action === 'insert') return { outcome: 'unavailable' }; } },
+  });
+  await runs.toggle(a.id);
+  const previous = runs.graphs.get(a.id);
+  await previous.controller.insert(previous.id, 'Keep this');
+  previous.controller.display(previous.id, 'output', 'input1', ['Last display'], false);
+  previous.audio.set(1, { clip: 1, id: previous.id });
+  await runs.toggle(a.id);
+  const retained = error => {
+    const [view] = runs.views();
+    assert.equal(runs.active.size, 0);
+    assert.equal(view.execution, previous.id);
+    assert.equal(view.session.retainedText, 'Keep this');
+    assert.deepEqual(view.items[0].item, ['Last display']);
+    assert.equal(runs.graphs.get(a.id).audio.get(1).id, previous.id);
+    assert.match(view.session.error, error);
+  };
+  const removal = models.request('modelDelete', key);
+  await runs.toggle(a.id);
+  retained(/Wait for deletion/);
+  deleting.resolve({ state: 'Not downloaded' });
+  await removal;
+  library.save(a.id, library.lookup(a.id).revision, { version: GRAPH_VERSION, nodes: [], edges: [] });
+  await runs.toggle(a.id);
+  retained(/No executable path/);
+  library.save(a.id, library.lookup(a.id).revision, graph);
+  await runs.toggle(a.id);
+  const [fresh] = runs.views();
+  assert.notEqual(fresh.execution, previous.id);
+  assert.equal(fresh.session.error, '');
+  assert.equal(fresh.session.retainedText, '');
+  assert.deepEqual(fresh.items, []);
+  assert.equal(runs.graphs.get(a.id).audio.size, 0);
+  await runs.quit();
+});
+
+test('a failed preparation reports the full cache without overwriting a faster retry', async () => {
+  const checking = Promise.withResolvers(), inspection = Promise.withResolvers();
+  let failed = false;
+  const models = new ModelRequests({ key: [{ url: 'first', bytes: 10 }, { url: 'last', bytes: 20 }] },
+    () => [], async action => {
+      if (action === 'modelStatus') {
+        checking.resolve();
+        return inspection.promise;
+      }
+      assert.equal(action, 'prepareFile');
+      if (failed) return { state: 'Ready' };
+      failed = true;
+      return { state: 'Error', error: 'Offline' };
+    }, () => {});
+  const first = models.request('modelPrepare', 'key');
+  await checking.promise;
+  assert.equal((await models.request('modelPrepare', 'key')).state, 'Ready');
+  inspection.resolve({ state: 'Not downloaded', cachedBytes: 20, downloadedBytes: 20, totalBytes: 30 });
+  const result = await first;
+  assert.equal(result.cachedBytes, 20);
+  assert.equal(result.error, 'Offline');
+  assert.equal(models.views.get('key').state, 'Ready');
+  assert.equal(models.views.get('key').cachedBytes, 30);
+});
+
 test('late inspection and canceled listeners cannot overwrite shared transfer progress', async () => {
   const inspection = Promise.withResolvers(), transfer = Promise.withResolvers();
   let report;

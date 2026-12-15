@@ -51,6 +51,31 @@ export class ModelRequests {
     this.publish(key, value);
   }
 
+  // A failed or canceled transfer only checked a prefix of the manifest.
+  // Inspect the full cache without tying up Retry or delaying graph teardown.
+  // A shared file may still be downloading for another voice, so refresh
+  // affected views when the last overlapping preparation finishes.
+  async refreshIncomplete(key, view) {
+    let status;
+    try { status = await this.run('modelStatus', key); }
+    catch { return view; }
+    if (status.state === 'Error') return view;
+    const refreshed = { ...status, state: view.state, error: view.error };
+    if (this.views.get(key) === view) this.update(key, refreshed);
+    return refreshed;
+  }
+
+  finishPreparation(key) {
+    this.preparations.delete(key);
+    for (const [other, view] of this.views) {
+      if (!['Error', 'Canceled'].includes(view.state) || view.retry || !this.overlaps(key, other)) continue;
+      if (this.catalog[other].some(file => this.files.has(file.url))) continue;
+      const refresh = this.refreshIncomplete(other, view);
+      const operation = this.operations.get(other);
+      if (operation?.action === 'modelPrepare') operation.refresh = refresh;
+    }
+  }
+
   async request(action, key) {
     const current = this.operations.get(key);
     if (action === 'modelCancel') {
@@ -95,7 +120,7 @@ export class ModelRequests {
     // A passive inspection or canceled Models subscription must not overwrite
     // newer progress from a graph still using the transfer.
     this.update(key, this.preparations.get(key)?.view || value);
-    return value;
+    return operation.refresh || value;
   }
 
   prepare(key, signal, progress = () => {}) {
@@ -122,9 +147,9 @@ export class ModelRequests {
         const view = { ...job.view, state: 'Canceled', error: 'Preparation canceled. Retry to finish downloading.' };
         listener.finish(view);
         if (!job.listeners.size) {
-          this.preparations.delete(key);
           job.controller.abort();
           this.update(key, view);
+          this.finishPreparation(key);
         }
       };
       job.listeners.add(listener);
@@ -134,8 +159,8 @@ export class ModelRequests {
       void this.prepareFiles(key, job.controller.signal, publish).then(view => {
         if (this.preparations.get(key) !== job) return;
         publish(view);
-        this.preparations.delete(key);
         for (const subscriber of job.listeners) subscriber.finish(view);
+        this.finishPreparation(key);
       });
     });
   }

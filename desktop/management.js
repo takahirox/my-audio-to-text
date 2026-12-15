@@ -285,9 +285,7 @@ async function inspectModel() {
   element('model-requirements').textContent = model.requirements || '';
   const notice = element('model-license');
   notice.textContent = '';
-  const state = modelViews.get(model.key)?.state;
-  const verifying = androidOperation || (!android && ['Error', 'Canceled'].includes(state))
-    ? undefined : modelAction('modelStatus');
+  const verifying = androidOperation ? undefined : modelAction('modelStatus');
   const licenses = [model.url, ...(model.links || []).map(link => link.url).filter(url => url.endsWith('.txt'))];
   try {
     const contents = await Promise.all(licenses.map(async url => {
