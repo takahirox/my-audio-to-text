@@ -94,6 +94,12 @@ static void copyText(NSString *text) {
 }
 @end
 
+static BOOL providerTimedOut(NSString *key) {
+    float delay = [provider[key] floatValue];
+    timeMs += MIN(delay, globalAXTimeout) * 1000;
+    return delay > globalAXTimeout;
+}
+
 static AXError copyAttribute(AXUIElementRef element, CFStringRef attribute, CFTypeRef *value) {
     NSString *key = (__bridge NSString *)attribute;
     id object = (__bridge id)element;
@@ -137,6 +143,9 @@ static AXError copyAttribute(AXUIElementRef element, CFStringRef attribute, CFTy
     } else if ([key isEqual:@"AXSelectedTextMarkerRange"] && provider[@"marker"] &&
                (!provider[@"webParent"] || object == fields[2])) {
         result = provider[@"marker"];
+    } else if ([key isEqual:@"AXSelectedTextRange"] && provider[@"webParent"] &&
+               object != fields[2] && providerTimedOut(@"childRangeDelay")) {
+        return kAXErrorCannotComplete;
     } else if ([key isEqual:@"AXSelectedTextRange"] && provider[@"range"] &&
                (!provider[@"terminal"] || object == fields[2])) {
         CFRange range = CFRangeMake(123, [provider[@"range"] length]);
@@ -156,12 +165,6 @@ static AXError copyAttribute(AXUIElementRef element, CFStringRef attribute, CFTy
             dispatch_time(DISPATCH_TIME_NOW, focusStallMs * NSEC_PER_MSEC + 5 * NSEC_PER_SEC)) == 0);
     }
     return result ? kAXErrorSuccess : kAXErrorAttributeUnsupported;
-}
-
-static BOOL providerTimedOut(NSString *key) {
-    float delay = [provider[key] floatValue];
-    timeMs += MIN(delay, globalAXTimeout) * 1000;
-    return delay > globalAXTimeout;
 }
 
 static AXError copyParameterized(AXUIElementRef element, CFStringRef attribute, CFTypeRef parameter, CFTypeRef *value) {

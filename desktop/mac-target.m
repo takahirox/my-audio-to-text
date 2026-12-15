@@ -222,7 +222,8 @@ static AXError selectionError(AXError first, AXError next) {
     return !first || next == kAXErrorCannotComplete ? next : first;
 }
 
-static NSString *readSelectedText(AXUIElementRef field, BOOL webArea, BOOL retry, AXQuery *query) {
+static NSString *readSelectedText(AXUIElementRef field, BOOL webArea, BOOL retry, AXQuery *query,
+                                  BOOL *unresolvedRange) {
     // Optional representations share a deadline, but a failure in one must
     // not short-circuit another. Only nonempty text overrides a read error.
     AXQuery directQuery = *query;
@@ -264,7 +265,11 @@ static NSString *readSelectedText(AXUIElementRef field, BOOL webArea, BOOL retry
     }
     // An unresolved range or failed query is not evidence of a clear.
     query->error = selectionError(error, query->error);
-    if (rangeValue || query->error) return nil;
+    if (query->error) return nil;
+    if (rangeValue || (markers && !markerText)) {
+        *unresolvedRange = YES;
+        return nil;
+    }
     if (!markers && (directQuery.noValue || markerQuery.noValue || query->noValue)) return @"";
     return markers ? markerText : direct;
 }
@@ -335,15 +340,14 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, 
     }
     id element = field;
     id terminalArea = nil;
-    id textElement = nil;
-    NSString *text = nil;
-    AXError readError = kAXErrorSuccess;
+    id webArea = nil, textField = nil;
+    NSMutableArray *candidates = [NSMutableArray array];
     pid_t provider = pid;
     for (unsigned depth = 0; element && depth < 12; depth++) {
         AXUIElementRef candidate = (__bridge AXUIElementRef)element;
         pid_t owner = 0;
         if (AXUIElementGetPid(candidate, &owner) != kAXErrorSuccess) {
-            text = nil;
+            [candidates removeAllObjects];
             break;
         }
         // Safari may directly identify a remote WebContent object as focus.
@@ -353,7 +357,7 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, 
                 isEqual:@"com.apple.WebKit.WebContent"]) provider = owner;
         id role = owner == provider ? attribute(candidate, kAXRoleAttribute, query) : nil;
         if (!role) {
-            text = nil;
+            [candidates removeAllObjects];
             break;
         }
         if (protectedElement(candidate, role, query)) return @"";
@@ -367,26 +371,38 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, 
                 continue;
             }
         }
-        // A noneditable descendant may expose only its part of a DOM selection.
-        // Keep it as a fallback while looking for the enclosing web area.
-        BOOL webArea = [role isEqual:@"AXWebArea"];
-        BOOL textField = [role isEqual:@"AXTextField"] || [role isEqual:@"AXTextArea"];
-        if (!text.length || webArea || textField) {
-            // Keep selection failures separate from mandatory checks on the
-            // route to a parent. Never relax owner, protection or editability.
-            AXQuery attempt = { .deadline = query->deadline };
-            NSString *selection = readSelectedText(candidate, webArea, retry, &attempt);
-            readError = selection.length ? kAXErrorSuccess : selectionError(readError, attempt.error);
-            if (!text.length || selection.length) {
-                text = selection;
-                textElement = element;
-            }
-        }
+        // Validate the path before reading. On retry a two-second descendant
+        // timeout could otherwise starve the complete web selection and focus
+        // recheck. Keep descendants available if the web area has no text.
+        if ([role isEqual:@"AXWebArea"]) webArea = element;
+        if (retry && webArea) [candidates insertObject:element atIndex:0];
+        else [candidates addObject:element];
         if (webArea || [role isEqual:@"AXWindow"] || [role isEqual:@"AXApplication"]) break;
         // An editable control owns its selection even when it cannot be read.
+        if ([role isEqual:@"AXTextField"] || [role isEqual:@"AXTextArea"]) textField = element;
         if (textField || [attribute(candidate, CFSTR("AXEditable"), query) isEqual:@YES]) break;
         element = elementAttribute(candidate, kAXParentAttribute, query);
     }
+    id textElement = nil;
+    NSString *text = nil;
+    AXError readError = kAXErrorSuccess;
+    BOOL unresolvedRange = NO;
+    for (id item in candidates) {
+        if (query->error) break;
+        if (text.length && item != webArea && item != textField) continue;
+        AXQuery attempt = { .deadline = query->deadline };
+        NSString *selection = readSelectedText((__bridge AXUIElementRef)item, item == webArea, retry,
+                                               &attempt, &unresolvedRange);
+        readError = selection.length ? kAXErrorSuccess : selectionError(readError, attempt.error);
+        // Unsupported ancestors must not erase a confirmed empty selection.
+        if (selection && (!text.length || selection.length)) {
+            text = selection;
+            textElement = item;
+        }
+        if (item == webArea && (selection.length || attempt.error)) break;
+    }
+    // A reported range without readable text contradicts a clear on another element.
+    if (unresolvedRange && !text.length) text = nil;
     if (!query->error) query->error = readError;
     // A failed query short-circuits further AX calls. Recheck focus within
     // the same deadline before attributing either text or a warning to it.

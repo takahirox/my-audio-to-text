@@ -482,6 +482,53 @@ test('macOS Selected Text falls back across AX providers after optional query fa
   }
 });
 
+test('macOS Selected Text preserves web selections across slow and unsupported AX reads', async t => {
+  const tool = await compileDispatchFixture(t);
+  for (const bundle of ['com.google.Chrome', 'com.apple.Safari']) {
+    const page = { bundle, webParent: true };
+    await t.test(`${bundle} retries slow markers despite a persistent child range timeout`, async t => {
+      const { configure, controller, selections, warnings } = dispatchFixture(t, tool);
+      await configure({ selection: 'previous' });
+      await controller.start({ selectedText: true, displays: [], graph: {} });
+      const { id } = controller.current;
+      assert.equal(await controller.observeSelection(id), 'previous');
+
+      const provider = { ...page, childRangeDelay: 2.5, marker: 'opaque', delay: 1.5, text: '  page\n東京🙂 ' };
+      const first = await configure({ fieldRole: 'AXStaticText', provider, advance: 500 });
+      assert.equal(first.markerReads, 1);
+      assert.match(controller.state.selectionWarning, /timed out/);
+      assert.equal(await controller.observeSelection(id), 'previous');
+      const retry = await configure({ advance: 1000 });
+      assert.equal(retry.markerReads, 2);
+      assert.equal(await controller.observeSelection(id), provider.text);
+      assert.equal(controller.state.selectionWarning, '');
+      await configure({ provider: { ...provider, text: 'stale', moveFocus: true }, advance: 1000 });
+      assert.deepEqual(selections.map(update => update.text), ['previous', provider.text]);
+      assert.equal(warnings.length, 1);
+      await controller.stop();
+    });
+
+    await t.test(`${bundle} keeps a child clear when the web area has no selection API`, async t => {
+      const { configure, controller, selections, warnings } = dispatchFixture(t, tool);
+      const provider = { ...page, childDirect: 'selected' };
+      await configure({ fieldRole: 'AXStaticText', provider });
+      await controller.start({ selectedText: true, displays: [], graph: {} });
+      const { id } = controller.current;
+      assert.equal(await controller.observeSelection(id), provider.childDirect);
+      await configure({ provider: { ...provider, childDirect: '' }, advance: 500 });
+      assert.equal(await controller.observeSelection(id), provider.childDirect);
+      assert.deepEqual(warnings, []);
+      await configure({ provider, advance: 500 });
+      assert.deepEqual(selections.map(update => update.text), [provider.childDirect]);
+      await configure({ fieldRole: 'AXButton', provider: { bundle }, advance: 500 });
+      await configure({ advance: 500 });
+      assert.match(controller.state.selectionWarning, /does not expose/);
+      assert.equal(warnings.length, 1);
+      await controller.stop();
+    });
+  }
+});
+
 test('macOS Selected Text validates focus and field boundaries after a descendant timeout', async t => {
   const { configure, controller, selections, warnings } = dispatchFixture(t, await compileDispatchFixture(t));
   await configure({ selection: 'previous' });

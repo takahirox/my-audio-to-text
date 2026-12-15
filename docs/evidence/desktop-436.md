@@ -27,7 +27,7 @@ after the fix.
   including `-O2 -mmacosx-version-min=13.0 -Wall -Wextra -Werror`.
 - `npm run build:desktop` built and verified the signed macOS bundle.
   `npm run test:desktop` used the extracted archive and
-  `DESKTOP_TEST_SHORTCUT=Control+Alt+Super+F10`. It reported 81 passes,
+  `DESKTOP_TEST_SHORTCUT=Control+Alt+Super+F10`. It reported 86 passes,
   zero failures and seven skips (X11 playback, real models, four opt-in
   editor tests and virtual microphone ASR). Concurrent observation, Paste
   cleanup and the packaged translation and dictation fixture passed.
@@ -80,6 +80,22 @@ window and through an attributed range when the plain range lookup timed
 out. Focus changes discarded the result. Protected and editable controls
 blocked traversal to the page. A clear retained the last value, and a
 subsequent unsupported control warned once for each observing graph.
+
+## Web selection retries and clears
+
+On PR head `6138806`, Chrome and Safari fixtures both retained the previous
+text when a child range lookup timed out and the parent marker lookup took
+1.5 seconds. The two-second child timeout on retry left too little of the
+three-second poll for the marker lookup and focus check. Both fixtures now
+deliver the complete selection on the first retry and discard it if focus
+moves during the read.
+
+In both fixtures, clearing a static text child's selection previously
+triggered an unsupported warning when its web area exposed no selection
+attributes. The clear now retains the previous text silently. Reselecting
+the same text produces no duplicate event, and a subsequent unsupported
+button warns once. A marker range that cannot be resolved to text still
+triggers the warning when no other representation supplies text.
 
 ## Optional live application checks
 
