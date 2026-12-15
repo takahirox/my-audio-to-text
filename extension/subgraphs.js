@@ -56,7 +56,7 @@ export function executableBoundaryEdges(graph, definitions = []) {
   return new Set(graph.edges.filter(route => active.has(key(expanded.translate(route)))).map(key));
 }
 
-function expandSubgraphs(graph, definitions) {
+export function expandSubgraphs(graph, definitions = []) {
   graph = assertGraph(graph, definitions);
   const nodes = [], edges = [], endpoints = new Map(), used = new Set(graph.nodes.map(node => node.id));
   let sequence = 0;
@@ -76,8 +76,21 @@ function expandSubgraphs(graph, definitions) {
   const translate = route => ({ from: endpoints.get(key([route.from[0], 'outputs', route.from[1]])) || route.from,
     to: endpoints.get(key([route.to[0], 'inputs', route.to[1]])) || route.to });
   for (const route of graph.edges) edges.push(translate(route));
-  const resolved = { ...graph, nodes, edges }; delete resolved.interface;
-  return { graph: assertGraph(resolved), translate };
+  const expanded = { ...graph, nodes, edges }; delete expanded.interface;
+  const resolved = assertGraph(expanded);
+  // Keep the parent-facing port IDs, but account for parent wires (e.g. a
+  // Hold trigger) when determining delivery at each instance's real output.
+  function definition(node) {
+    const contract = nodeDefinition(node, graph, definitions);
+    if (node.type !== 'Subgraph') return contract;
+    const sampledOutputs = Object.keys(contract.outputs).filter(output => {
+      const [id, port] = endpoints.get(key([node.id, 'outputs', output]));
+      const child = resolved.nodes.find(child => child.id === id);
+      return nodeDefinition(child, resolved).sampledOutputs?.includes(port);
+    });
+    return { ...contract, sampledOutputs };
+  }
+  return { graph: resolved, translate, definition };
 }
 
 export function extractSubgraph(graph, selection, subgraphId, definitions = []) {

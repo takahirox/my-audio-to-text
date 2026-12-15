@@ -11,6 +11,7 @@ import { GRAPH_VERSION, NODE_TYPES, assertGraph, graphNode, nodeDefinition } fro
 import { GraphLibrary, openLibrary, readLibrary } from '../extension/graph-library.js';
 import { callGraphTool, catalog, extensionHost, graphTools } from '../extension/graph-tools.js';
 import { registerGraphTools } from '../extension/graph-webmcp.js';
+import { extractSubgraph } from '../extension/subgraphs.js';
 import { compatiblePorts } from '../web/port-contracts.js';
 import { connectMcp, runCli } from './graph-tool-client.js';
 
@@ -62,6 +63,25 @@ test('catalog tracks every canonical port, compatible output, group and factory 
     assert.equal(spec.nodes.Hold.whenConnected.trigger.value.delivery, 'event');
   }
 });
+
+for (const host of [desktopHost, extensionHost]) {
+  test(`validate_graph reports exposed Hold delivery per Subgraph instance on ${host.name}`, async () => {
+    const { shared, parent, instance } = extractSubgraph(read(example), ['held'], 'hold');
+    const untriggered = { ...instance, id: 'untriggered' };
+    parent.nodes.push(untriggered);
+    const input = parent.edges.find(route => route.to[0] === instance.id && route.from[0] === 'transcript');
+    parent.edges.push({ from: input.from, to: [untriggered.id, input.to[1]] });
+    const graph = { format: 'graph-bundle', version: 1, root: 'dictation', graphs: [
+      { id: 'dictation', name: 'Dictation', description: '', kind: 'graph', graph: parent },
+      { id: 'hold', name: 'Hold', description: '', kind: 'subgraph', graph: shared },
+    ] };
+    const report = await callGraphTool(host, 'validate_graph', { graph });
+    const output = shared.interface.outputs[0].id;
+    const delivery = id => report.nodes.find(node => node.id === id).outputs[output].delivery;
+    assert.equal(delivery(instance.id), 'event');
+    assert.equal(delivery(untriggered.id), 'sampled');
+  });
+}
 
 test('CLI discovers host contracts, checks and edits portable files without an app', async t => {
   const { cli, file } = fixture(t);

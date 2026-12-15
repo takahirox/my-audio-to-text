@@ -1,6 +1,6 @@
 import { GRAPH_VERSION, NODE_TYPES, edge, graphNode, graphWarnings, nodeDefinition } from './graph.js';
 import { assertSubgraphUpdate, entryGraph, exportEntry, importGraphBundle } from './graph-library.js';
-import { extractSubgraph, resolveSubgraphs } from './subgraphs.js';
+import { expandSubgraphs, extractSubgraph } from './subgraphs.js';
 import { graphModelRequirements } from './graph-model-preparation.js';
 import { webVoiceError } from './web-voice-graph.js';
 import { compatiblePorts } from '../web/port-contracts.js';
@@ -137,12 +137,12 @@ export async function callGraphTool(host, name, args = {}, library) {
     const entry = bundle ? bundle.root : { graph, kind: current?.kind };
     const graphs = bundle ? bundle.entries : state.graphs;
     const valid = entryGraph(entry, { graphs });
-    const resolved = resolveSubgraphs(valid, graphs);
+    const { graph: resolved, definition } = expandSubgraphs(valid, graphs);
     const standalone = entry.kind === 'subgraph';
     if (current && standalone) assertSubgraphUpdate(state, id, valid, host.webVoiceError ?? null);
     return { valid: true, host: host.name, warnings: standalone ? [] : graphWarnings(resolved),
       execution: standalone ? null : host.execution(resolved), models: models(resolved),
-      nodes: valid.nodes.map(node => ({ id: node.id, ...ports(nodeDefinition(node, valid, graphs)) })) };
+      nodes: valid.nodes.map(node => ({ id: node.id, ...ports(definition(node)) })) };
   }
   if (!library) throw Error('Graph Library unavailable.');
   if (name === 'list_graphs') return { graphs: state.graphs.map(metadata) };
