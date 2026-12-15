@@ -539,6 +539,57 @@ test('macOS Selected Text bounds web retries and slow focus checks in the same p
   }
 });
 
+test('macOS Selected Text keeps complete web ranges and verifies slow child fallbacks', async t => {
+  const tool = await compileDispatchFixture(t);
+  for (const bundle of ['com.google.Chrome', 'com.apple.Safari']) {
+    const start = async t => {
+      const { configure, controller, selections, warnings } = dispatchFixture(t, tool);
+      await configure({ fieldRole: 'AXStaticText', selection: 'previous' });
+      await controller.start({ selectedText: true, displays: [], graph: {} });
+      const current = () => controller.observeSelection(controller.current.id);
+      assert.equal(await current(), 'previous');
+      const poll = async (provider, count) => {
+        for (let i = 0; i < count; i++) {
+          const state = await configure({ provider: { bundle, webParent: true, ...provider }, advance: 1000 });
+          assert.ok(state.pollMs <= 3000, `poll took ${state.pollMs} ms`);
+        }
+      };
+      return { controller, current, selections, warnings, poll };
+    };
+    for (const delay of [0.5, 0.7]) {
+      await t.test(`${bundle} retains the complete page with focus=${delay}`, async t => {
+        const { controller, current, selections, warnings, poll } = await start(t);
+        const page = { childDirect: 'first', marker: 'opaque', delay: 2.5,
+          range: 'first\nsecond', rangeDelay: 1.5, focusDelay: delay };
+        await poll(page, 4);
+        assert.equal(await current(), page.range);
+        await poll(page, 9);
+        assert.deepEqual(selections.map(update => update.text), ['previous', 'first', page.range]);
+
+        // A failed parent lookup must not forget which page supplied the text.
+        await poll({ ...page, parentDelay: 2.5 }, 1);
+        await poll(page, 4);
+        assert.deepEqual(selections.map(update => update.text), ['previous', 'first', page.range]);
+        await poll({ ...page, rangeDelay: 2.5, childDirect: 'changed' }, 4);
+        assert.equal(await current(), 'changed');
+        assert.equal(warnings.length, 1);
+        await controller.stop();
+      });
+
+      await t.test(`${bundle} verifies the slow child with recheck=${delay}`, async t => {
+        const { controller, current, selections, warnings, poll } = await start(t);
+        const child = { childDirect: 'child', directDelay: 1.5, focusDelay: 0.1, recheckDelay: delay };
+        await poll(child, 4);
+        assert.equal(await current(), child.childDirect);
+        await poll(child, 16);
+        assert.deepEqual(selections.map(update => update.text), ['previous', child.childDirect]);
+        assert.equal(warnings.length, 1);
+        await controller.stop();
+      });
+    }
+  }
+});
+
 test('macOS Selected Text budgets activation, discovery and a slower final focus check', async t => {
   const { configure, controller, selections, warnings } = dispatchFixture(t, await compileDispatchFixture(t));
   await configure({ fieldRole: 'AXStaticText', selection: 'previous' });
