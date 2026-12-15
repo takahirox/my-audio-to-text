@@ -29,7 +29,9 @@ Speech-to-text is the most-developed processing capability today. The Chrome ext
 ## Desktop
 
 The standalone [desktop app](docs/desktop.md) runs saved graphs locally on
-Apple Silicon macOS and Linux X11. Its Graph Editor and Live runtime support
+Apple Silicon macOS and Linux X11. You can [run several graphs at once and
+assign each a global shortcut](docs/desktop.md#run-several-graphs-and-set-shortcuts).
+Its Graph Editor and Live runtime support
 the shared Node catalog, including local CPU/WASM and WebGPU models, Graph
 Actions, audio playback, and reusable Subgraph bundles. Each app keeps its own
 graph library and verified model cache.

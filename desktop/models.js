@@ -9,11 +9,11 @@ export const desktopModels = [...modelDefinitions].sort(compareModelDefinitions)
     manifest: () => ttsManifest(definition.type, { language: 'ja', voice }),
   })) : [{ ...definition, key: definition.id }]);
 
-export function desktopAssetCache(manifest) {
+export function desktopAssetCache(manifest, execution) {
   return new ModelAssetCache(manifest, {
     // The durable Electron profile owns storage. Only this route can fetch a
     // model file; inference Workers continue to use canonical cache keys.
     beforeDownload: () => {},
-    fetchAsset: (url, options) => fetch(`/model-asset?source=${encodeURIComponent(url)}`, options),
+    fetchAsset: (url, options) => fetch(`/model-asset${execution ? '/' + execution : ''}?source=${encodeURIComponent(url)}`, options),
   });
 }

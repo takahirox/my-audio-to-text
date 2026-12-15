@@ -5,10 +5,14 @@ main > section:not(#editor) { max-width: 52rem; margin: 1.3rem auto; }
 .graph-entry strong { min-width: 0; overflow-wrap: anywhere; }
 .graph-entry .actions { justify-content: end; }
 .graph-entry .current-graph { color: var(--success); font-weight: 650; }
-#add-graph input, #settings #shortcut { min-width: 15rem; }
+#add-graph input, .graph-shortcut input { min-width: 15rem; }
 #editor > .section-heading { margin-bottom: .65rem; }
-#settings label { display: block; margin-bottom: .35rem; font-weight: 650; }
-#shortcut-error { color: var(--danger); }
+.graph-entry { flex-wrap: wrap; }
+.graph-shortcut { width: 100%; display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; }
+.graph-shortcut [role="alert"] { color: var(--danger); }
+#live-sessions { margin-bottom: .75rem; }
+#live-sessions [aria-pressed="true"] { border-color: var(--accent); }
+#live-graph { max-width: 100%; }
 #model-progress { margin-block: .65rem; }
 .live-controls { margin-bottom: 1rem; }
 #displays [role="tablist"] { display: flex; gap: .4rem; flex-wrap: wrap; }

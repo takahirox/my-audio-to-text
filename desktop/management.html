@@ -23,8 +23,9 @@
     <section id="library" aria-labelledby="library-title">
       <div class="section-heading">
         <h2 id="library-title">Saved graphs</h2>
-        <span class="muted">Global shortcut <kbd id="library-shortcut"></kbd></span>
+        <span class="muted"><span id="library-shortcut">Global shortcuts are optional</span></span>
       </div>
+      <p class="muted" id="shortcut-form">Combine at least two of Control, Alt, Shift and Super with a letter, digit or F1–F12. For example, Control+Alt+D.</p>
       <div id="graphs"></div>
       <form id="add-graph" class="actions">
         <input id="graph-name" aria-label="New graph name" placeholder="New graph name" required maxlength="120">
@@ -66,9 +67,11 @@
     </section>
     <section id="live" aria-labelledby="live-title" hidden>
       <h2 id="live-title">Live</h2>
+      <div id="live-sessions" class="actions" aria-label="Graph activity" hidden></div>
       <div class="actions live-controls">
         <label for="live-graph">Graph</label>
         <select id="live-graph"></select>
+        <kbd id="live-shortcut" hidden></kbd>
         <button class="primary" id="start-live">Start</button>
         <button id="stop-live" hidden>Stop</button>
         <button id="cancel-live" hidden>Cancel</button>
@@ -93,15 +96,6 @@
     </section>
     <section id="settings" aria-labelledby="settings-title" hidden>
       <h2 id="settings-title">Settings</h2>
-      <form id="shortcut-form" class="panel">
-        <label for="shortcut">Global shortcut</label>
-        <div class="actions">
-          <input id="shortcut" required maxlength="64" spellcheck="false" aria-describedby="shortcut-hint shortcut-error">
-          <button type="submit" class="primary">Save shortcut</button>
-        </div>
-        <p class="muted" id="shortcut-hint">Use Control, Alt, Shift or Super with a letter, number or function key.</p>
-        <p id="shortcut-error" role="alert"></p>
-      </form>
       <details class="panel">
         <summary>Microphone and accessibility</summary>
         <p>Enable your microphone as the system default input. If capture fails, check your audio device and permissions, then start again.</p>

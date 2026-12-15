@@ -83,6 +83,58 @@ libpulse. Restart the graph after changing the output. If the selected
 monitor disappears, capture stops. Direct ALSA or JACK streams that bypass
 the selected output are outside this capture path.
 
+## Run several graphs and set shortcuts
+
+In **Graph Library**, enter an optional global shortcut on each saved parent
+graph and click **Save shortcut**. Use two or more distinct modifiers from
+`Control`, `Alt`, `Shift`, and `Super`, followed by A–Z, 0–9, or F1–F12.
+On macOS, Alt means Option and Super means Command. If another graph or the
+OS owns the combination, the previous binding stays active. Choose another
+combination or click **Remove shortcut** on the graph that owns it.
+
+The shortcut acts on key release. It starts an idle graph, cancels preparation,
+or stops a running graph. Presses during Stop or Cancel have no effect. Using
+a shortcut leaves the management window in the background. Closing that window
+keeps the tray and shortcuts available. **Quit** releases all shortcuts,
+capture devices, and executions.
+
+In **Live**, pick a graph and click **Start**. Choose an activity button to
+inspect a different execution, use its Graph Actions, play or save its clips,
+and stop or cancel it. The indicator names each active graph and marks
+recording with a red dot. The tray also lists controls by graph name. Choose
+**Live outputs and actions** in the tray to open a graph's details. **Stop**
+finishes accepted work for that graph. **Cancel** discards pending work.
+Each Floating Display belongs to one graph execution and Node.
+
+For example, assign `Control+Alt+T` to a graph connecting Selected Text to
+TranslateGemma 4B and then Floating Display. Connect Text constants `en` and
+`ja` to `source_lang` and `target_lang`. Start it, select English text, then
+use the voice typing shortcut below to dictate in a different field. Stop
+dictation with the same shortcut. The translation stays visible and updates
+when you select different text. Press `Control+Alt+T` to stop translation.
+
+Each saved ID runs once at a time. A new Start snapshots the saved graph and
+its Subgraphs. Edits apply to the next run. Independent executions can
+prepare and infer concurrently. Each loads its own Workers and model state,
+so budget RAM and GPU memory for their combined requirements. The verified
+file cache is shared. Device access, permissions and available memory can
+limit which graphs run together. Every microphone graph listens to the
+default device. If two graphs send the same speech to focused output, both
+can insert it. The app serializes insertions across graphs and waits for
+macOS clipboard cleanup before the next Paste.
+
+### Upgrading an existing desktop library
+
+The first launch keeps a copy of the original library as
+`desktop-library.json.v1` beside the profile file and atomically replaces
+the library with version 2. The old shortcut stays with the previously
+selected graph. Changing the Live selection never moves a shortcut. New,
+duplicated and imported graphs have no binding. Subgraph definitions cannot
+own one. Stop a graph before deleting it. Deletion releases its shortcut.
+Portable JSON, bundles and CLI/MCP graph edits keep desktop shortcuts separate.
+If the library cannot be read, quit the app, preserve the damaged file, and
+restore a known good copy to `desktop-library.json` before relaunching.
+
 ## Voice typing
 
 1. Open **Models**, prepare Moonshine Small Streaming Japanese, and wait for
@@ -97,14 +149,8 @@ the selected output are outside this capture path.
    Each final result goes to the field focused when it is delivered. Switch
    fields, windows, or apps while recording. Press the shortcut again or click
    **Stop** on the indicator to finish
-   and drain accepted output. **Cancel voice typing** in the tray discards work
-   still pending.
-
-The tray provides Start and Stop, the current shortcut graph, Graph Library,
-Models, Settings, and Quit. Closing the management window leaves the tray and
-shortcut available. Quit stops capture and releases the shortcut and runtime.
-A shortcut conflict leaves the current valid binding in place. Choose a
-different combination in Settings and save it.
+   and drain accepted output. **Cancel** beside the graph name in the tray
+   discards work still pending.
 
 The app uses the default system audio input. Grant microphone access through
 the normal OS dialog after an intentional Start. See the
@@ -158,9 +204,10 @@ unavailable, protected, or unsupported, the indicator shows **Waiting for an
 input field**. The session holds up to 128 chunks or 1,000,000 UTF-16 code units
 in memory and reports if additional text cannot be retained. On return to a
 usable field, the app sends pending chunks in order, even during a pause in
-speech. Stop finishes capture and sends what it can. Use **Review focused
-output** in the tray menu to review and manually copy remaining text from Live
-before starting another session. Cancel or Quit discards pending chunks.
+speech. Stop finishes capture and sends what it can. Choose the graph under
+**Live outputs and actions** in the tray and use **Review retained text** to
+manually copy remaining text before restarting that graph. Cancel or Quit
+discards pending chunks.
 The helper consumes an edit with an uncertain result and reports it. A browser or
 custom editor may expose text for reading without an editing interface. In
 the Debian X11 fixture, Chromium 156 exposes its tested web fields that way.
@@ -195,8 +242,8 @@ using the [Apple Silicon build commands](#apple-silicon-macos).
 ### Try an editor or browser field
 
 1. Prepare **Moonshine Small Streaming Japanese** in **Models** and wait
-   for **Ready**. Select the default voice typing graph as the shortcut
-   graph.
+   for **Ready**. Check the default voice typing graph's shortcut in
+   **Graph Library**.
 2. Copy a short sample so you can check clipboard restoration. Focus an
    ordinary text field in a native app such as TextEdit and place the caret
    or select text to replace.
@@ -263,16 +310,14 @@ Nested Subgraphs are outside the shared format. Existing version 15 graphs
 with `ChromeTabAudio` open as Playback Audio. Focused text output uses the
 current native caret on desktop.
 
-**Live** runs graphs with a connected Display, Floating Display, Speaker, or
-Audio player / WAV. Button Nodes with executable paths appear under **Graph
+**Live** runs graphs with a connected Display, Floating Display, Speaker,
+Audio player / WAV, or Focused Application Text Output. Button Nodes with executable paths appear under **Graph
 Actions**. A Button wired to `Hold.trigger` emits the held `TEXT` at every
 accepted click. Display renders text, keyed pairs, and keyed history snapshots
 in their configured tabs. Speaker plays clips and streaming audio. Audio player
-/ WAV retains generated clips for replay and saving. Start graphs with a
-focused output from the global shortcut or tray. Their Display panes are
-available in Live. The global shortcut and tray can also start a Selected Text
-graph with a Display or Floating Display. Edits and shared definition changes
-apply at the next Start.
+/ WAV retains generated clips for replay and saving. For focused output, use a
+shortcut or the tray to keep the intended field focused at Start. You can
+also start from Live and switch focus before the first delivery.
 
 ### Process selected text
 
@@ -298,9 +343,9 @@ another app. Selecting different text replaces the value. **Stop** and
   the Button because Text Processing requires a nonempty input.
 
 Prepare the processor's model as usual. For either graph, start in **Live** and
-switch to the application that has the text. You can also choose the saved
-graph for the shortcut, select text in the external app, and use the global
-shortcut or **Start graph** in the tray. Start requires neither microphone
+switch to the application that has the text. You can also assign the graph
+a shortcut, select text in the external app, and use its shortcut or the
+graph's **Start** entry in the tray. Start requires neither microphone
 access nor a focused output Node. Use **Stop** to finish and drain accepted
 work, or **Cancel** to discard pending work.
 
@@ -319,7 +364,7 @@ download size, requirements, and license or source notices. The editor and
 Live link directly to graph requirements. Start verifies files for the
 executable graph, downloads missing ones with progress and cancellation,
 and initializes its Workers before requesting microphone access or running
-sources. Prepared files are reverified and reused offline. Stop the session
+sources. Prepared files are reverified and reused offline. Stop all graphs
 before deleting cached files. Voice variants can share files.
 
 - **CPU/WASM** runs both Moonshine recognizers, IfCondition, Supertonic 3, and
@@ -362,7 +407,7 @@ processing code, with a sandbox for each renderer. The macOS helper uses
 Apple's Carbon, Accessibility and AppKit frameworks. The Linux helper uses
 the distribution's AT-SPI and X11 bindings.
 
-The main process owns the tray, global shortcut, permission policy, saved
+The main process owns the tray, global shortcuts, permission policy, saved
 graph snapshots, and session authorization for focused output. At delivery
 the X11 helper matches the active window to its process and focused AT-SPI
 object, checks the caret, and uses the object's
@@ -370,12 +415,12 @@ object, checks the caret, and uses the object's
 Both platform helpers use private process pipes. They send text and leave
 submission to the user.
 
-A sandboxed hidden renderer owns microphone capture, the shared Pipeline,
-inference Workers, and Speaker playback. The management and indicator use
+Each live execution has a sandboxed hidden renderer that owns its capture,
+Pipeline, inference Workers, and Speaker playback. The management and indicator use
 their own narrowly scoped bridges. Only the runtime can request microphone
 access during an intentional Start. Packaged resources load through a local
 Electron protocol. The main process transports only the pinned files for
-the current preparation. Speech and text are processed locally.
+each authorized preparation. Speech and text are processed locally.
 
 The Electron profile holds `desktop-library.json`, graph editor draft
 recovery state, and the verified model cache. The profile lives in
@@ -398,6 +443,15 @@ export DESKTOP_TEST_BINARY="$PWD/dist/verify-macos/My Audio to Text.app/Contents
 npm run test:desktop
 DESKTOP_REAL_ASR=1 npm run test:desktop
 ```
+
+The packaged concurrency fixtures run two graphs with identical Node IDs,
+exercise independent Graph Actions, displays and shortcuts, and keep a
+Selected Text translation visible across a dictation session. They use
+synthetic microphone input, selection events and model Worker replies.
+Separate helper tests cover overlapping native authorization and selection,
+including cancellation while another Paste is in flight. See the
+[concurrency validation record](evidence/desktop-439.md) for the tested hosts
+and fixture limits.
 
 The basic macOS check exercises the packaged management and Live renderers,
 native shortcut conflicts, residency after closing the window, and shortcut

@@ -23,9 +23,9 @@ class Shortcut:
     def __init__(self, connection, root):
         self.x = connection
         self.root = root
+        self.context = 0
         self.value = ""
         self.grabs = set()
-        self.pressed = None
         self.detectable_repeat = False
 
     def enable_detectable_repeat(self):
@@ -37,7 +37,7 @@ class Shortcut:
         if not self.detectable_repeat:
             raise ValueError("The X11 session could not detect physical shortcut releases.")
 
-    def set(self, value):
+    def set(self, value, occupied=frozenset()):
         grabs = set()
         if value:
             if not self.detectable_repeat:
@@ -45,7 +45,7 @@ class Shortcut:
             *modifiers, key = value.split("+")
             keycode = self.x.keysym_to_keycode(XK.string_to_keysym(key.lower() if len(key) == 1 else key))
             if not keycode:
-                raise ValueError(f"{value} is unavailable. Choose a different shortcut in Settings.")
+                raise ValueError(f"{value} is unavailable. Choose a different shortcut in Graph Library.")
             masks = {"Control": X.ControlMask, "Alt": X.Mod1Mask, "Shift": X.ShiftMask, "Super": X.Mod4Mask}
             variants = {sum(masks[key] for key in modifiers)}
             lock_keys = {self.x.keysym_to_keycode(XK.string_to_keysym(key)) for key in ("Num_Lock", "Scroll_Lock")} - {0}
@@ -56,6 +56,8 @@ class Shortcut:
                 variants.update({modifiers | mask for modifiers in variants})
             grabs = {(keycode, modifiers) for modifiers in variants}
 
+        if occupied.intersection(grabs):
+            raise ValueError("Shortcut already assigned to another graph.")
         added = []
         for keycode, modifiers in grabs - self.grabs:
             failure = error.CatchError()
@@ -67,19 +69,8 @@ class Shortcut:
                 if not failure.get_error():
                     self.root.ungrab_key(keycode, modifiers)
             self.x.flush()
-            raise ValueError(f"{value} is unavailable. Choose a different shortcut in Settings.")
+            raise ValueError(f"{value} is unavailable. Choose a different shortcut in Graph Library.")
         for keycode, modifiers in self.grabs - grabs:
             self.root.ungrab_key(keycode, modifiers)
         self.x.flush()
-        self.value, self.grabs, self.pressed = value, grabs, None
-
-    def released(self, event):
-        if event.type not in (X.KeyPress, X.KeyRelease) or event.send_event:
-            return False
-        if event.type == X.KeyPress:
-            if self.pressed is None and (event.detail, event.state & 0xff) in self.grabs:
-                self.pressed = event.detail
-        elif self.pressed == event.detail:
-            self.pressed = None
-            return True
-        return False
+        self.value, self.grabs = value, grabs

@@ -16,7 +16,7 @@ const sections = [...document.querySelectorAll('main > section')];
 const nav = [...document.querySelectorAll('nav [data-page]')];
 const displays = new Map(), audioPlayers = new Map(), modelViews = new Map(), statusRows = new Map();
 const liveModelKeys = new Map();
-let modelOperation, sessionId, licenseTicket = 0;
+let desktopView, modelOperation, sessionId, licenseTicket = 0;
 let current, currentPage, editor, draft, editorId, lastLibrary, lastDisplaySpecs, actionError = '';
 
 function errorNotice() { element('errors').textContent = actionError || current?.session.error || ''; }
@@ -103,8 +103,34 @@ async function edit(entry) {
   editor.scheduleWires();
 }
 
+function shortcutForm(entry, library) {
+  const form = document.createElement('form');
+  form.className = 'graph-shortcut';
+  const input = document.createElement('input');
+  input.setAttribute('aria-label', 'Global shortcut for ' + entry.name);
+  input.maxLength = 64;
+  input.spellcheck = false;
+  input.placeholder = 'No shortcut';
+  input.value = library.shortcuts[entry.id] || '';
+  const save = document.createElement('button');
+  save.type = 'submit';
+  save.textContent = 'Save shortcut';
+  form.onsubmit = run(async event => {
+    event.preventDefault();
+    await host.shortcut(entry.id, input.value);
+  });
+  const error = document.createElement('span');
+  error.setAttribute('role', 'alert');
+  error.dataset.graphId = entry.id;
+  form.append(input, save);
+  if (input.value) form.append(button('Remove shortcut', () => host.shortcut(entry.id, '')));
+  form.append(error);
+  return form;
+}
+
 function renderLibrary(library) {
-  const signature = JSON.stringify(library.graphs.map(({ id, revision }) => [id, revision])) + library.selected;
+  const signature = JSON.stringify(library.graphs.map(({ id, revision }) => [id, revision])) + library.selected
+    + JSON.stringify(library.shortcuts);
   if (signature === lastLibrary) return;
   lastLibrary = signature;
   const graphs = element('graphs'), picker = element('live-graph'), previous = picker.value;
@@ -120,13 +146,13 @@ function renderLibrary(library) {
     name.textContent = entry.kind === 'subgraph' ? `${entry.name} · Subgraph` : entry.name;
     const actions = document.createElement('div');
     actions.className = 'actions';
-    if (entry.id === library.selected) {
+    if (android && entry.id === library.selected) {
       const selected = document.createElement('span');
-      selected.textContent = android ? 'Keyboard graph' : 'Shortcut graph';
+      selected.textContent = 'Keyboard graph';
       selected.className = 'current-graph';
       actions.append(selected);
-    } else if (entry.kind !== 'subgraph') {
-      const select = button(android ? 'Use for keyboard' : 'Use for shortcut', () => host.select(entry.id));
+    } else if (android && entry.kind !== 'subgraph') {
+      const select = button('Use for keyboard', () => host.select(entry.id));
       select.dataset.graphId = entry.id; select.dataset.action = 'select';
       actions.append(select);
     }
@@ -142,14 +168,31 @@ function renderLibrary(library) {
     }));
     row.append(name, actions);
     graphs.append(row);
+    if (!android && entry.kind !== 'subgraph') {
+      actions.append(button('Delete', async () => {
+        if (!confirm('Delete ' + entry.name + ' and its shortcut?')) return;
+        await flush();
+        await host.remove(entry.id);
+        if (editorId === entry.id) {
+          draft.close();
+          editor.dispose();
+          editor = draft = editorId = undefined;
+        }
+      }));
+      row.append(shortcutForm(entry, library));
+    }
     try {
       if (entry.kind === 'subgraph') continue;
-      const { modelKeys } = planGraph(entry.graph, 'live', library.graphs);
+      const { modelKeys } = planGraph(entry.graph, android ? 'live' : 'desktop', library.graphs);
       picker.add(new Option(entry.name, entry.id));
       liveModelKeys.set(entry.id, modelKeys);
-    } catch { /* Keep drafts and graphs requiring a native caret in the library. */ }
+    } catch {
+      // Keep an edited draft's current execution accessible until it ends.
+      if (!android) picker.add(new Option(entry.name, entry.id));
+    }
   }
   if (Array.from(picker.options).some(option => option.value === previous)) picker.value = previous;
+  else if (!android) picker.value = library.selected;
   if (active?.graphId && currentPage === 'library') {
     const controls = [...graphs.querySelectorAll('button[data-graph-id]')];
     (controls.find(control => control.dataset.graphId === active.graphId && control.dataset.action === active.action)
@@ -173,12 +216,13 @@ function progressBar(id, view) {
 
 function renderModel() {
   const model = modelViews.get(modelPicker.value), state = model?.state || 'Unchecked';
-  const active = current?.session.phase !== 'idle', busy = !!modelOperation;
+  const active = android ? current?.session.phase !== 'idle' : desktopView.executions.some(run => run.session.phase !== 'idle');
+  const busy = !!modelOperation;
   element('model-status').textContent = state === 'Checking' ? 'Checking cache…' : state;
   element('model-error').textContent = model?.error || '';
   const prepare = element('prepare');
   prepare.textContent = ['Error', 'Canceled'].includes(state) ? 'Retry' : 'Prepare';
-  prepare.disabled = active || busy || state === 'Ready';
+  prepare.disabled = (android && active) || busy || state === 'Ready';
   prepare.onclick = () => modelAction(model?.retry || 'modelPrepare');
   element('cancel-download').hidden = modelOperation?.key !== modelPicker.value || modelOperation.action !== 'modelPrepare';
   element('delete-model').disabled = active || busy || !model?.cachedBytes;
@@ -191,6 +235,11 @@ const modelAction = run(async (action, key = modelPicker.value) => {
 });
 
 function modelUpdate({ key, value, operation, reset }) {
+  if (!android) {
+    desktopView.modelOperation = operation;
+    if (reset) desktopView.models = {};
+    desktopView.models[key] = value;
+  }
   const finished = modelOperation && !operation;
   modelOperation = operation;
   if (reset) modelViews.clear();
@@ -297,16 +346,17 @@ function clearAudio() {
   element('audio-outputs').replaceChildren();
 }
 
-function showAudio({ clip, node, audio }) {
-  if (audioPlayers.has(clip)) return;
+function showAudio({ id, graphId, clip, node, audio }) {
+  if (audioPlayers.has(clip) || (!android && !desktopView.executions.some(run => run.execution === id))) return;
   const url = URL.createObjectURL(audioToWav(audio));
   const card = document.createElement('article'), player = document.createElement('audio');
   card.className = 'panel actions';
   player.controls = true;
   player.src = url;
   player.setAttribute('aria-label', `Generated speech · ${node}`);
-  card.append(player, button('Save WAV', () => host.saveWav(clip)));
-  audioPlayers.set(clip, { url });
+  card.append(player, button('Save WAV', () => android ? host.saveWav(clip) : host.saveWav(graphId, clip)));
+  audioPlayers.set(clip, { url, id, card });
+  card.hidden = !android && id !== sessionId;
   element('audio-outputs').append(card);
 }
 
@@ -361,18 +411,56 @@ function renderDisplays(specs) {
 
 function showItem({ node, port, item }) { displays.get(node)?.render(item, port); }
 function update(value) {
+  if (!android) {
+    const picker = element('live-graph');
+    const previous = desktopView;
+    desktopView = value;
+    renderLibrary(value.library);
+    for (const error of element('graphs').querySelectorAll('.graph-shortcut [role="alert"]')) {
+      error.textContent = value.shortcutErrors[error.dataset.graphId] || '';
+    }
+    const runs = value.executions;
+    const live = runs.filter(run => run.session.phase !== 'idle');
+    if (live.length === 1 && (!previous || !previous.executions.some(run => run.execution === live[0].execution))) {
+      picker.value = live[0].graphId;
+    }
+    const selected = runs.find(run => run.graphId === picker.value);
+    const list = element('live-sessions');
+    const rows = runs.filter(run => run.session.phase !== 'idle' || run.session.error || run.session.retainedText);
+    list.hidden = !rows.length;
+    list.replaceChildren(...rows.map(({ graphId, name, session }) => {
+      const state = session.retainedText ? 'retained text' : session.phase;
+      const label = session.error ? state + ' · error' : state;
+      const control = button(name + ' · ' + label, () => { picker.value = graphId; update(desktopView); });
+      control.setAttribute('aria-pressed', String(graphId === picker.value));
+      return control;
+    }));
+    const key = element('live-shortcut');
+    key.textContent = value.library.shortcuts[picker.value] || '';
+    key.hidden = !key.textContent;
+    value = { ...value, session: { phase: 'idle' }, items: [], nodeStatus: [], ...selected };
+    for (const [clip, player] of audioPlayers) {
+      if (!runs.some(run => run.execution === player.id)) {
+        URL.revokeObjectURL(player.url);
+        player.card.remove();
+        audioPlayers.delete(clip);
+      } else player.card.hidden = player.id !== value.execution;
+    }
+  } else renderLibrary(value.library);
   current = value;
-  renderLibrary(value.library);
   if (editor) editor.definitions = value.library.graphs;
   modelOperation = value.modelOperation;
   modelViews.clear();
   for (const [key, model] of Object.entries(value.models)) modelViews.set(key, model);
-  if (value.session.id && value.session.id !== sessionId) {
-    sessionId = value.session.id;
+  const next = android ? value.session.id : value.execution;
+  if ((next || !android) && next !== sessionId) {
+    sessionId = next;
+    lastDisplaySpecs = undefined;
+    if (!android) element('live-action-buttons').replaceChildren();
     statusRows.clear();
     element('node-status').replaceChildren();
     element('node-status').hidden = true;
-    clearAudio();
+    if (android) clearAudio();
   }
   value.nodeStatus.forEach(showStatus);
   renderSpeakerControl();
@@ -380,18 +468,14 @@ function update(value) {
   renderPreparation(value.session.phase === 'preparing' ? value.preparation : undefined);
   renderGraphModels();
   if (!android) {
-    element('library-shortcut').textContent = value.shortcutError ? 'See Settings' : value.library.shortcut;
     element('accessibility-help').textContent = value.platform === 'darwin'
       ? 'Enable My Audio to Text in System Settings → Privacy & Security → Device Control and Data Access (Accessibility). Dictation pastes at the current focus and skips text when a destination is unavailable.'
       : 'Enable assistive technology in your X11 desktop session and reopen the target application. Dictation holds text while it waits for a supported input field.';
-    const shortcut = element('shortcut');
-    if (!shortcut.value || (!value.shortcutError && document.activeElement !== shortcut)) shortcut.value = value.library.shortcut;
-    element('shortcut-error').textContent = value.shortcutError;
   }
   const { phase, microphone } = value.session;
   const active = phase !== 'idle';
-  element('start-live').disabled = active || !element('live-graph').value;
-  element('live-graph').disabled = active;
+  element('start-live').disabled = active || !liveModelKeys.has(element('live-graph').value);
+  element('live-graph').disabled = !!android && active;
   element('stop-live').hidden = phase !== 'running';
   element('cancel-live').hidden = !active || phase === 'canceling';
   element('live-state').textContent = ({ preparing: 'Preparing…', running: microphone ? 'Recording' : 'Running',
@@ -431,25 +515,53 @@ element('import-file').onchange = run(async ({ target }) => {
     await edit(await host.importGraph(file.name.replace(/\.json$/i, '').slice(0, 120) || 'Imported graph', JSON.parse(await file.text())));
   } finally { target.value = ''; }
 });
-if (!android) element('shortcut-form').onsubmit = run(async event => { event.preventDefault(); await host.shortcut(element('shortcut').value); });
 element('cancel-download').onclick = () => modelAction('modelCancel');
 element('delete-model').onclick = () => modelAction('modelDelete');
 modelPicker.onchange = () => { renderModel(); void inspectModel(); };
 element('live-graph').onchange = () => {
+  if (!android) return update(desktopView);
   element('start-live').disabled = current.session.phase !== 'idle' || !element('live-graph').value;
   renderGraphModels();
 };
 element('start-live').onclick = run(async () => { await flush(); await host.startLive(element('live-graph').value); });
-element('stop-live').onclick = run(host.stop);
-element('cancel-live').onclick = run(host.cancel);
+element('stop-live').onclick = run(() => host.stop(current.session.id));
+element('cancel-live').onclick = run(() => host.cancel(current.session.id));
 element('enable-speakers').onclick = run(() => host.enableSpeakers(current.session.id));
 host.onUpdate(update);
-host.onNavigate(page => { actionError = ''; navigate(page); errorNotice(); });
-host.onDisplay(showItem);
+host.onNavigate((page, graphId) => {
+  if (graphId && !android) {
+    element('live-graph').value = graphId;
+    update(desktopView);
+  }
+  actionError = '';
+  navigate(page);
+  errorNotice();
+});
+host.onDisplay(item => {
+  if (android) return showItem(item);
+  const owner = desktopView.executions.find(run => run.execution === item.id);
+  if (!owner) return;
+  owner.items = owner.items.filter(old => old.node !== item.node || old.port !== item.port);
+  owner.items.push(item);
+  if (sessionId === item.id) showItem(item);
+});
 host.onModel(modelUpdate);
 host.onAudio(showAudio);
-host.onNodeStatus(showStatus);
-host.onPreparation(renderPreparation);
+host.onNodeStatus(status => {
+  if (android) return showStatus(status);
+  const owner = desktopView.executions.find(run => run.execution === status.id);
+  if (!owner) return;
+  owner.nodeStatus = owner.nodeStatus.filter(old => old.node !== status.node);
+  owner.nodeStatus.push(status);
+  if (sessionId === status.id) showStatus(status);
+});
+host.onPreparation(info => {
+  if (android) return renderPreparation(info);
+  const owner = desktopView.executions.find(run => run.execution === info.id);
+  if (!owner) return;
+  owner.preparation = info;
+  if (sessionId === info.id) renderPreparation(info);
+});
 update(await host.get());
 (await host.audio()).forEach(showAudio);
 navigate('library');

@@ -1,3 +1,4 @@
+import { latestView } from './execution-view.js';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -37,7 +38,7 @@ function modelGraph(type, settings = {}) {
   ]);
 }
 
-const get = page => page.evaluate(() => window.desktop.get());
+const get = page => latestView(page);
 const phase = async (page, expected) => {
   await expect.poll(async () => (await get(page)).session.phase).toBe(expected);
 };
@@ -93,7 +94,7 @@ test('packaged desktop publishes CLI and MCP saves to the same Graph Library', {
   const { library, session } = await get(page);
   assert.equal(session.phase, 'idle');
   assert.equal(library.selected, before.selected);
-  assert.equal(library.shortcut, before.shortcut);
+  assert.deepEqual(library.shortcuts, before.shortcuts);
   assert.notEqual(updated.revision, saved.revision);
   for (const entry of [updated, created]) {
     assert.deepEqual(library.graphs.find(item => item.id === entry.id), { ...entry, graph: proposal });
@@ -337,7 +338,7 @@ test('packaged desktop delivers deterministic inference through Live Display, Au
       const view = await get(page);
       assert.equal(view.session.error, '');
     } finally {
-      if ((await get(page)).session.phase !== 'idle') await page.evaluate(() => window.desktop.cancel());
+      if ((await get(page)).session.phase !== 'idle') await page.evaluate(async () => window.desktop.cancel((await window.desktop.get()).executions.at(-1).session.id));
     }
   });
 });
@@ -393,7 +394,6 @@ async function shortcutInference(app, page, runtime, models) {
     };
   });
   const shortcut = 'Control+Alt+Shift+F8';
-  await page.evaluate(value => window.desktop.shortcut(value), shortcut);
   return {
     start: () => app.evaluate((_electron, shortcut) => globalThis.releaseTestShortcut(shortcut), shortcut),
     fail: worker => runtime.evaluate(key => window.moonshineWorkers[key].postMessage({ type: 'fixture-error' }), worker),
@@ -463,7 +463,7 @@ test('packaged desktop dictation shows separate displays, then clears them and r
   dictation.edges.push(edge('speech', 'final', 'confirmed', 'text'));
   await page.evaluate(async graph => {
     const entry = await window.desktop.add('Dictation displays', graph);
-    await window.desktop.select(entry.id);
+    await window.desktop.shortcut(entry.id, 'Control+Alt+Shift+F8');
   }, dictation);
   await shortcut.start();
   await phase(page, 'running');
@@ -503,7 +503,7 @@ test('packaged desktop releases capture after the last ASR route fails and keeps
   ]);
   await page.evaluate(async mixed => {
     const entry = await window.desktop.add('Mixed dictation and action', mixed);
-    await window.desktop.select(entry.id);
+    await window.desktop.shortcut(entry.id, 'Control+Alt+Shift+F8');
   }, mixed);
   await page.getByRole('button', { name: 'Live', exact: true }).click();
   await shortcut.start();
@@ -749,4 +749,194 @@ test('packaged desktop runs prepared CPU and WebGPU models offline and saves rea
   assert.equal((await status('modelStatus', 'meeting-summary-lfm2')).state, 'Ready');
   assert.equal((await status('modelDelete', 'if-condition')).state, 'Not downloaded');
   assert.equal((await status('modelStatus', 'kokoro:af_heart')).state, 'Ready');
+});
+
+test('packaged Live keeps same-ID Actions and displays separate and edits two native shortcuts', { timeout: 30000 }, async t => {
+  const { app, page } = await launch(t);
+  const entries = [];
+  for (const name of ['Alpha', 'Beta']) {
+    const value = graph([
+      spec('Text', 'literal', { value: name }), spec('Button', 'action', { label: 'Show ' + name }),
+      spec('Hold', 'held'), spec('Display', 'output'), spec('FloatingDisplay', 'preview'),
+    ], [edge('literal', 'value', 'held', 'input'), edge('action', 'trigger', 'held', 'trigger'),
+      edge('held', 'value', 'output', 'input1'), edge('held', 'value', 'preview', 'text')]);
+    const entry = await page.evaluate(({ name, value }) => window.desktop.add(name, value), { name, value });
+    entries.push(entry);
+    const row = page.getByRole('article', { name, exact: true });
+    const key = 'Control+Alt+Shift+' + (name === 'Alpha' ? 'F6' : 'F7');
+    const save = async value => {
+      await row.getByRole('textbox').fill(value);
+      await row.getByRole('button', { name: 'Save shortcut' }).click();
+    };
+    await save(key);
+    await expect(row.getByRole('button', { name: 'Remove shortcut' })).toBeVisible();
+    if (name === 'Beta') {
+      await save('Control+Alt+Shift+F6');
+      await expect(row.getByRole('alert')).toContainText('Already assigned');
+      assert.equal((await get(page)).library.shortcuts[entry.id], key);
+    }
+  }
+  await page.getByRole('button', { name: 'Live', exact: true }).click();
+  for (const entry of entries) {
+    await page.locator('#live-graph').selectOption(entry.id);
+    await page.locator('#start-live').click();
+    await expect(page.locator('#live-state')).toHaveText('Running');
+    await expect(page.getByRole('tabpanel')).toBeEmpty();
+    await page.getByRole('button', { name: 'Show ' + entry.name }).click();
+    await expect(page.getByRole('tabpanel')).toHaveText(entry.name);
+  }
+  const floating = () => app.windows().filter(win => win.url().endsWith('/floating-display.html'));
+  await expect.poll(() => floating().length).toBe(2);
+  await expect(page.locator('#live-sessions button')).toHaveCount(2);
+  const indicator = app.windows().find(win => win.url().endsWith('/indicator.html'));
+  await expect(indicator.locator('.activity')).toHaveCount(2);
+  await page.locator('#live-sessions').getByText(/Alpha/).click();
+  await expect(page.getByRole('tabpanel')).toHaveText('Alpha');
+  await page.locator('#cancel-live').click();
+  await expect.poll(() => floating().length).toBe(1);
+  await expect(floating()[0].locator('#text')).toHaveText('Beta');
+  await page.locator('#live-sessions').getByText(/Beta/).click();
+  await expect(page.getByRole('tabpanel')).toHaveText('Beta');
+  await page.locator('#stop-live').click();
+  await expect.poll(() => floating().length).toBe(0);
+  await page.getByRole('button', { name: 'Graph Library' }).click();
+  await page.getByRole('article', { name: 'Alpha' }).getByRole('button', { name: 'Remove shortcut' }).click();
+  await expect.poll(async () => (await get(page)).library.shortcuts[entries[0].id]).toBeUndefined();
+  assert.equal((await get(page)).library.shortcuts[entries[1].id], 'Control+Alt+Shift+F7');
+});
+
+test('Selected Text translation survives shortcut dictation and updates after its Stop drain', { timeout: 45000 }, async t => {
+  const { app, page, runtime } = await launch(t);
+  const translation = graph([
+    spec('SelectedText', 'selection'), spec('Text', 'from', { value: 'en' }), spec('Text', 'to', { value: 'ja' }),
+    spec('TranslateGemma4B', 'translate'), spec('FloatingDisplay', 'floating-display'),
+  ], [edge('selection', 'text', 'translate', 'text'), edge('from', 'value', 'translate', 'source_lang'),
+    edge('to', 'value', 'translate', 'target_lang'), edge('translate', 'text', 'floating-display', 'text')]);
+  const gemma = { key: 'translategemma', manifest: 'translategemma', worker: 'translategemma', graph: translation,
+    script: `self.onmessage = ({data: {type, id, text}}) => {
+      if (type === 'load') postMessage({type: 'ready', id});
+      if (type === 'translate') postMessage({type: 'result', id, texts: ['Translated ' + text]});
+      if (type === 'drain') postMessage({type: 'drained', id});
+    };` };
+  await prepareInferenceFixtures(app, runtime, [gemma, japaneseAsr]);
+  await app.evaluate(({ app }) => {
+    const { createRequire, syncBuiltinESMExports } = process.getBuiltinModule('node:module');
+    const { FocusedTarget } = createRequire(app.getAppPath() + '/package.json')('./desktop/focused-target.js');
+    const original = FocusedTarget.prototype.request;
+    globalThis.keys = new Map();
+    globalThis.insertions = [];
+    FocusedTarget.prototype.request = function (action, id, value) {
+      if (action === 'shortcut-context') keys.set(id, key => this.onShortcut(key, value));
+      if (action === 'observe-selection') globalThis.selectText = text => this.onSelection(id, text);
+      if (action === 'insert') insertions.push(value);
+      if (['observe-selection', 'stop-selection', 'authorize', 'release', 'insert'].includes(action)) return Promise.resolve();
+      return original.call(this, action, id, value);
+    };
+    // The second renderer starts with synthetic microphone input, before
+    // any device can be opened. Both renderers use the packaged Pipeline.
+    const fs = process.getBuiltinModule('node:fs/promises');
+    const read = fs.readFile;
+    fs.readFile = async (path, ...args) => {
+      const bytes = await read(path, ...args);
+      if (path !== app.getAppPath() + '/desktop/runtime.js') return bytes;
+      return Buffer.from(bytes + `
+        Microphone.prototype.start = function () {
+          this.onCaptureChange(true);
+          this.onAudio(new Float32Array(1600).fill(.25));
+        };`);
+    };
+    syncBuiltinESMExports();
+  });
+  const first = await page.evaluate(graph => window.desktop.add('Translate', graph), translation);
+  const second = await page.evaluate(graph => window.desktop.add('Dictate', graph), defaultDesktopGraph());
+  const keys = ['Control+Alt+Shift+F6', 'Control+Alt+Shift+F7'];
+  for (const [index, entry] of [first, second].entries()) {
+    await page.evaluate(([id, key]) => window.desktop.shortcut(id, key), [entry.id, keys[index]]);
+  }
+  const press = index => app.evaluate((_, [id, key]) => globalThis.keys.get(id)(key), [[first, second][index].id, keys[index]]);
+  const states = () => get(page).then(view => view.executions.map(run => run.session.phase));
+  const windows = () => app.windows().filter(win => win.url().endsWith('/floating-display.html'));
+  await press(0);
+  await expect.poll(states).toEqual(['running']);
+  await app.evaluate(() => globalThis.selectText('one'));
+  await expect.poll(() => windows().length).toBe(1);
+  const display = windows()[0].locator('#text');
+  await expect(display).toHaveText('Translated one');
+  await press(1);
+  await expect.poll(states).toEqual(['running', 'running']);
+  await expect.poll(() => windows().length).toBe(2);
+  await press(1);
+  await expect.poll(states).toEqual(['running', 'idle']);
+  assert.deepEqual(await app.evaluate(() => globalThis.insertions), ['confirmed fixture']);
+  await expect.poll(() => windows().length).toBe(1);
+  await expect(display).toHaveText('Translated one');
+  await app.evaluate(() => globalThis.selectText('two'));
+  await expect(display).toHaveText('Translated two');
+  await press(0);
+  await expect.poll(states).toEqual(['idle', 'idle']);
+  await expect.poll(() => windows().length).toBe(0);
+});
+
+test('overlapping model downloads enforce renderer ownership and cancel independently', { timeout: 30000 }, async t => {
+  const { app, page, runtime } = await launch(t);
+  await app.evaluate(() => {
+    globalThis.downloads = new Map();
+    globalThis.fetch = (url, { signal }) => new Promise((_, reject) => {
+      downloads.set(String(url), signal);
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    });
+  });
+  const entries = await page.evaluate(async graphs => {
+    const entries = [];
+    for (const [index, graph] of graphs.entries()) {
+      const entry = await window.desktop.add('Preparing ' + index, graph);
+      await window.desktop.startLive(entry.id);
+      entries.push(entry.id);
+    }
+    return entries;
+  }, [mediumAsr.graph, japaneseAsr.graph]);
+  const sessions = async () => (await get(page)).executions;
+  const count = () => app.evaluate(() => [...globalThis.downloads.values()].filter(signal => !signal.aborted).length);
+  await expect.poll(count).toBe(2);
+  const [a, b] = await sessions();
+  assert.deepEqual([a.graphId, b.graphId], entries);
+  assert.deepEqual([a.session.phase, b.session.phase], ['preparing', 'preparing']);
+  await assert.rejects(runtime.evaluate(id => window.runtimeHost.microphone(id), b.execution), /Untrusted or expired/);
+  await runtime.evaluate(id => window.runtimeHost.failure(id, 'wrong owner'), b.execution);
+  await assert.rejects(page.evaluate(() => window.desktop.model('modelDelete', 'moonshine-small-ja')), /Stop the active/);
+  await page.evaluate(id => window.desktop.cancel(id), a.execution);
+  await expect.poll(count).toBe(1);
+  await expect.poll(async () => (await sessions()).map(run => run.session.phase)).toEqual(['idle', 'preparing']);
+  await page.evaluate(id => window.desktop.cancel(id), b.execution);
+  await expect.poll(count).toBe(0);
+  await expect.poll(async () => (await sessions()).map(run => run.session.phase)).toEqual(['idle', 'idle']);
+});
+
+test('Live retains each graph’s generated audio when another graph reuses the same output ID', { timeout: 30000 }, async t => {
+  const { app, page, runtime } = await launch(t);
+  const model = { key: 'supertonic3:F1', manifest: 'supertonic3', worker: 'supertonic3', graph: modelGraph('Supertonic3'),
+    script: `self.onmessage = ({data: {type, id}}) => {
+      if (type === 'load') postMessage({type: 'ready', id});
+      if (type === 'generate') postMessage({type: 'result', id,
+        audio: {samples: new Float32Array(4410).fill(.25), sampleRate: 44100, channels: 1}});
+      if (type === 'drain') postMessage({type: 'drained', id});
+    };` };
+  await prepareInferenceFixtures(app, runtime, [model]);
+  const first = await addLive(page, 'First clip', model.graph);
+  const player = page.locator('#audio-outputs audio:visible');
+  await page.locator('#start-live').click();
+  await expect(player).toHaveCount(1);
+  const url = await player.getAttribute('src');
+  const second = await addLive(page, 'Second clip', model.graph);
+  await expect(player).toHaveCount(0);
+  await page.locator('#start-live').click();
+  await expect(player).toHaveCount(1);
+  assert.notEqual(await player.getAttribute('src'), url);
+  const owners = await page.evaluate(async () => (await window.desktop.audio()).map(({ graphId, node }) => [graphId, node]));
+  assert.deepEqual(owners, [[first.id, 'output'], [second.id, 'output']]);
+  await page.locator('#stop-live').click();
+  await expect(page.locator('#start-live')).toBeEnabled();
+  await page.locator('#live-graph').selectOption(first.id);
+  await expect(player).toHaveAttribute('src', url);
+  await expect(page.locator('#live-state')).toHaveText('Running');
 });
