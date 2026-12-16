@@ -392,8 +392,8 @@
       if (message.type === 'pcm-ack' && session && message.capability === session.capability) session.capture.ack(message.sequence);
       if (message.type === 'floating-display' && session && message.capability === session.capability
           && !session.stopping && !session.cancelRequested && ['preparing', 'recording'].includes(state)
-          && typeof message.nodeId === 'string' && typeof message.text === 'string') {
-        session.displays.update(message.nodeId, message.text);
+          && typeof message.nodeId === 'string' && (message.text === undefined || typeof message.text === 'string')) {
+        session.displays.update(message.nodeId, message.text, message);
       }
       if (message.type === 'state' && session && message.capability === session.capability) {
         const owner = session;

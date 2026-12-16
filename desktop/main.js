@@ -101,6 +101,29 @@ function showIndicator() {
   if (!indicator.isVisible()) indicator.showInactive();
 }
 
+const floatingGap = 12;
+const floatingMinimum = { minWidth: 120, minHeight: 60 };
+
+function floatingSize(area, width, height) {
+  return {
+    width: Math.min(area.width - 2 * floatingGap, Math.max(floatingMinimum.minWidth, Math.round(width))),
+    height: Math.min(area.height - 2 * floatingGap, Math.max(floatingMinimum.minHeight, Math.round(height))),
+  };
+}
+
+function fitFloatingDisplay(display, size = {}) {
+  const { window } = display;
+  const previous = window.getBounds();
+  const { workArea } = screen.getDisplayMatching(previous);
+  const { width, height } = floatingSize(workArea, size.width ?? previous.width, size.height ?? previous.height);
+  const x = Math.max(workArea.x, Math.min(previous.x, workArea.x + workArea.width - width));
+  const y = Math.max(workArea.y, Math.min(previous.y, workArea.y + workArea.height - height));
+  display.appliedHeight = height;
+  if (width !== previous.width || height !== previous.height || x !== previous.x || y !== previous.y) {
+    window.setBounds({ x, y, width, height });
+  }
+}
+
 function showFloatingDisplay(update) {
   const { sessionId, nodeId, text } = update;
   let displays = floatingDisplays.get(sessionId);
@@ -109,7 +132,8 @@ function showFloatingDisplay(update) {
     if (!text) return;
     if (!displays) floatingDisplays.set(sessionId, displays = new Map());
     const { workArea } = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
-    const width = 300, height = 104, gap = 12;
+    const gap = floatingGap;
+    const { width, height } = floatingSize(workArea, update.width ?? 300, update.height ?? floatingMinimum.minHeight);
     // Leave the right edge free as the indicator grows with new executions.
     const reserved = workArea.width >= indicatorWidth + width + 4 * gap ? indicatorWidth + 2 * gap : 0;
     const columns = Math.max(1, Math.floor((workArea.width - reserved - 2 * gap) / (width + gap)));
@@ -119,11 +143,27 @@ function showFloatingDisplay(update) {
     const x = workArea.x + workArea.width - reserved - (slot % columns + 1) * (width + gap);
     const y = workArea.y + Math.max(gap, workArea.height - (reserved ? gap : 140) - height - Math.floor(slot / columns) * (height + gap));
     const window = makeWindow('floating-display', {
-      ...(mac && { type: 'panel' }), frame: false, focusable: false, alwaysOnTop: true,
-      skipTaskbar: true, resizable: false, backgroundColor: '#171a22', x, y, width, height,
+      ...(mac && { type: 'panel', acceptFirstMouse: true }), frame: false, focusable: false, alwaysOnTop: true,
+      skipTaskbar: true, resizable: true, ...floatingMinimum, backgroundColor: '#171a22', x, y, width, height,
     });
-    display = { window, slot, ready: false, update };
+    display = { window, slot, ready: false, update, autoHeight: update.height === undefined, appliedHeight: height };
     displays.set(nodeId, display);
+    window.on('resize', () => {
+      // Native edge resizing can also fire on X11, where will-resize is unavailable.
+      if (window.getBounds().height !== display.appliedHeight) display.autoHeight = false;
+      fitFloatingDisplay(display);
+    });
+    window.webContents.ipc.on('floating-display:height', (event, width, height) => {
+      if (isFrom(event, window, 'floating-display') && display.autoHeight && display.update.text
+          && width === window.getContentBounds().width && Number.isFinite(height)) {
+        fitFloatingDisplay(display, { height });
+      }
+    });
+    window.webContents.ipc.on('floating-display:close', event => {
+      if (!isFrom(event, window, 'floating-display')) return;
+      display.update.text = '';
+      window.hide();
+    });
     window.once('closed', () => displays.delete(nodeId));
     void window.loadURL(appURL('floating-display')).then(() => {
       display.ready = true;
@@ -136,7 +176,9 @@ function showFloatingDisplay(update) {
     });
     return;
   }
-  if (display.update.text === text) return;
+  if (update.height !== undefined) display.autoHeight = false;
+  if (update.width !== undefined || update.height !== undefined) fitFloatingDisplay(display, update);
+  if (text === undefined || display.update.text === text) return;
   display.update = update;
   renderFloatingDisplay(display);
 }
@@ -620,6 +662,13 @@ else {
     });
     target.connect();
     bindIPC();
+    const fitDisplays = () => {
+      for (const displays of floatingDisplays.values()) {
+        for (const display of displays.values()) fitFloatingDisplay(display);
+      }
+    };
+    screen.on('display-metrics-changed', fitDisplays);
+    screen.on('display-removed', fitDisplays);
     primary = createRuntime();
     indicator = makeWindow('indicator', {
       ...(mac && { type: 'panel' }), frame: false, focusable: false, alwaysOnTop: true, skipTaskbar: true, resizable: false,

@@ -306,8 +306,14 @@ chrome.runtime.onConnect.addListener(port => {
       }
       if (message.type === 'state' && message.state === 'recording') owner.recording = true;
       if (message.type === 'state' && ['preparing', 'recording', 'stopping', 'error'].includes(message.state)) sessionPost(owner, message);
-      if (message.type === 'floating-display' && !owner.stopRequested && typeof message.nodeId === 'string' && typeof message.text === 'string') {
-        sessionPost(owner, { type: 'floating-display', nodeId: message.nodeId, text: message.text });
+      if (message.type === 'floating-display' && !owner.stopRequested && typeof message.nodeId === 'string') {
+        const { nodeId, text, width, height } = message;
+        const update = { type: 'floating-display', nodeId, text };
+        if (Number.isFinite(width)) update.width = width;
+        if (Number.isFinite(height)) update.height = height;
+        if (typeof text === 'string' || (text === undefined && (Number.isFinite(width) || Number.isFinite(height)))) {
+          sessionPost(owner, update);
+        }
       }
       if (message.type === 'ended') end(owner, message.error || owner.cancelError || '');
     });

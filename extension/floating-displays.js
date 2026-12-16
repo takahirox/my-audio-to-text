@@ -12,23 +12,15 @@ globalThis.LocalFloatingDisplays ??= class {
     this.keepBelow = keepBelow;
   }
 
-  update(nodeId, text) {
-    const panel = this.panels.get(nodeId);
+  update(nodeId, text, size) {
+    let panel = this.panels.get(nodeId);
     if (!panel) {
-      if (text) {
-        this.panels.set(nodeId, this.create(this.panels.size, text));
-        if (this.panels.size === 1) window.addEventListener('resize', this.onResize);
-      }
-      return;
+      if (!text) return;
+      panel = this.create(this.panels.size);
+      this.panels.set(nodeId, panel);
+      if (this.panels.size === 1) window.addEventListener('resize', this.onResize);
     }
-    if (panel.text.textContent === text) return;
-    const wasEmpty = !panel.text.textContent;
-    panel.text.textContent = text;
-    panel.text.scrollTop = 0;
-    if (!panel.host.popover) panel.host.hidden = !text;
-    else if (!text) panel.host.hidePopover();
-    else if (!panel.host.matches(':popover-open')) panel.host.showPopover();
-    if (text && wasEmpty) panel.place();
+    panel.update(text, size);
   }
 
   setParent(parent) {
@@ -47,7 +39,7 @@ globalThis.LocalFloatingDisplays ??= class {
     this.panels.clear();
   }
 
-  create(index, value) {
+  create(index) {
     const host = document.createElement('div');
     host.dataset.localFloatingDisplay = '';
     // Live can layer its controls above normal fixed panels. On websites,
@@ -60,7 +52,8 @@ globalThis.LocalFloatingDisplays ??= class {
         all: initial !important; display: none !important; position: fixed !important;
         inset: var(--local-floating-top, 12px) auto auto var(--local-floating-left, 12px) !important;
         box-sizing: border-box !important; z-index: 1 !important;
-        width: min(272px, calc((100vw - 36px) / 2)) !important; height: min(104px, 30vh) !important;
+        width: var(--local-floating-width) !important; height: var(--local-floating-height, auto) !important;
+        max-height: var(--local-floating-limit) !important;
         overflow: hidden !important; color-scheme: light dark !important;
         font: 14px system-ui, sans-serif !important;
         color: #171a22 !important; color: light-dark(#171a22, #f6f7fa) !important;
@@ -69,11 +62,17 @@ globalThis.LocalFloatingDisplays ??= class {
         border-radius: 8px !important; box-shadow: 0 2px 8px #161a2430 !important;
       }
       :host(:popover-open), :host(:not([popover], [hidden])) { display: flex !important; flex-direction: column !important; }
-      @media (max-width: 359px) { :host([popover]) { width: calc(100vw - 24px) !important; } }
-      @media (max-height: 300px) { :host { height: 20vh !important; } }
-      .handle { flex: 0 0 18px; display: grid; place-items: center; cursor: move; touch-action: none; }
+      button { position: absolute; right: 1px; top: 1px; width: 26px; height: 24px; padding: 0;
+        color: inherit; background: transparent; border: none; font: 20px/1 system-ui; cursor: pointer; }
+      button:hover { background: #8d94a340; }
+      .resize { position: absolute; bottom: 0; right: 0; width: 16px; height: 16px;
+        cursor: nwse-resize; touch-action: none;
+        background: repeating-linear-gradient(135deg, transparent 0 3px, #8d94a3 3px 5px);
+        clip-path: polygon(100% 0, 100% 100%, 0 100%); }
+      .resize.start { inset: 0 auto auto 0; transform: rotate(180deg); }
+      .handle { flex: 0 0 26px; display: grid; place-items: center; cursor: move; touch-action: none; }
       .handle::after { content: ""; width: 30px; height: 3px; border-radius: 3px; background: #8d94a3; }
-      p { margin: 0; padding: 2px 10px 8px; overflow: auto; overscroll-behavior: contain;
+      p { margin: 0; padding: 2px 14px 8px; overflow: auto; overscroll-behavior: contain;
         white-space: pre-wrap; overflow-wrap: anywhere; }
     `;
     const handle = document.createElement('div');
@@ -82,16 +81,36 @@ globalThis.LocalFloatingDisplays ??= class {
     const text = document.createElement('p');
     text.dir = 'auto';
     text.tabIndex = -1;
-    text.textContent = value;
-    shadow.append(style, handle, text);
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.textContent = '×';
+    close.title = 'Close Floating Display';
+    close.setAttribute('aria-label', close.title);
+    const resize = document.createElement('div');
+    resize.className = 'resize';
+    resize.title = 'Drag to resize Floating Display';
+    // The default position leaves no room to grow toward the bottom right.
+    const startResize = resize.cloneNode();
+    startResize.classList.add('start');
+    shadow.append(style, handle, close, text, resize, startResize);
     // Prevent the pointer's default focus change inside the surface.
     host.addEventListener('mousedown', event => event.preventDefault());
     this.parent.append(host);
-    if (host.popover) host.showPopover();
     const gap = 12;
-    let draggedPosition;
+    let draggedPosition, preferredWidth, preferredHeight;
+    const topLimit = () => Math.max(0, this.keepBelow?.getBoundingClientRect().bottom ?? 0) + gap;
     const place = (position = draggedPosition) => {
-      const { width, height } = host.getBoundingClientRect();
+      const top = topLimit();
+      const available = Math.max(0, innerHeight - top - gap);
+      const defaultWidth = !this.keepBelow && innerWidth < 360 ? innerWidth - 2 * gap
+        : Math.min(272, (innerWidth - 3 * gap) / 2);
+      const width = Math.min(innerWidth - 2 * gap, Math.max(120, preferredWidth ?? defaultWidth));
+      host.style.setProperty('--local-floating-width', width + 'px');
+      host.style.setProperty('--local-floating-limit', available + 'px');
+      if (preferredHeight !== undefined) {
+        host.style.setProperty('--local-floating-height', Math.min(available, Math.max(60, preferredHeight)) + 'px');
+      }
+      const { height } = host.getBoundingClientRect();
       if (!position) {
         const columns = Math.max(1, Math.floor((innerWidth - gap) / (width + gap)));
         position = {
@@ -99,29 +118,51 @@ globalThis.LocalFloatingDisplays ??= class {
           y: innerHeight - (Math.floor(index / columns) + 1) * (height + gap),
         };
       }
-      const top = (this.keepBelow?.getBoundingClientRect().bottom ?? 0) + gap;
-      const left = Math.max(gap, Math.min(position.x, innerWidth - width - gap));
-      const bottom = innerHeight - height - gap;
-      const y = Math.max(gap, Math.min(Math.max(position.y, top), bottom));
-      host.style.setProperty('--local-floating-left', `${left}px`);
-      host.style.setProperty('--local-floating-top', `${y}px`);
-      return { x: left, y };
+      const x = Math.max(gap, Math.min(position.x, innerWidth - width - gap));
+      const y = Math.max(top, Math.min(position.y, innerHeight - height - gap));
+      host.style.setProperty('--local-floating-left', x + 'px');
+      host.style.setProperty('--local-floating-top', y + 'px');
+      return { x, y };
     };
-    place();
-    let drag;
-    handle.addEventListener('pointerdown', event => {
-      if (event.button !== 0 || drag) return;
-      const { left, top } = host.getBoundingClientRect();
-      handle.setPointerCapture(event.pointerId);
-      drag = { id: event.pointerId, x: event.clientX - left, y: event.clientY - top };
-      event.preventDefault();
-    });
-    handle.addEventListener('pointermove', event => {
-      if (drag?.id === event.pointerId) {
-        draggedPosition = place({ x: event.clientX - drag.x, y: event.clientY - drag.y });
+    const update = (value, { width, height } = {}) => {
+      if (value === text.textContent && width === undefined && height === undefined) return;
+      if (Number.isFinite(width)) preferredWidth = width;
+      if (Number.isFinite(height)) preferredHeight = height;
+      if (value !== undefined && value !== text.textContent) {
+        text.textContent = value;
+        text.scrollTop = 0;
+        if (!host.popover) host.hidden = !value;
+        else if (!value) host.hidePopover();
+        else if (!host.matches(':popover-open')) host.showPopover();
       }
-    });
-    handle.addEventListener('lostpointercapture', () => { drag = null; });
-    return { host, text, place };
+      if (text.textContent) place();
+    };
+    close.addEventListener('click', () => update(''));
+    let drag;
+    for (const grip of [handle, resize, startResize]) {
+      grip.addEventListener('pointerdown', event => {
+        if (event.button !== 0 || drag) return;
+        grip.setPointerCapture(event.pointerId);
+        drag = { id: event.pointerId, x: event.clientX, y: event.clientY, box: host.getBoundingClientRect() };
+        event.preventDefault();
+      });
+      grip.addEventListener('pointermove', event => {
+        if (drag?.id !== event.pointerId) return;
+        const { box } = drag;
+        const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
+        if (grip === handle) {
+          draggedPosition = place({ x: box.x + dx, y: box.y + dy });
+          return;
+        }
+        const start = grip === startResize;
+        preferredWidth = Math.min(start ? box.right - gap : innerWidth - box.x - gap,
+          Math.max(120, box.width + (start ? -dx : dx)));
+        preferredHeight = Math.min(start ? box.bottom - topLimit() : innerHeight - box.y - gap,
+          Math.max(60, box.height + (start ? -dy : dy)));
+        draggedPosition = place(start ? { x: box.right - preferredWidth, y: box.bottom - preferredHeight } : box);
+      });
+      grip.addEventListener('lostpointercapture', () => { drag = null; });
+    }
+    return { host, text, place, update };
   }
 };

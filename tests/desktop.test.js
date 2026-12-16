@@ -14,7 +14,7 @@ import { exportEntry } from '../extension/graph-library.js';
 import { extractSubgraph } from '../extension/subgraphs.js';
 import { fetchPinnedModelAsset } from '../desktop/model-transport.js';
 import { Pipeline } from '../web/pipeline.js';
-import { TEXT } from '../web/port-contracts.js';
+import { NUMBER, TEXT } from '../web/port-contracts.js';
 import { TextFormatterNode } from '../web/text-nodes.js';
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -105,6 +105,29 @@ test('Floating Display receives generic TEXT even when repeated or empty, and ig
   await pipeline.cancel();
   source.emit('value', 'late');
   assert.deepEqual(seen, ['<b>literal</b>', '<b>literal</b>', '']);
+});
+
+test('Floating Display applies grouped and independent dimensions once without replaying text', async () => {
+  let source;
+  const updates = [];
+  const pipeline = new Pipeline({ nodes: {
+    custom: { outputs: { value: TEXT, w: NUMBER, h: NUMBER }, start(context) { source = context; } },
+    floating: new FloatingDisplayNode((text, size) => updates.push({ text, ...size })),
+  }, connections: [edge('custom', 'value', 'floating', 'text'), edge('custom', 'w', 'floating', 'width'),
+    edge('custom', 'h', 'floating', 'height')] });
+  await pipeline.start();
+  source.emit('w', 400);
+  source.emitOutputs({ value: 'first', h: 150 });
+  source.emit('value', 'next');
+  source.emit('w', 400);
+  source.emit('value', '');
+  source.emit('h', 180);
+  source.emit('value', 'again');
+  await pipeline.stop();
+  assert.deepEqual(updates, [
+    { text: 'first', width: 400, height: 150 }, { text: 'next' },
+    { text: undefined, width: 400 }, { text: '' }, { text: 'again', height: 180 },
+  ]);
 });
 
 test('focused output inserts every snapshot emitted by the formatter', async () => {

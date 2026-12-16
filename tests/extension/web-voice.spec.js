@@ -970,6 +970,12 @@ test('Floating Display shows two independent page panels and clears them while f
     literal.settings.value = other;
     entry.graph.nodes.push(graphNode('FloatingDisplay', 'preview'), literal, graphNode('FloatingDisplay', 'other'));
     entry.graph.edges.push(edge('asr', 'provisional', 'preview', 'text'), edge('literal', 'value', 'other', 'text'));
+    for (const [port, value] of [['width', 210], ['height', 84]]) {
+      const dimension = graphNode('Number', port);
+      dimension.settings.value = value;
+      entry.graph.nodes.push(dimension);
+      entry.graph.edges.push(edge(port, 'value', 'other', port));
+    }
     await new GraphLibrary(localStorage).save(id, entry.revision, entry.graph);
   }, { id: t.graphId, other });
   await enable(t);
@@ -992,6 +998,7 @@ test('Floating Display shows two independent page panels and clears them while f
     await expect.poll(async () => (await panels()).map(panel => fitsViewport(panel, smaller))).toEqual([true, true]);
     const [b, a] = await panels();
     expect([b.id, a.id]).toEqual(initialIds);
+    expect(b.box).toMatchObject({ width: 210, height: 84 });
     const micBefore = await inspectControl(t);
     expect(intersects(a.box, b.box)).toBe(false);
     expect(intersects(a.box, micBefore.button)).toBe(false);
@@ -1022,7 +1029,18 @@ test('Floating Display shows two independent page panels and clears them while f
     const text = '<b>東京🙂</b> '.repeat(55).trim();
     await emit('fixture-partial', 0, text);
     const byId = async id => (await panels()).find(panel => panel.id === id);
-    await expect.poll(() => byId(a.id)).toMatchObject({ text, visible: true, elements: 0, box: movedA });
+    await expect.poll(() => byId(a.id)).toMatchObject({ text, visible: true, elements: 0, scrollable: true });
+    const grown = await byId(a.id);
+    expect(grown.box.height).toBeGreaterThan(movedA.height);
+    expect(fitsViewport(grown, smaller)).toBe(true);
+
+    await dragDisplay(t.website, grown.box, -45, -80, 'end');
+    const resized = { ...grown.box, width: grown.box.width - 45, height: grown.box.height - 80 };
+    expect((await byId(a.id)).box).toEqual(resized);
+    await t.website.mouse.click(resized.x + resized.width - 14, resized.y + 12);
+    await expect.poll(visibleText).toEqual([other]);
+    await emit('fixture-partial', 0, 'reopened');
+    await expect.poll(() => byId(a.id)).toMatchObject({ text: 'reopened', visible: true, box: resized });
     expect(await byId(b.id)).toMatchObject({ text: other, box: movedB });
     await expect(field).toBeFocused();
     await expect(field).toHaveValue('before after');
@@ -1042,7 +1060,7 @@ test('Floating Display shows two independent page panels and clears them while f
     await expect.poll(() => byId(b.id)).toMatchObject({ text: other, visible: true, box: movedB });
     await emit('fixture-partial', 1, other);
     await expect.poll(visibleText).toEqual([other, other]);
-    expect(await byId(a.id)).toMatchObject({ box: movedA });
+    expect(await byId(a.id)).toMatchObject({ box: resized });
     expect(await byId(b.id)).toMatchObject({ box: movedB });
     await stop(t); await idle(t);
     expect(await panels()).toEqual([]);
@@ -1050,6 +1068,8 @@ test('Floating Display shows two independent page panels and clears them while f
     await start(t, '#second'); await recording(t);
     await expect.poll(visibleText).toEqual([other]);
     expect((await panels())[0].box).toEqual(b.box);
+    await dragDisplay(t.website, b.box, -40, -30, 'start');
+    expect((await panels())[0].box).toEqual({ x: b.box.x - 40, y: b.box.y - 30, width: 250, height: 114 });
     await toolbarVoice(t, false); await idle(t);
     await expect(widget(t.website)).toHaveCount(0);
     expect(await panels()).toEqual([]);
@@ -1208,8 +1228,13 @@ for (const viewport of [{ width: 320, height: 240 }, { width: 620, height: 800 }
     expect(untouched).toEqual(resizedSecond);
 
     await live.setViewportSize({ ...smaller, height: 660 });
-    await expect.poll(async () => (await panels())[1].box.y).toBeGreaterThan(untouched.box.y);
-    expect((await panels())[0]).toEqual(moved);
+    // Long text uses the new space while a dragged short panel stays in place.
+    const long = [moved, untouched].find(panel => panel.text === text);
+    await expect.poll(async () => (await panels()).find(panel => panel.id === long.id).box.height)
+      .toBeGreaterThan(long.box.height);
+    const short = (await panels()).find(panel => panel.text === other);
+    if (moved.text === other) expect(short).toEqual(moved);
+    else expect(short.box.y).toBeGreaterThan(untouched.box.y);
   }
   await stop.click({ timeout: 2000 });
   await expect(status).toHaveText('Completed');
