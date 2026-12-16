@@ -510,9 +510,9 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, 
     }
     BOOL complete = webArea && field != webArea && textElement == webArea && text.length;
     BOOL newPage = complete && ![text isEqualToString:webSelection.completeText];
-    if (newPage && webFirst && !webFallback) {
-        // A web-first marker read skipped the child. Take a short, optional
-        // sample before validating focus, without spending the recheck budget.
+    if (complete && webFirst && (newPage || !webSelection.descendant)) {
+        // The page can be ready before its child. Retry a missing sample
+        // within the read budget, leaving the final focus check untouched.
         AXQuery probe = *query;
         descendant = directSelection((__bridge AXUIElementRef)field, &probe, YES);
     }
@@ -575,6 +575,8 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, 
             webSelection.focus = field;
             webSelection.area = webArea;
         }
+        // An empty sample identifies no fragment, just like a timed-out read.
+        if (!descendant.length) descendant = nil;
         // A child can arrive before the first complete read. Don't carry it
         // from one complete selection to another, even on the same web area.
         if (newPage && !webSelection.completeText && !descendant && webSelection.descendant &&

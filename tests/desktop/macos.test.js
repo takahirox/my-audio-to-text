@@ -605,10 +605,12 @@ test('macOS Selected Text keeps a complete page across slow, recovered and slow 
         const start = async (t, initial) => {
           const { configure, controller, selections } = dispatchFixture(t, tool);
           const poll = async (provider, count, options = {}) => {
+            let state;
             for (let i = 0; i < count; i++) {
-              const state = await configure({ provider, advance: 1000, ...options });
+              state = await configure({ provider, advance: 1000, ...options });
               assert.ok(state.pollMs <= 3000, `poll took ${state.pollMs} ms`);
             }
+            return state;
           };
           const emitted = () => selections.map(update => update.text);
           await configure({ fieldRole: 'AXStaticText', provider: initial });
@@ -642,6 +644,36 @@ test('macOS Selected Text keeps a complete page across slow, recovered and slow 
             if (childDirect !== next.childDirect) expected.push(childDirect);
             assert.deepEqual(emitted(), expected);
             await poll(fallback, 8);
+            assert.deepEqual(emitted(), expected);
+            await controller.stop();
+          });
+        }
+
+        for (const [sample, initial, childDirect] of [
+          ['empty', { childDirect: '' }, 'two'],
+          ['timed-out', { directDelay: 1.5 }, 'more'],
+        ]) {
+          await t.test(`${label} retries the ${sample} child sample after marker recovery`, async t => {
+            const { controller, emitted, poll } = await start(t, page);
+            await poll(page, 3);
+            assert.deepEqual(emitted(), ['first', text]);
+            const recovered = { ...page, text: 'two\nmore', [path]: 'two\nmore', delay: 0.1,
+              childDirect: 'two', directDelay: 0 };
+            const first = await poll({ ...recovered, ...initial }, 1);
+            const expected = ['first', text, recovered.text];
+            assert.deepEqual(emitted(), expected);
+            const steady = await poll(recovered, 6);
+            assert.equal(steady.selectionReads, first.selectionReads + 1);
+            assert.deepEqual(emitted(), expected);
+
+            // Give both conventional page reads their turns before accepting a changed child.
+            const fallback = { ...unavailable, childDirect };
+            await poll(fallback, 2);
+            assert.deepEqual(emitted(), expected);
+            await poll(fallback, 2);
+            if (childDirect !== recovered.childDirect) expected.push(childDirect);
+            assert.deepEqual(emitted(), expected);
+            await poll(fallback, 36);
             assert.deepEqual(emitted(), expected);
             await controller.stop();
           });
