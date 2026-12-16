@@ -1187,7 +1187,7 @@ for (const viewport of [{ width: 320, height: 240 }, { width: 620, height: 800 }
       graph.nodes.push(literal, display);
       graph.edges.push(edge(literal.id, 'value', display.id, 'text'));
     }
-    const name = 'Translate Japanese to English with a live preview';
+    const name = 'Translate Japanese to English with a live preview of the original transcript and the translated text side by side';
     const next = await new GraphLibrary(localStorage).create({ name, graph }, readLibrary(localStorage).revision);
     return next.graphs.at(-1).id;
   }, [text, other]);
@@ -1214,8 +1214,24 @@ for (const viewport of [{ width: 320, height: 240 }, { width: 620, height: 800 }
   if (viewport.width === 320) {
     expect(await live.locator('#live-graph-name').evaluate(title =>
       title.clientHeight > parseFloat(getComputedStyle(title).lineHeight) * 1.5)).toBe(true);
-    const long = [first, second].find(panel => panel.text === text);
     for (const panel of [first, second]) expect(panel.textHeight).toBeGreaterThanOrEqual(20);
+    for (const height of [321, 330, 360]) {
+      const size = { ...viewport, height };
+      await live.setViewportSize(size);
+      await expect(stop).toBeInViewport();
+      const heading = await live.locator('.recording-heading').boundingBox();
+      await expect(async () => {
+        const resized = await panels();
+        expect(resized).toHaveLength(2);
+        expect(intersects(resized[0].box, resized[1].box)).toBe(false);
+        for (const panel of resized) {
+          expect(fitsViewport(panel, size)).toBe(true);
+          expect(panel.box.y).toBeGreaterThanOrEqual(heading.y + heading.height);
+          expect(panel.textHeight).toBeGreaterThanOrEqual(20);
+        }
+      }).toPass({ timeout: 2000 });
+    }
+    const long = (await panels()).find(panel => panel.text === text);
     expect(long.scrollable).toBe(true);
     const { x, y, width, height } = long.box;
     await live.mouse.move(x + width / 2, y + height - 18);
