@@ -20,52 +20,21 @@ static const int64_t pasteSettleTime = 250 * NSEC_PER_MSEC;
 typedef struct {
     AXError error;
     CFAbsoluteTime deadline;
-    float messageTimeout;
-    AXUIElementRef system;
-    BOOL noValue;
 } AXQuery;
 
-// AX timeouts apply per message. Selection shares one deadline across the
-// whole poll. Paste uses its own process default without a poll deadline.
-static AXError axMessage(AXUIElementRef element, const AXQuery *query, AXError (^send)(void)) {
-    if (!query->deadline) return send();
-    CFTimeInterval remaining = query->deadline - CFAbsoluteTimeGetCurrent();
-    if (remaining < 0.001) return kAXErrorCannotComplete;
-    BOOL limit = remaining < query->messageTimeout;
-    if (limit) {
-        AXError status = AXUIElementSetMessagingTimeout(element, (float)remaining);
-        if (status) return status;
-    }
-    AXError status = send();
-    if (limit) {
-        // Zero restores inheritance on an individual object, but resets the
-        // process default on the system-wide object used for focus fallback.
-        AXError restore = AXUIElementSetMessagingTimeout(element, element == query->system ? query->messageTimeout : 0);
-        if (restore) return restore;
-    }
-    return status;
-}
-
-static id queryValue(AXUIElementRef element, CFStringRef key, id parameter, AXQuery *query) {
+static id attribute(AXUIElementRef element, CFStringRef key, AXQuery *query) {
     if (!element || query->error) return nil;
-    __block CFTypeRef value = NULL;
-    AXError status = axMessage(element, query, ^{
-        return parameter
-            ? AXUIElementCopyParameterizedAttributeValue(element, key, (__bridge CFTypeRef)parameter, &value)
-            : AXUIElementCopyAttributeValue(element, key, &value);
-    });
-    if (query->deadline && CFAbsoluteTimeGetCurrent() > query->deadline) status = kAXErrorCannotComplete;
+    if (query->deadline && CFAbsoluteTimeGetCurrent() >= query->deadline) {
+        query->error = kAXErrorCannotComplete;
+        return nil;
+    }
+    CFTypeRef value = NULL;
+    AXError status = AXUIElementCopyAttributeValue(element, key, &value);
     if (status == kAXErrorSuccess) return CFBridgingRelease(value);
     if (value) CFRelease(value);
-    if (status == kAXErrorNoValue) query->noValue = YES;
-    else if (status != kAXErrorAttributeUnsupported &&
-        status != kAXErrorNotImplemented && !(parameter && status == kAXErrorParameterizedAttributeUnsupported))
+    if (status != kAXErrorNoValue && status != kAXErrorAttributeUnsupported && status != kAXErrorNotImplemented)
         query->error = status;
     return nil;
-}
-
-static id attribute(AXUIElementRef element, CFStringRef key, AXQuery *query) {
-    return queryValue(element, key, nil, query);
 }
 
 static id elementAttribute(AXUIElementRef element, CFStringRef key, AXQuery *query) {
@@ -115,7 +84,7 @@ static CFAbsoluteTime writeAfter;
 static CFAbsoluteTime nextWaitingNotice;
 // The stdin reader publishes revocations while the main queue is in AX calls.
 // Synchronize only this state so the reader never has to wait for an AX call.
-static NSMutableSet<NSString *> *releaseRequests;
+static NSMutableSet<NSString *> *releaseRequests, *selectionStops;
 static BOOL inputClosed;
 
 static void emitMessage(NSDictionary *message) {
@@ -151,9 +120,9 @@ static id focusedField(AXUIElementRef application, pid_t pid, BOOL *unverifiedOw
     id field = elementAttribute(application, kAXFocusedUIElementAttribute, query);
     if (field || query->error) return field;
 
-    AXUIElementRef system = query->system ?: AXUIElementCreateSystemWide();
+    AXUIElementRef system = AXUIElementCreateSystemWide();
     field = elementAttribute(system, kAXFocusedUIElementAttribute, query);
-    if (!query->system) CFRelease(system);
+    CFRelease(system);
     if (!field) return nil;
     pid_t owner = 0;
     if (AXUIElementGetPid((__bridge AXUIElementRef)field, &owner) != kAXErrorSuccess) {
@@ -164,357 +133,29 @@ static id focusedField(AXUIElementRef application, pid_t pid, BOOL *unverifiedOw
     return field;
 }
 
-// The AX observer is shared. Each execution retains its own value and warnings.
-@interface SelectionSubscriber : NSObject
-@property(copy) NSString *lastSelection;
-@property(strong) NSMutableSet<NSString *> *warnings;
-@property BOOL showingWarning;
-@end
-@implementation SelectionSubscriber
-@end
-
-// Remember only the child seen alongside a complete page selection.
-// A failed marker read can otherwise publish that same fragment as new.
-@interface WebSelection : NSObject
-@property pid_t frontPID;
-@property pid_t provider;
-@property(strong) id focus;
-@property(strong) id area;
-@property(copy) NSString *descendant;
-@end
-@implementation WebSelection
-@end
-static WebSelection *webSelection;
-static NSMutableDictionary<NSString *, SelectionSubscriber *> *selections;
-static NSMutableDictionary<NSNumber *, id> *chromeApplications;
-static NSMutableSet<NSNumber *> *chromeActivationUnsupported;
-static AXObserverRef selectionObserver;
-static id selectionElement;
-static CFAbsoluteTime nextSelectionRead;
-
-static void selectionChanged(AXObserverRef observer, AXUIElementRef element, CFStringRef notification, void *data) {
-    (void)observer; (void)element; (void)notification; (void)data;
-    nextSelectionRead = 0;
-}
-
-static void watchSelection(id element, pid_t pid, const AXQuery *query) {
-    if (selectionElement == element || [selectionElement isEqual:element]) return;
-    if (selectionObserver) {
-        CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(selectionObserver), kCFRunLoopCommonModes);
-        CFRelease(selectionObserver);
-        selectionObserver = NULL;
-    }
-    selectionElement = element;
-    if (element && AXObserverCreate(pid, selectionChanged, &selectionObserver) == kAXErrorSuccess) {
-        AXUIElementRef target = (__bridge AXUIElementRef)element;
-        axMessage(target, query, ^{
-            return AXObserverAddNotification(selectionObserver, target, kAXSelectedTextChangedNotification, NULL);
-        });
-        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(selectionObserver), kCFRunLoopCommonModes);
-    }
-}
+// A single gesture monitor serves all graphs. Each keeps its last nonempty text.
+static NSMutableDictionary<NSString *, NSString *> *selections;
+static id selectionMonitor;
+static pid_t dragPID, shiftPID;
 
 static void stopSelection(void) {
-    watchSelection(nil, 0, NULL);
+    if (selectionMonitor) [NSEvent removeMonitor:selectionMonitor];
+    selectionMonitor = nil;
+    dragPID = shiftPID = 0;
     [selections removeAllObjects];
-    webSelection = nil;
-    for (id application in chromeApplications.allValues) {
-        // Balance Chrome's reference-counted request, including on pipe closure.
-        AXUIElementSetAttributeValue((__bridge AXUIElementRef)application,
-            CFSTR("AXEnhancedUserInterface"), kCFBooleanFalse);
-    }
-    chromeApplications = nil;
-    chromeActivationUnsupported = nil;
 }
 
-static void warnSelection(AXError error) {
-    NSString *warning = error == kAXErrorCannotComplete
-        ? @"Selected Text timed out or could not reach the app. Retrying."
-        : error ? @"Selected Text could not read the focused item. Retrying."
-                : @"The focused item does not expose Selected Text.";
-    for (NSString *owner in selections) {
-        SelectionSubscriber *subscriber = selections[owner];
-        if ([subscriber.warnings containsObject:warning]) continue;
-        [subscriber.warnings addObject:warning];
-        subscriber.showingWarning = YES;
-        emitMessage(@{@"selection": owner, @"warning": warning});
-    }
-}
-
-static BOOL protectedElement(AXUIElementRef field, id role, AXQuery *query) {
-    return [role isEqual:(__bridge NSString *)kAXSecureTextFieldSubrole] ||
-        [attribute(field, kAXSubroleAttribute, query) isEqual:(__bridge NSString *)kAXSecureTextFieldSubrole] ||
-        [attribute(field, CFSTR("AXProtectedContent"), query) isEqual:@YES];
-}
-
-// Prefer a timeout diagnostic if none of the available representations worked.
-static AXError selectionError(AXError first, AXError next) {
-    return !first || next == kAXErrorCannotComplete ? next : first;
-}
-
-static NSString *readSelectedText(AXUIElementRef field, BOOL webArea, AXQuery *query, BOOL *unresolvedRange) {
-    // Markers can span DOM nodes. A missing or empty marker still allows
-    // the conventional reads used by text fields and native editors.
-    AXQuery markerQuery = *query;
-    id markers = webArea ? attribute(field, CFSTR("AXSelectedTextMarkerRange"), &markerQuery) : nil;
-    NSString *markerText = nil;
-    if (markers) {
-        id text = queryValue(field, CFSTR("AXStringForTextMarkerRange"), markers, &markerQuery);
-        if ([text isKindOfClass:NSString.class]) markerText = text;
-        if (markerText.length) return markerText;
-    }
-    // Each representation can fail independently, within the same deadline.
-    AXQuery directQuery = *query;
-    id direct = attribute(field, kAXSelectedTextAttribute, &directQuery);
-    if (![direct isKindOfClass:NSString.class]) direct = nil;
-    if ([direct length]) return direct;
-    AXQuery rangeQuery = *query;
-    id rangeValue = attribute(field, kAXSelectedTextRangeAttribute, &rangeQuery);
-    CFRange range;
-    BOOL emptyRange = NO;
-    if (rangeValue && CFGetTypeID((__bridge CFTypeRef)rangeValue) == AXValueGetTypeID() &&
-        AXValueGetValue((__bridge AXValueRef)rangeValue, kAXValueCFRangeType, &range) && range.location >= 0) {
-        emptyRange = !range.length;
-        if (range.length > 0) {
-            AXQuery plainQuery = *query;
-            id text = queryValue(field, kAXStringForRangeParameterizedAttribute, rangeValue, &plainQuery);
-            if ([text isKindOfClass:NSString.class] && [text length]) return text;
-            id styled = queryValue(field, kAXAttributedStringForRangeParameterizedAttribute, rangeValue, &rangeQuery);
-            if ([styled isKindOfClass:NSAttributedString.class] && [styled length]) return [styled string];
-            rangeQuery.error = selectionError(plainQuery.error, rangeQuery.error);
-        }
-    }
-    // An unresolved range or failed query is not evidence of a clear.
-    query->error = selectionError(directQuery.error, selectionError(markerQuery.error, rangeQuery.error));
-    if (query->error) return nil;
-    if (emptyRange && (!markers || markerText)) return @"";
-    if (rangeValue || (markers && !markerText)) {
-        *unresolvedRange = YES;
-        return nil;
-    }
-    if (!markers && (directQuery.noValue || markerQuery.noValue || rangeQuery.noValue)) return @"";
-    return markers ? markerText : direct;
-}
-
-// Terminal can report a window or scroll area instead of its text view.
-// Follow only containers and require the text view itself to have focus.
-static id terminalTextArea(AXUIElementRef container, pid_t pid, unsigned depth, AXQuery *query) {
-    id children = attribute(container, kAXChildrenAttribute, query);
-    if (![children isKindOfClass:NSArray.class]) return nil;
-    for (id child in children) {
-        if (query->error || CFGetTypeID((__bridge CFTypeRef)child) != AXUIElementGetTypeID()) return nil;
-        AXUIElementRef element = (__bridge AXUIElementRef)child;
-        pid_t owner = 0;
-        if (AXUIElementGetPid(element, &owner) != kAXErrorSuccess || owner != pid) continue;
-        id role = attribute(element, kAXRoleAttribute, query);
-        if ([role isEqual:@"AXTextArea"] && [attribute(element, kAXFocusedAttribute, query) isEqual:@YES]) return child;
-        if (depth && ([role isEqual:@"AXScrollArea"] || [role isEqual:@"AXGroup"]) &&
-            !protectedElement(element, role, query)) {
-            id area = terminalTextArea(element, pid, depth - 1, query);
-            if (area) return area;
-        }
-    }
-    return nil;
-}
-
-static id selectionFocus(AXUIElementRef app, NSRunningApplication *front, AXQuery *query) {
-    BOOL unverifiedOwner;
-    id field = focusedField(app, front.processIdentifier, &unverifiedOwner, query);
-    if (query->error || unverifiedOwner) return nil;
-    if (!field && [front.bundleIdentifier isEqual:@"com.apple.Terminal"])
-        return elementAttribute(app, kAXFocusedWindowAttribute, query);
-    return field;
-}
-
-static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, BOOL *stale) {
-    pid_t pid = front.processIdentifier;
-    AXError activationError = kAXErrorSuccess;
-    id application = CFBridgingRelease(AXUIElementCreateApplication(pid));
-    AXUIElementRef app = (__bridge AXUIElementRef)application;
-    if ([front.bundleIdentifier isEqual:@"com.google.Chrome"] && !chromeApplications[@(pid)] &&
-        ![chromeActivationUnsupported containsObject:@(pid)]) {
-        // Chrome builds its web tree asynchronously. Repeated writes restart
-        // its debounce timer. Only successful requests need balancing on Stop.
-        AXError status = axMessage(app, query, ^{
-            return AXUIElementSetAttributeValue(app, CFSTR("AXEnhancedUserInterface"), kCFBooleanTrue);
-        });
-        if (status == kAXErrorSuccess) {
-            chromeApplications[@(pid)] = application;
-        } else if (status == kAXErrorAttributeUnsupported || status == kAXErrorNotImplemented) {
-            [chromeActivationUnsupported addObject:@(pid)];
-        } else {
-            // An already exposed field may still be readable this poll.
-            activationError = status;
-        }
-    }
-    AXQuery check = *query;
-    id field = selectionFocus(app, front, query);
-    if (!field) {
-        if (query->error != kAXErrorCannotComplete) webSelection = nil;
-        if (!query->error) query->error = activationError;
-        return nil;
-    }
-    id element = field;
-    if (![field isEqual:webSelection.focus]) webSelection = nil;
-    BOOL protected = NO;
-    id terminalArea = nil;
-    id webArea = nil, textField = nil;
-    NSMutableArray *candidates = [NSMutableArray array];
-    pid_t provider = pid;
-    for (unsigned depth = 0; element && depth < 12; depth++) {
-        AXUIElementRef candidate = (__bridge AXUIElementRef)element;
-        pid_t owner = 0;
-        if (AXUIElementGetPid(candidate, &owner) != kAXErrorSuccess) {
-            [candidates removeAllObjects];
-            break;
-        }
-        // Safari may directly identify a remote WebContent object as focus.
-        // Never cross from that focused tree to another process via a parent.
-        if (!depth && owner != pid && [front.bundleIdentifier isEqual:@"com.apple.Safari"] &&
-            [[NSRunningApplication runningApplicationWithProcessIdentifier:owner].bundleIdentifier
-                isEqual:@"com.apple.WebKit.WebContent"]) provider = owner;
-        id role = owner == provider ? attribute(candidate, kAXRoleAttribute, query) : nil;
-        if (!role) {
-            [candidates removeAllObjects];
-            break;
-        }
-        if (protectedElement(candidate, role, query)) {
-            protected = YES;
-            [candidates removeAllObjects];
-            break;
-        }
-        if (query->error) break;
-        if (!depth && [front.bundleIdentifier isEqual:@"com.apple.Terminal"] &&
-            ([role isEqual:@"AXWindow"] || [role isEqual:@"AXScrollArea"] || [role isEqual:@"AXGroup"])) {
-            terminalArea = terminalTextArea(candidate, pid, 3, query);
-            if (query->error) break;
-            if (terminalArea) {
-                element = terminalArea;
-                continue;
-            }
-        }
-        // Validate the path before reading any selection on it.
-        if ([role isEqual:@"AXWebArea"]) webArea = element;
-        [candidates addObject:element];
-        if (webArea || [role isEqual:@"AXWindow"] || [role isEqual:@"AXApplication"]) break;
-        // An editable control owns its selection even when it cannot be read.
-        if ([role isEqual:@"AXTextField"] || [role isEqual:@"AXTextArea"]) textField = element;
-        if (textField || [attribute(candidate, CFSTR("AXEditable"), query) isEqual:@YES]) break;
-        element = elementAttribute(candidate, kAXParentAttribute, query);
-    }
-    id textElement = nil;
-    NSString *text = protected ? @"" : nil;
-    NSString *descendant = nil;
-    AXError readError = kAXErrorSuccess;
-    BOOL unresolvedRange = NO, pageFailed = NO;
-    for (id item in candidates) {
-        if (query->error) break;
-        if (text.length && item != webArea && item != textField) continue;
-        AXQuery attempt = *query;
-        attempt.noValue = NO;
-        BOOL unresolved = NO;
-        NSString *selection = readSelectedText((__bridge AXUIElementRef)item, item == webArea, &attempt, &unresolved);
-        if (item == webArea) {
-            descendant = text;
-            pageFailed = attempt.error || unresolved;
-        }
-        readError = selectionError(readError, attempt.error);
-        unresolvedRange |= unresolved;
-        // Prefer a complete web selection, but keep a readable descendant
-        // when the web area has no text. Unsupported ancestors cannot clear it.
-        if (selection && (!text.length || selection.length)) {
-            text = selection;
-            textElement = item;
-        }
-    }
-
-    // Recheck focus even after a failed read, before publishing text or a warning.
-    if (![field isEqual:selectionFocus(app, front, &check)] ||
-        (terminalArea && ![attribute((__bridge AXUIElementRef)terminalArea,
-                                     kAXFocusedAttribute, &check) isEqual:@YES]) ||
-        pid != foregroundPID()) {
-        *stale = !check.error;
-        query->error = check.error;
-        return nil;
-    }
-    if (query->error) return nil;
-    if (!text.length && !protected) {
-        query->error = readError ?: activationError;
-        if (query->error || unresolvedRange) return nil;
-    }
-    if (pageFailed && provider == webSelection.provider && [webArea isEqual:webSelection.area] &&
-        [text isEqualToString:webSelection.descendant]) return @"";
-
-    webSelection = nil;
-    if (webArea && textElement == webArea && text.length && descendant.length) {
-        webSelection = [WebSelection new];
-        webSelection.frontPID = pid;
-        webSelection.provider = provider;
-        webSelection.focus = field;
-        webSelection.area = webArea;
-        webSelection.descendant = descendant;
-    }
-    if (text) watchSelection(textElement, provider, &check);
-    return text;
-}
-
-static void pollSelection(void) {
-    if (!selections.count || pasteInFlight || CFAbsoluteTimeGetCurrent() < nextSelectionRead) return;
-    nextSelectionRead = CFAbsoluteTimeGetCurrent() + 0.35;
-    if (!AXIsProcessTrusted()) {
-        for (NSString *owner in selections) emitMessage(@{@"selection": owner, @"error": permissionError});
-        stopSelection();
-        return;
-    }
-    NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
-    pid_t pid = front.processIdentifier;
-    if (pid != webSelection.frontPID) webSelection = nil;
-    // Live and Graph Actions can take focus without changing external selection.
-    if (pid <= 0 || pid == getppid()) return;
-    NSString *text = nil;
-    if (IsSecureEventInputEnabled()) {
-        webSelection = nil;
-        watchSelection(nil, 0, NULL);
-    } else {
-        // Paste resets the process-wide timeout to 250 ms for its own checks.
-        AXQuery query = { .deadline = CFAbsoluteTimeGetCurrent() + 3.0,
-                          .messageTimeout = 2.0,
-                          .system = AXUIElementCreateSystemWide() };
-        query.error = AXUIElementSetMessagingTimeout(query.system, query.messageTimeout);
-        BOOL stale = NO;
-        if (!query.error) text = selectionSnapshot(front, &query, &stale);
-        CFRelease(query.system);
-        if (stale || pid != foregroundPID() || IsSecureEventInputEnabled()) {
-            webSelection = nil;
-            return;
-        }
-        if (!text) {
-            watchSelection(nil, 0, NULL);
-            if (query.error) nextSelectionRead = CFAbsoluteTimeGetCurrent() + 0.7;
-            warnSelection(query.error);
-            return;
-        }
-    }
-    // Keep the last nonempty snapshot across clears and protected input.
-    for (NSString *owner in selections) {
-        SelectionSubscriber *subscriber = selections[owner];
-        if (subscriber.showingWarning) {
-            subscriber.showingWarning = NO;
-            emitMessage(@{@"selection": owner, @"warning": @""});
-        }
-        if (!text.length || [subscriber.lastSelection isEqualToString:text]) continue;
-        subscriber.lastSelection = text;
-        emitMessage(@{@"selection": owner, @"text": text});
-    }
-}
-
-static pid_t pasteTarget(void) {
+static BOOL setAXTimeout(float timeout) {
     // A system-wide object sets the process default, including for newly
     // returned field objects. An application timeout only covers that object.
     AXUIElementRef system = AXUIElementCreateSystemWide();
-    AXError timeoutStatus = AXUIElementSetMessagingTimeout(system, 0.25);
+    AXError timeoutStatus = AXUIElementSetMessagingTimeout(system, timeout);
     CFRelease(system);
-    if (timeoutStatus != kAXErrorSuccess) return 0;
+    return timeoutStatus == kAXErrorSuccess;
+}
+
+static pid_t pasteTarget(void) {
+    if (!setAXTimeout(0.25)) return 0;
 
     // Inspect only the current foreground app. Refresh once if it or the
     // focused element changes during the protection checks.
@@ -544,8 +185,8 @@ static NSString *permissionFailure(void) {
 }
 
 static BOOL shortcutHeld(void) {
-    // The synthetic Command+V is posted to the session. Wait on hardware
-    // modifiers so flags from that Paste cannot hold up the next one.
+    // Check hardware modifiers so synthetic Command flags from Copy or
+    // Paste cannot hold up the next transaction.
     const CGEventFlags modifiers = kCGEventFlagMaskCommand | kCGEventFlagMaskShift |
         kCGEventFlagMaskAlternate | kCGEventFlagMaskControl;
     for (Shortcut *binding in shortcuts.allValues) if (binding.heldContext) return YES;
@@ -564,8 +205,8 @@ static BOOL releaseRequested(void) {
     }
 }
 
-static BOOL pasteKey(CGKeyCode *key) {
-    // Resolve V under Command in the active layout. The ANSI V position can
+static BOOL commandKey(UniChar letter, CGKeyCode *key) {
+    // Resolve the letter under Command in the active layout. The ANSI position can
     // invoke a different shortcut on layouts such as Dvorak.
     __attribute__((objc_precise_lifetime)) id source = CFBridgingRelease(TISCopyCurrentKeyboardLayoutInputSource());
     CFDataRef data = source ? TISGetInputSourceProperty((__bridge TISInputSourceRef)source, kTISPropertyUnicodeKeyLayoutData) : NULL;
@@ -582,7 +223,7 @@ static BOOL pasteKey(CGKeyCode *key) {
         UniCharCount length = 0;
         if (UCKeyTranslate(layout, code, kUCKeyActionDisplay, cmdKey >> 8, keyboardType,
                 kUCKeyTranslateNoDeadKeysMask, &dead, 4, &length, chars) == noErr &&
-            length == 1 && (chars[0] == 'v' || chars[0] == 'V')) {
+            length == 1 && (chars[0] == letter || chars[0] == letter - 'a' + 'A')) {
             *key = code;
             return YES;
         }
@@ -590,7 +231,14 @@ static BOOL pasteKey(CGKeyCode *key) {
     return NO;
 }
 
-static NSArray<NSPasteboardItem *> *snapshotClipboard(NSPasteboard *board) {
+static void postCommand(CGEventRef down, CGEventRef up) {
+    CGEventSetFlags(down, kCGEventFlagMaskCommand);
+    CGEventSetFlags(up, kCGEventFlagMaskCommand);
+    CGEventPost(kCGSessionEventTap, down);
+    CGEventPost(kCGSessionEventTap, up);
+}
+
+static NSArray<NSPasteboardItem *> *snapshotClipboard(NSPasteboard *board, BOOL requireAll) {
     NSMutableArray *snapshot = [NSMutableArray array];
     NSArray<NSPasteboardItem *> *items = board.pasteboardItems;
     if (!items) return nil;
@@ -598,10 +246,11 @@ static NSArray<NSPasteboardItem *> *snapshotClipboard(NSPasteboard *board) {
         NSPasteboardItem *copy = [NSPasteboardItem new];
         for (NSPasteboardType type in item.types) {
             NSData *data = [item dataForType:type];
-            if (data) [copy setData:data forType:type];
+            if ((!data || ![copy setData:data forType:type]) && requireAll) return nil;
         }
         // Some formats are promised by their source and can't be materialized.
         if (copy.types.count) [snapshot addObject:copy];
+        else if (requireAll) return nil;
     }
     return items.count && !snapshot.count ? nil : snapshot;
 }
@@ -616,6 +265,131 @@ static NSString *restoreClipboard(NSPasteboard *board, NSInteger generation, NSA
     if (!snapshot.count) return nil;
     if ([board writeObjects:snapshot] || board.changeCount != restoration) return nil;
     return restoreError;
+}
+
+// Missing focus metadata is fine. Reject observed conflicts, protected fields
+// and failed safety checks without asking the provider for selection data.
+static BOOL copyFocus(pid_t pid, id *field) {
+    id app = CFBridgingRelease(AXUIElementCreateApplication(pid));
+    AXQuery query = { .deadline = CFAbsoluteTimeGetCurrent() + 0.25 };
+    BOOL unverified;
+    *field = focusedField((__bridge AXUIElementRef)app, pid, &unverified, &query);
+    if (unverified || query.error) return NO;
+    id item = *field;
+    for (unsigned depth = 0; item && depth < 12; depth++) {
+        AXUIElementRef element = (__bridge AXUIElementRef)item;
+        pid_t owner;
+        if (AXUIElementGetPid(element, &owner) == kAXErrorSuccess && owner != pid) return NO;
+        id role = attribute(element, kAXRoleAttribute, &query);
+        if ([role isEqual:(__bridge NSString *)kAXSecureTextFieldSubrole] ||
+            [attribute(element, kAXSubroleAttribute, &query) isEqual:(__bridge NSString *)kAXSecureTextFieldSubrole] ||
+            [attribute(element, CFSTR("AXProtectedContent"), &query) isEqual:@YES]) return NO;
+        if ([role isEqual:@"AXWindow"] || [role isEqual:@"AXApplication"] ||
+            [role isEqual:@"AXWebArea"] || [role isEqual:@"AXTextField"] || [role isEqual:@"AXTextArea"]) break;
+        item = elementAttribute(element, kAXParentAttribute, &query);
+    }
+    return !query.error && foregroundPID() == pid && !IsSecureEventInputEnabled();
+}
+
+static BOOL sameCopyFocus(pid_t pid, id field) {
+    id latest;
+    return copyFocus(pid, &latest) && (field == latest || [field isEqual:latest]);
+}
+
+static BOOL checkSelectionAccess(void) {
+    if (!selections.count) return NO;
+    NSString *error = permissionFailure();
+    if (!error) return YES;
+    for (NSString *owner in selections) emitMessage(@{@"selection": owner, @"error": error});
+    stopSelection();
+    return NO;
+}
+
+static BOOL postCopy(pid_t pid, NSPasteboard *board, NSInteger original) {
+    CGKeyCode key;
+    if (!commandKey('c', &key)) return NO;
+    CGEventRef down = CGEventCreateKeyboardEvent(NULL, key, true);
+    CGEventRef up = CGEventCreateKeyboardEvent(NULL, key, false);
+    BOOL posted = NO;
+    if (down && up && checkSelectionAccess() && board.changeCount == original) {
+        @synchronized (releaseRequests) {
+            if (!inputClosed && !shortcutHeld() && !IsSecureEventInputEnabled() && foregroundPID() == pid) {
+                for (NSString *owner in selections) {
+                    if ([selectionStops containsObject:owner]) continue;
+                    postCommand(down, up);
+                    posted = YES;
+                    break;
+                }
+            }
+        }
+    }
+    if (down) CFRelease(down);
+    if (up) CFRelease(up);
+    return posted;
+}
+
+// Runs on the same main queue as Paste. Skip its asynchronous settle window
+// and finish this bounded clipboard transaction before servicing another Paste.
+static void copySelection(pid_t pid) {
+    if (pid <= 0 || pid == getppid() || pasteInFlight || IsSecureEventInputEnabled() ||
+        shortcutHeld() || !checkSelectionAccess() || !setAXTimeout(0.1)) return;
+    id field;
+    if (!copyFocus(pid, &field)) return;
+    NSPasteboard *board = NSPasteboard.generalPasteboard;
+    NSInteger original = board.changeCount;
+    NSArray *snapshot = snapshotClipboard(board, YES);
+    if (!snapshot || !sameCopyFocus(pid, field) || !postCopy(pid, board, original)) return;
+
+    NSString *text = nil;
+    NSInteger generation = original;
+    for (unsigned attempt = 0; attempt < 15; attempt++) {
+        usleep(10000);
+        generation = board.changeCount;
+        if (generation == original) continue;
+        // A second change may be the user's own Copy. Leave it untouched.
+        if (generation != original + 1) return;
+        text = [board stringForType:NSPasteboardTypeString];
+        if (text) break;
+    }
+    if (generation == original || board.changeCount != generation) return;
+    if (restoreClipboard(board, generation, snapshot) || !text.length ||
+        !sameCopyFocus(pid, field) || !checkSelectionAccess()) return;
+    for (NSString *owner in selections.allKeys) {
+        @synchronized (releaseRequests) {
+            if (inputClosed || [selectionStops containsObject:owner]) continue;
+        }
+        if ([selections[owner] isEqualToString:text]) continue;
+        selections[owner] = text;
+        emitMessage(@{@"selection": owner, @"text": text});
+    }
+}
+
+static void selectionEvent(NSEvent *event) {
+    switch (event.type) {
+        case NSEventTypeLeftMouseDown:
+            dragPID = shiftPID = 0;
+            break;
+        case NSEventTypeLeftMouseDragged:
+            if (!dragPID) dragPID = foregroundPID();
+            break;
+        case NSEventTypeLeftMouseUp: {
+            pid_t pid = foregroundPID();
+            if (dragPID == pid || event.clickCount == 2) copySelection(pid);
+            dragPID = 0;
+            break;
+        }
+        case NSEventTypeKeyDown:
+            if ((event.modifierFlags & NSEventModifierFlagShift) &&
+                event.keyCode >= kVK_LeftArrow && event.keyCode <= kVK_UpArrow) shiftPID = foregroundPID();
+            break;
+        case NSEventTypeFlagsChanged:
+            if (shiftPID && !(event.modifierFlags & NSEventModifierFlagShift)) {
+                if (shiftPID == foregroundPID()) copySelection(shiftPID);
+                shiftPID = 0;
+            }
+            break;
+        default: break;
+    }
 }
 
 static void pasteText(void) {
@@ -634,7 +408,7 @@ static void pasteText(void) {
     // Clipboard managers that honor this convention can skip temporary text.
     [item setData:[NSData data] forType:@"org.nspasteboard.TransientType"];
     NSInteger original = board.changeCount;
-    NSArray<NSPasteboardItem *> *snapshot = snapshotClipboard(board);
+    NSArray<NSPasteboardItem *> *snapshot = snapshotClipboard(board, NO);
     if (releaseRequested()) {
         finishWrite(authorizationError);
         return;
@@ -653,7 +427,7 @@ static void pasteText(void) {
     if (!error && pid > 0 && !IsSecureEventInputEnabled()) {
         // Staging and Accessibility calls can outlast a keyboard layout change.
         CGKeyCode key;
-        if (pasteKey(&key)) {
+        if (commandKey('v', &key)) {
             down = CGEventCreateKeyboardEvent(NULL, key, true);
             up = CGEventCreateKeyboardEvent(NULL, key, false);
         }
@@ -669,10 +443,7 @@ static void pasteText(void) {
         if (!error && down && up && !IsSecureEventInputEnabled() && foregroundPID() == pid) {
             waitForModifiers = shortcutHeld();
             if (!waitForModifiers) {
-                CGEventSetFlags(down, kCGEventFlagMaskCommand);
-                CGEventSetFlags(up, kCGEventFlagMaskCommand);
-                CGEventPost(kCGSessionEventTap, down);
-                CGEventPost(kCGSessionEventTap, up);
+                postCommand(down, up);
                 posted = YES;
             }
         }
@@ -789,23 +560,24 @@ static void handle(NSDictionary *message) {
     } else if ([action isEqualToString:@"observe-selection"]) {
         if ([selections objectForKey:id] || ![id isKindOfClass:NSString.class]) {
             respond(request, @"A selection observer is already active.");
-        } else if (!AXIsProcessTrusted()) {
-            respond(request, permissionError);
         } else {
-            if (!selections.count) {
-                chromeApplications = [NSMutableDictionary dictionary];
-                chromeActivationUnsupported = [NSMutableSet set];
+            NSString *error = permissionFailure();
+            if (!error && !selectionMonitor) {
+                selectionMonitor = [NSEvent addGlobalMonitorForEventsMatchingMask:
+                    NSEventMaskLeftMouseDown | NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp |
+                    NSEventMaskKeyDown | NSEventMaskFlagsChanged
+                    handler:^(NSEvent *event) { selectionEvent(event); }];
+                if (!selectionMonitor) error = @"Could not monitor selection gestures.";
             }
-            SelectionSubscriber *subscriber = [SelectionSubscriber new];
-            subscriber.warnings = [NSMutableSet set];
-            selections[id] = subscriber;
-            nextSelectionRead = 0;
-            pollSelection();
-            respond(request, nil);
+            if (!error) selections[id] = @"";
+            respond(request, error);
         }
     } else if ([action isEqualToString:@"stop-selection"]) {
         [selections removeObjectForKey:id];
         if (!selections.count) stopSelection();
+        @synchronized (releaseRequests) {
+            [selectionStops removeObject:id];
+        }
         respond(request, nil);
     } else if ([action isEqualToString:@"authorize"]) {
         if ([authorized containsObject:id] || ![id isKindOfClass:NSString.class]) {
@@ -848,6 +620,7 @@ static void readRequests(void (^receive)(NSDictionary *)) {
     selections = [NSMutableDictionary dictionary];
     shortcuts = [NSMutableDictionary dictionary];
     releaseRequests = [NSMutableSet set];
+    selectionStops = [NSMutableSet set];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         char *line = NULL;
         size_t capacity = 0;
@@ -858,9 +631,10 @@ static void readRequests(void (^receive)(NSDictionary *)) {
                 NSDictionary *message = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
                 if (![message isKindOfClass:NSDictionary.class]) continue;
                 NSString *id = message[@"token"];
-                if ([message[@"action"] isEqual:@"release"] && [id isKindOfClass:NSString.class]) {
+                BOOL stop = [message[@"action"] isEqual:@"stop-selection"];
+                if ((stop || [message[@"action"] isEqual:@"release"]) && [id isKindOfClass:NSString.class]) {
                     @synchronized (releaseRequests) {
-                        [releaseRequests addObject:id];
+                        [(stop ? selectionStops : releaseRequests) addObject:id];
                     }
                 }
                 receive(message);
@@ -895,7 +669,7 @@ int main(void) {
                 finishWrite(permissionError);
             }
             insertWhenReleased();
-            pollSelection();
+            checkSelectionAccess();
         });
         dispatch_resume(poll);
         readRequests(^(NSDictionary *message) {
