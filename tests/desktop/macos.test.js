@@ -760,16 +760,20 @@ test('macOS Selected Text keeps a complete page across slow, recovered and slow 
 test('macOS Selected Text verifies the child of a readable page before markers fail', async t => {
   const tool = await compileDispatchFixture(t);
   for (const bundle of ['com.google.Chrome', 'com.apple.Safari']) {
-    for (const [path, previous, child, startWithoutMarkers, focusDelay = 0.1] of [
+    for (const [path, previous, child, startWithoutMarkers, timing] of [
       ['inherited', 'more', { childDirect: 'two' }],
       ['slow direct without prior marker timeout', 'more', { childDirect: 'two', directDelay: 1.5 }, true],
-      ['slow direct and focus without prior marker timeout', 'more', { childDirect: 'two', directDelay: 1.5 }, true, 0.7],
+      ['slow direct and focus without prior marker timeout', 'more',
+        { childDirect: 'two', directDelay: 1.5 }, true, { focusDelay: 0.7 }],
+      ['slow page and direct with fast focus', 'more', { childDirect: 'two', directDelay: 1.9 }, true, { delay: 0.8 }],
+      ['slow page and slower final focus after direct timeout', 'more',
+        { directDelay: 2.5, recheckDelay: 0.2, range: 'two', childRangeDelay: 0.3 }, false, { delay: 0.8 }],
       ['slow direct', undefined, { childDirect: 'two', directDelay: 0.3 }],
       ['range only', undefined, { range: 'two', childRangeDelay: 0.3 }],
       ['attributed range after direct timeout', 'more',
         { directDelay: 2.5, focusDelay: 0.7, range: 'two', childRangeDelay: 0.3, styled: true }],
     ]) {
-      const page = { bundle, webParent: true, marker: 'opaque', text: 'two\nmore', delay: 0.1, focusDelay };
+      const page = { bundle, webParent: true, marker: 'opaque', text: 'two\nmore', delay: 0.1, focusDelay: 0.1, ...timing };
       for (const [sample, initial] of [
         ['missing', {}], ['empty', { childDirect: '' }], ['timed out', { childDirect: 'two', directDelay: 2.5 }],
       ]) {
@@ -816,6 +820,21 @@ test('macOS Selected Text verifies the child of a readable page before markers f
         }
       }
     }
+    await t.test(`${bundle} reserves a known slower recheck while the child stays unavailable`, async t => {
+      const { configure, controller, selections, warnings } = dispatchFixture(t, tool);
+      const provider = { bundle, webParent: true, marker: 'opaque', text: 'two\nmore',
+        delay: 0.8, directDelay: 2.5, focusDelay: 0.1, recheckDelay: 0.2 };
+      await configure({ fieldRole: 'AXStaticText', provider });
+      await controller.start({ selectedText: true, displays: [], graph: {} });
+      assert.equal(await controller.observeSelection(controller.current.id), provider.text);
+      for (let i = 0; i < 4; i++) {
+        const state = await configure({ advance: 1000 });
+        assert.ok(state.pollMs <= 3000, `poll took ${state.pollMs} ms`);
+      }
+      assert.deepEqual(warnings, []);
+      assert.deepEqual(selections.map(update => update.text), [provider.text]);
+      await controller.stop();
+    });
   }
 });
 
