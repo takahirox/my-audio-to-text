@@ -23,18 +23,18 @@ static BOOL switchDuringProtection, switchLayoutAfterStage;
 static pid_t switchAppAfterStage;
 static NSString *axFailure;
 static NSString *fixtureSelection;
-static NSDictionary *provider;
-static NSUInteger markerReads, chromeEnables, chromeDisables;
-static NSUInteger selectionReads, focusReads;
-static float globalAXTimeout, elementAXTimeout;
-static AXUIElementRef timedElement;
+static unsigned copyCountdown;
+static BOOL externalDuringRead, moveDuringCopy, moveDuringSnapshot;
+static float globalAXTimeout;
+static const CGKeyCode layoutCopyKey = kVK_ANSI_Comma;
+static NSUInteger copies, copyUps;
 static BOOL currentHostOnly;
 static CGKeyCode layoutPasteKey = kVK_ANSI_Period;
 static dispatch_semaphore_t resumeFocus;
 static int64_t focusStallMs;
 static NSString *quitReport;
 static dispatch_block_t consumePaste, settlePaste;
-static uint64_t timeMs, consumeAt, settleAt, pollMs;
+static uint64_t timeMs, consumeAt, settleAt;
 static const uint64_t targetReadDelayMs = 150;
 static NSMutableArray<NSString *> *reads;
 static NSMutableArray<NSNumber *> *keyCodes;
@@ -43,7 +43,6 @@ static void emitMessage(NSDictionary *message);
 @interface FixtureWorkspace : NSObject
 @property (readonly) NSRunningApplication *frontmostApplication;
 @property (readonly) pid_t processIdentifier;
-@property (readonly) NSString *bundleIdentifier;
 + (instancetype)sharedWorkspace;
 @end
 
@@ -51,7 +50,6 @@ static void emitMessage(NSDictionary *message);
 + (instancetype)sharedWorkspace { return [self new]; }
 - (NSRunningApplication *)frontmostApplication { return (NSRunningApplication *)self; }
 - (pid_t)processIdentifier { return frontPid; }
-- (NSString *)bundleIdentifier { return provider[@"bundle"]; }
 @end
 
 static void copyText(NSString *text) {
@@ -60,10 +58,66 @@ static void copyText(NSString *text) {
     assert([clipboard setString:text forType:NSPasteboardTypeString]);
 }
 
+// Capture the actual shared monitor callback without observing real input.
+@interface FixtureEvent : NSObject
+@property NSEventType type;
+@property NSInteger clickCount;
+@property NSEventModifierFlags modifierFlags;
+@property unsigned short keyCode;
+@end
+
+static void (^monitor)(FixtureEvent *);
+static NSEventMask monitoredEvents;
+
+@implementation FixtureEvent
++ (id)addGlobalMonitorForEventsMatchingMask:(NSEventMask)mask handler:(void (^)(FixtureEvent *))handler {
+    assert(!monitor);
+    monitoredEvents = mask;
+    monitor = handler;
+    return self;
+}
++ (void)removeMonitor:(id)token {
+    assert(token == self && monitor);
+    monitor = nil;
+}
+@end
+
+static void sendEvent(NSEventType type, NSInteger clicks) {
+    if (!monitor || !(monitoredEvents & NSEventMaskFromType(type))) return;
+    FixtureEvent *event = [FixtureEvent new];
+    event.type = type;
+    event.clickCount = clicks;
+    if (type == NSEventTypeKeyDown) {
+        event.keyCode = kVK_LeftArrow;
+        event.modifierFlags = NSEventModifierFlagShift;
+    }
+    monitor(event);
+}
+
+static void gesture(NSString *name) {
+    if ([name isEqual:@"shiftArrow"]) {
+        sendEvent(NSEventTypeKeyDown, 0);
+        sendEvent(NSEventTypeKeyDown, 0);
+        sendEvent(NSEventTypeFlagsChanged, 0);
+        return;
+    }
+    sendEvent(NSEventTypeLeftMouseDown, 1);
+    if ([name isEqual:@"drag"]) {
+        sendEvent(NSEventTypeLeftMouseDragged, 1);
+        sendEvent(NSEventTypeLeftMouseDragged, 1);
+    }
+    sendEvent(NSEventTypeLeftMouseUp, 1);
+    if ([name isEqual:@"double"]) {
+        sendEvent(NSEventTypeLeftMouseDown, 2);
+        sendEvent(NSEventTypeLeftMouseUp, 2);
+    }
+}
+
 @interface FixturePasteboard : NSObject
 @property (class, readonly) FixturePasteboard *generalPasteboard;
 @property (readonly) NSInteger changeCount;
 @property (readonly) NSArray<NSPasteboardItem *> *pasteboardItems;
+- (NSString *)stringForType:(NSPasteboardType)type;
 - (NSInteger)clearContents;
 - (NSInteger)prepareForNewContentsWithOptions:(NSPasteboardContentsOptions)options;
 - (BOOL)writeObjects:(NSArray<id<NSPasteboardWriting>> *)objects;
@@ -71,8 +125,20 @@ static void copyText(NSString *text) {
 
 @implementation FixturePasteboard
 + (instancetype)generalPasteboard { return [self new]; }
-- (NSInteger)changeCount { return clipboard.changeCount; }
-- (NSArray<NSPasteboardItem *> *)pasteboardItems { return failSnapshot ? nil : clipboard.pasteboardItems; }
+- (NSInteger)changeCount {
+    // The foreground app handles Copy after the first generation check.
+    if (copyCountdown && --copyCountdown == 0) copyText(fixtureSelection);
+    return clipboard.changeCount;
+}
+- (NSArray<NSPasteboardItem *> *)pasteboardItems {
+    if (moveDuringSnapshot) focused = 1;
+    return failSnapshot ? nil : clipboard.pasteboardItems;
+}
+- (NSString *)stringForType:(NSPasteboardType)type {
+    NSString *text = [clipboard stringForType:type];
+    if (externalDuringRead) copyText(@"newer user copy");
+    return text;
+}
 - (NSInteger)clearContents {
     currentHostOnly = NO;
     return [clipboard clearContents];
@@ -95,13 +161,6 @@ static void copyText(NSString *text) {
 }
 @end
 
-static BOOL providerTimedOut(AXUIElementRef element, NSString *key) {
-    float delay = [provider[key] floatValue];
-    float timeout = element == timedElement ? elementAXTimeout : globalAXTimeout;
-    timeMs += MIN(delay, timeout) * 1000;
-    return delay > timeout;
-}
-
 static AXError copyAttribute(AXUIElementRef element, CFStringRef attribute, CFTypeRef *value) {
     NSString *key = (__bridge NSString *)attribute;
     id object = (__bridge id)element;
@@ -110,24 +169,12 @@ static AXError copyAttribute(AXUIElementRef element, CFStringRef attribute, CFTy
     }
     id result = nil;
     if ([key isEqual:@"AXFocusedUIElement"]) {
-        BOOL recheck = object != systemElement && focusReads++ && provider[@"recheckDelay"];
-        if (providerTimedOut(element, recheck ? @"recheckDelay" : @"focusDelay")) return kAXErrorCannotComplete;
         if (missingField || (appFieldNoValue && object != systemElement)) return kAXErrorNoValue;
         if (object == systemElement ? systemField : !noField) result = fields[focused];
-    } else if ([key isEqual:@"AXFocusedWindow"] && provider[@"terminal"]) {
-        result = fields[0];
     } else if ([key isEqual:@"AXRole"] && !noRole) {
-        if (provider[@"webParent"]) result = object == fields[2] ? @"AXWebArea" : (fieldRole ?: @"AXStaticText");
-        else if (provider[@"terminal"]) result = object == fields[2] ? @"AXTextArea" :
-            object == fields[1] ? @"AXScrollArea" : @"AXWindow";
-        else if (button) result = @"AXButton";
+        if (button) result = @"AXButton";
         else result = menu ? @"AXMenuItem" : fieldRole ?: @"AXTextArea";
-    }
-    else if ([key isEqual:@"AXParent"] && provider[@"webParent"] && object != fields[2]) {
-        result = fields[2];
-    }
-    else if ([key isEqual:@"AXChildren"] && provider[@"terminal"]) result = @[object == fields[0] ? fields[1] : fields[2]];
-    else if ([key isEqual:@"AXSubrole"]) {
+    } else if ([key isEqual:@"AXSubrole"]) {
         // Move focus after the post-staging identity and AXFocused reads.
         if (switchDuringProtection && object == fields[0] &&
             [clipboard availableTypeFromArray:@[@"org.nspasteboard.TransientType"]]) {
@@ -136,26 +183,11 @@ static AXError copyAttribute(AXUIElementRef element, CFStringRef attribute, CFTy
         }
         if (protectedField) result = @"AXSecureTextField";
     } else if ([key isEqual:@"AXEnabled"]) result = @(!disabledField);
-    else if ([key isEqual:@"AXFocused"]) result = @(object == fields[focused] ||
-        (provider[@"terminal"] && object == fields[2] && !provider[@"inactive"]));
+    else if ([key isEqual:@"AXFocused"]) result = @(object == fields[focused]);
     else if ([key isEqual:@"AXReadOnly"] && readOnly) result = @YES;
-    else if ([key isEqual:@"AXEditable"]) result = notEditable ? @NO : provider[@"editable"];
+    else if ([key isEqual:@"AXEditable"] && notEditable) result = @NO;
     else if ([key isEqual:@"AXProtectedContent"] && protectedContent) result = @YES;
-    else if ([key isEqual:@"AXSelectedText"]) {
-        selectionReads++;
-        if (providerTimedOut(element, @"directDelay")) return kAXErrorCannotComplete;
-        if (provider[@"noValue"]) return kAXErrorNoValue;
-        if (provider[@"childDirect"] && object != fields[2]) result = provider[@"childDirect"];
-        else if (!button) result = provider ? provider[@"direct"] : fixtureSelection;
-    } else if ([key isEqual:@"AXSelectedTextMarkerRange"] && provider[@"marker"] &&
-               (!provider[@"webParent"] || object == fields[2])) {
-        result = provider[@"marker"];
-    } else if ([key isEqual:@"AXSelectedTextRange"] && provider[@"range"] &&
-               (!provider[@"terminal"] || object == fields[2])) {
-        if (provider[@"moveOnRange"]) focused = 1;
-        CFRange range = CFRangeMake(123, [provider[@"range"] length]);
-        result = CFBridgingRelease(AXValueCreate(kAXValueCFRangeType, &range));
-    }
+    // No AX selection representation is available.
     *value = CFBridgingRetain(result);
     if ([key isEqual:@"AXFocusedUIElement"] && pauseAfterStage && [clipboard availableTypeFromArray:@[@"org.nspasteboard.TransientType"]]) {
         pauseAfterStage = NO;
@@ -172,42 +204,6 @@ static AXError copyAttribute(AXUIElementRef element, CFStringRef attribute, CFTy
     return result ? kAXErrorSuccess : kAXErrorAttributeUnsupported;
 }
 
-static AXError copyParameterized(AXUIElementRef element, CFStringRef attribute, CFTypeRef parameter, CFTypeRef *value) {
-    if ([(__bridge NSString *)attribute isEqual:axFailure]) return kAXErrorCannotComplete;
-    if (CFEqual(attribute, CFSTR("AXStringForTextMarkerRange"))) {
-        assert((__bridge id)parameter == provider[@"marker"]);
-        if (provider[@"webParent"]) assert((__bridge id)element == fields[2]);
-        markerReads++;
-        if (provider[@"unresolved"]) return kAXErrorParameterizedAttributeUnsupported;
-        if (provider[@"moveFocus"]) focused = 1;
-        if (providerTimedOut(element, @"delay")) return kAXErrorCannotComplete;
-        *value = CFBridgingRetain(provider[@"text"]);
-    } else {
-        CFRange range;
-        assert(AXValueGetValue((AXValueRef)parameter, kAXValueCFRangeType, &range));
-        assert(range.location == 123 && range.length == (CFIndex)[provider[@"range"] length]);
-        if (provider[@"terminal"]) assert((__bridge id)element == fields[2]);
-        if (CFEqual(attribute, kAXStringForRangeParameterizedAttribute)) {
-            if (provider[@"styled"]) return kAXErrorParameterizedAttributeUnsupported;
-            *value = CFBridgingRetain(provider[@"range"]);
-        } else {
-            assert(CFEqual(attribute, kAXAttributedStringForRangeParameterizedAttribute));
-            *value = CFBridgingRetain([[NSAttributedString alloc] initWithString:provider[@"range"]]);
-        }
-    }
-    return kAXErrorSuccess;
-}
-
-static AXError setAttribute(AXUIElementRef element, CFStringRef attribute, CFTypeRef value) {
-    assert(CFEqual(attribute, CFSTR("AXEnhancedUserInterface")));
-    if (value == kCFBooleanTrue) {
-        chromeEnables++;
-        if (provider[@"activationUnsupported"]) return kAXErrorAttributeUnsupported;
-        if (providerTimedOut(element, @"activationDelay")) return kAXErrorCannotComplete;
-    } else chromeDisables++;
-    return kAXErrorSuccess;
-}
-
 // Used when running the fixture against the helper before #429.
 static __attribute__((unused)) AXError isAttributeSettable(AXUIElementRef element, CFStringRef attribute, Boolean *settable) {
     assert((__bridge id)element == fields[focused] && CFEqual(attribute, kAXValueAttribute));
@@ -217,27 +213,15 @@ static __attribute__((unused)) AXError isAttributeSettable(AXUIElementRef elemen
 }
 
 static AXError setMessagingTimeout(AXUIElementRef element, float timeout) {
-    if ((__bridge id)element == systemElement) globalAXTimeout = timeout;
-    else {
-        assert(timeout ? !timedElement : element == timedElement);
-        timedElement = timeout ? element : NULL;
-        elementAXTimeout = timeout;
-    }
+    assert((__bridge id)element == systemElement);
+    globalAXTimeout = timeout;
     return kAXErrorSuccess;
 }
 
 static AXError getPid(AXUIElementRef element, pid_t *pid) {
-    assert((__bridge id)element == fields[focused] || (provider && (__bridge id)element == fields[2]) ||
-        (provider[@"terminal"] && (__bridge id)element == fields[1]));
+    assert((__bridge id)element == fields[focused]);
     *pid = systemFieldPID ?: frontPid;
-    if (provider[@"webParent"] && (__bridge id)element == fields[2] && provider[@"parentPID"])
-        *pid = [provider[@"parentPID"] intValue];
     return kAXErrorSuccess;
-}
-
-static AXError createSelectionObserver(pid_t pid, AXObserverCallback callback, AXObserverRef *observer) {
-    (void)pid; (void)callback; (void)observer;
-    return kAXErrorNotificationUnsupported;
 }
 
 static TISInputSourceRef fixtureInputSource(void) {
@@ -256,15 +240,29 @@ static OSStatus translateKey(const UCKeyboardLayout *layout, UInt16 key, UInt16 
     assert(action == kUCKeyActionDisplay && modifiers == cmdKey >> 8);
     CGKeyCode pasteKey;
     memcpy(&pasteKey, layout, sizeof(pasteKey));
-    *length = key == pasteKey;
-    result[0] = 'v';
+    *length = key == pasteKey || key == layoutCopyKey;
+    result[0] = key == layoutCopyKey ? 'c' : 'v';
     return noErr;
 }
 
 static void postKey(CGEventTapLocation tap, CGEventRef event) {
-    assert(tap == kCGSessionEventTap && frontPid > 0 && trusted && canPost && !secureInput && !protectedField &&
-           !disabledField && !readOnly && !notEditable && !modifiers && !menu);
-    [keyCodes addObject:@(CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode))];
+    assert(tap == kCGSessionEventTap && frontPid > 0 && trusted && canPost && !secureInput && !protectedField && !modifiers);
+    CGKeyCode key = CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
+    if (key == layoutCopyKey) {
+        assert(CGEventGetFlags(event) == kCGEventFlagMaskCommand && !protectedContent && !settlePaste);
+        if (CGEventGetType(event) == kCGEventKeyDown) {
+            assert(copies == copyUps);
+            copies++;
+            if (fixtureSelection) copyCountdown = 2;
+            if (moveDuringCopy) focused = 2;
+        } else {
+            copyUps++;
+            assert(CGEventGetType(event) == kCGEventKeyUp && copyUps == copies);
+        }
+        return;
+    }
+    assert(key == layoutPasteKey && !disabledField && !readOnly && !notEditable && !menu);
+    [keyCodes addObject:@(key)];
     // Model a session retaining the posted Command flag while the physical
     // keyboard remains untouched between deliveries.
     postedModifiers = CGEventGetFlags(event);
@@ -320,17 +318,15 @@ static void advanceTime(uint64_t ms) {
     timeMs = end;
 }
 
+#define NSEvent FixtureEvent
 #define NSWorkspace FixtureWorkspace
 #define NSPasteboard FixturePasteboard
 #define AXIsProcessTrusted() (trusted)
 #define AXIsProcessTrustedWithOptions(options) (trusted)
 #define AXUIElementCopyAttributeValue copyAttribute
-#define AXUIElementCopyParameterizedAttributeValue copyParameterized
-#define AXUIElementSetAttributeValue setAttribute
 #define AXUIElementIsAttributeSettable isAttributeSettable
 #define AXUIElementCreateSystemWide() ((__bridge_retained AXUIElementRef)systemElement)
 #define AXUIElementGetPid getPid
-#define AXObserverCreate createSelectionObserver
 #define AXUIElementSetMessagingTimeout setMessagingTimeout
 #define IsSecureEventInputEnabled() (secureInput)
 #define CGPreflightPostEventAccess() (canPost)
@@ -350,7 +346,7 @@ static void advanceTime(uint64_t ms) {
 #undef NSPasteboard
 
 static NSDictionary *fixtureState(void) {
-    assert(!timedElement);
+    assert(copies == copyUps);
     NSMutableArray *items = [NSMutableArray array];
     for (NSPasteboardItem *item in clipboard.pasteboardItems) {
         NSMutableDictionary *formats = [NSMutableDictionary dictionary];
@@ -362,9 +358,8 @@ static NSDictionary *fixtureState(void) {
     }
     return @{@"text": editors[0].string, @"other": editors[1].string, @"external": editors[2].string, @"reads": reads,
              @"keyDowns": @(keyDowns), @"keyUps": @(keyUps), @"keyCodes": keyCodes, @"clipboard": items,
-             @"currentHostOnly": @(currentHostOnly), @"globalAXTimeout": @(globalAXTimeout), @"selectionReads": @(selectionReads),
-             @"pollMs": @(pollMs), @"markerReads": @(markerReads),
-             @"chromeEnables": @(chromeEnables), @"chromeDisables": @(chromeDisables)};
+             @"currentHostOnly": @(currentHostOnly), @"globalAXTimeout": @(globalAXTimeout), @"copies": @(copies),
+             @"monitor": @((BOOL)(monitor != nil))};
 }
 
 static void reportQuit(void) {
@@ -399,8 +394,10 @@ static void handleFixture(NSDictionary *message) {
     if (options[@"button"]) button = [options[@"button"] boolValue];
     if (options[@"noRole"]) noRole = [options[@"noRole"] boolValue];
     if (options[@"axFailure"]) axFailure = options[@"axFailure"];
-    if (options[@"selection"]) fixtureSelection = options[@"selection"];
-    if (options[@"provider"]) provider = options[@"provider"];
+    fixtureSelection = options[@"selection"];
+    moveDuringSnapshot = [options[@"moveDuringSnapshot"] boolValue];
+    moveDuringCopy = [options[@"moveDuringCopy"] boolValue];
+    externalDuringRead = [options[@"externalDuringRead"] boolValue];
     if (options[@"editorEditable"]) editors[0].editable = [options[@"editorEditable"] boolValue];
     if (options[@"fieldRole"]) fieldRole = options[@"fieldRole"];
     if (options[@"protectedContent"]) protectedContent = [options[@"protectedContent"] boolValue];
@@ -420,11 +417,9 @@ static void handleFixture(NSDictionary *message) {
     if (options[@"advance"]) {
         advanceTime([options[@"advance"] unsignedLongLongValue]);
         insertWhenReleased();
-        uint64_t start = timeMs;
-        focusReads = 0;
-        pollSelection();
-        pollMs = timeMs - start;
+        checkSelectionAccess();
     }
+    if (options[@"gesture"]) gesture(options[@"gesture"]);
 
     emitMessage(@{@"request": message[@"request"], @"fixture": fixtureState()});
 }

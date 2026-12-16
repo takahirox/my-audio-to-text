@@ -240,7 +240,7 @@ function dispatchFixture(t, tool) {
     onSelection: (...args) => controller.selection(...args),
     onLost: () => {},
   });
-  const runtime = [], selections = [], warnings = [];
+  const runtime = [], selections = [];
   const controller = new DesktopSession({
     platform: 'darwin',
     target,
@@ -260,7 +260,6 @@ function dispatchFixture(t, tool) {
   lines.on('line', line => {
     const message = JSON.parse(line);
     state = message.fixture ?? state;
-    if (message.warning) warnings.push(message.warning);
     waiting = message.waiting ?? waiting;
     focusReadPaused = message.focusReadPaused ?? focusReadPaused;
   });
@@ -278,512 +277,114 @@ function dispatchFixture(t, tool) {
   };
   // The stdin reader signals the blocked AX call without waiting for main.
   const resumeFocus = () => target.connect().process.stdin.write('{"action":"resume-focus"}\n');
-  return { target, controller, configure, dispatched, start, runtime, selections, warnings, resumeFocus, waiting: () => waiting, focusReadPaused: () => focusReadPaused };
+  return { target, controller, configure, dispatched, start, runtime, selections, resumeFocus, waiting: () => waiting, focusReadPaused: () => focusReadPaused };
 }
 
-test('macOS keeps the last nonempty AX selection across app switches and clears without posting keys', async t => {
+test('macOS Selected Text copies once per gesture without AX selection and retains the last changed text', async t => {
   const { configure, controller, selections } = dispatchFixture(t, await compileDispatchFixture(t));
-  const initial = '  東京🙂\n next  ';
   const plan = { selectedText: true, displays: [], graph: {} };
-  const original = await configure({ selection: initial, readOnly: true, notEditable: true, canPost: false, advance: 500 });
-  assert.equal(original.selectionReads, 0);
+  const initial = '  東京🙂\n next  ';
+  const drag = { gesture: 'drag', selection: initial };
+  assert.equal((await configure(drag)).copies, 0);
   await controller.start(plan);
   const { id } = controller.current;
+  assert.equal(await controller.observeSelection(id), undefined);
+  const idle = await configure({ advance: 5000, gesture: 'click', selection: 'ordinary click' });
+  assert.equal(idle.monitor, true);
+  assert.equal(idle.copies, 0);
+
+  const first = await configure({ ...drag, missingField: true });
+  assert.equal(first.copies, 1);
+  assert.deepEqual(first.clipboard, originalClipboard);
+  assert.equal(first.currentHostOnly, true);
+  assert.equal(await controller.observeSelection(id), initial);
+
+  // No update must never publish the pre-existing clipboard. An empty Copy
+  // still needs restoration, and a repeated selection must stay deduplicated.
+  const unchanged = await configure({ gesture: 'double', missingField: false, readOnly: true, notEditable: true });
+  assert.equal(unchanged.copies, 2);
+  assert.deepEqual(unchanged.clipboard, originalClipboard);
+  const empty = await configure({ gesture: 'drag', selection: '' });
+  assert.equal(empty.copies, 3);
+  assert.deepEqual(empty.clipboard, originalClipboard);
+  await configure({ ...drag, frontPid: 200, noRole: true });
   assert.equal(await controller.observeSelection(id), initial);
   assert.deepEqual(selections.map(update => update.text), [initial]);
 
-  let state = await configure({ frontPid: process.pid, selection: 'own controls', advance: 500 });
-  assert.equal(state.selectionReads, 1);
-  assert.equal(await controller.observeSelection(id), initial);
-  await configure({ frontPid: 200, focused: 1, button: true, selection: '', advance: 500 });
-  assert.equal(await controller.observeSelection(id), initial);
-  assert.equal(selections.length, 1);
-  assert.match(controller.state.selectionWarning, /does not expose/);
-  await configure({ focused: 2, button: false, selection: 'new external text', advance: 500 });
-  assert.deepEqual(selections.map(update => update.text), [initial, 'new external text']);
-  await configure({ selection: '', advance: 500 });
-  assert.equal(await controller.observeSelection(id), 'new external text');
-  await configure({ selection: 'new external text', advance: 500 });
-  state = await configure({ focused: 1, button: true, selection: '', advance: 500 });
-  assert.equal(state.selectionReads, 6);
-  assert.equal(await controller.observeSelection(id), 'new external text');
-  await configure({ focused: 0, button: false, selection: 'text before protected field', advance: 500 });
-  state = await configure({ protected: true, selection: 'secret', advance: 500 });
-  assert.equal(state.selectionReads, 7);
-  assert.deepEqual(selections.map(update => update.text), [initial, 'new external text', 'text before protected field']);
-  state = await configure({ protected: false, secureInput: true, selection: 'private', advance: 500 });
-  assert.equal(state.selectionReads, 7);
-  await configure({ secureInput: false, axFailure: 'AXFocusedUIElement', advance: 500 });
-  assert.equal(await controller.observeSelection(id), 'text before protected field');
-  await configure({ axFailure: '', selection: 'recovered', advance: 1000 });
-  assert.deepEqual(selections.map(update => update.text), [
-    initial, 'new external text', 'text before protected field', 'recovered',
-  ]);
+  assert.equal((await configure({ gesture: 'double', selection: 'second' })).copies, 5);
+  const keyboard = await configure({ gesture: 'shiftArrow', selection: 'third' });
+  assert.equal(keyboard.copies, 6);
+  assert.deepEqual(keyboard.clipboard, originalClipboard);
+  assert.deepEqual(selections.map(update => update.text), [initial, 'second', 'third']);
   await controller.stop();
   controller.selection(id, 'late');
-  state = await configure({ selection: 'after stop', advance: 500 });
-  assert.equal(state.selectionReads, 8);
-  assert.equal(state.keyDowns, 0);
-  assert.deepEqual(state.clipboard, originalClipboard);
-  assert.equal(selections.length, 4);
-
-  await configure({ trusted: false });
-  await controller.start(plan);
-  await assert.rejects(controller.observeSelection(controller.current.id), /Accessibility/);
-  assert.equal(controller.state.phase, 'running');
-  await controller.cancel();
+  const stopped = await configure(drag);
+  assert.equal(stopped.monitor, false);
+  assert.equal(stopped.copies, 6);
+  assert.equal(selections.length, 3);
 });
 
-test('macOS Cancel ends active AX observation and lets a fresh session emit the same selection', async t => {
+test('macOS Selected Text skips unsafe attempts and preserves a newer external copy', async t => {
   const { configure, controller, selections } = dispatchFixture(t, await compileDispatchFixture(t));
-  const plan = { selectedText: true, displays: [], graph: {} };
-  const text = 'selected before Cancel';
-  await configure({ selection: text });
-  await controller.start(plan);
-  const first = controller.current.id;
-  assert.equal(await controller.observeSelection(first), text);
-  assert.equal(selections.length, 1);
-
-  const canceling = controller.cancel();
-  controller.selection(first, 'late during Cancel');
-  await canceling;
-  assert.equal(controller.state.phase, 'idle');
-  assert.equal((await configure({ advance: 500 })).selectionReads, 1);
-  assert.equal(selections.length, 1);
-
-  await controller.start(plan);
-  const second = controller.current.id;
-  assert.notEqual(second, first);
-  assert.equal(await controller.observeSelection(second), text);
-  controller.selection(first, 'late after restart');
-  assert.deepEqual(selections.map(({ id, text }) => [id, text]), [[first, text], [second, text]]);
-  await controller.stop();
-});
-
-test('macOS Selected Text reads exposed Chrome fields and balances successful tree activation', async t => {
-  const { configure, controller, selections } = dispatchFixture(t, await compileDispatchFixture(t));
-  const bundle = 'com.google.Chrome';
-  const direct = '  Chrome café\t東京🙂\n ';
-  await configure({ fieldRole: 'AXTextField', provider: { bundle, direct, activationDelay: 2.5 } });
-  await controller.start({ selectedText: true, displays: [], graph: {} });
-  assert.equal(await controller.observeSelection(controller.current.id), direct);
-  assert.equal((await configure()).chromeEnables, 1);
-
-  const page = { bundle, marker: 'opaque', text: 'page' };
-  await configure({ fieldRole: 'AXWebArea', provider: page, advance: 500 });
-  assert.equal((await configure({ advance: 500 })).chromeEnables, 2);
-  await configure({ frontPid: 200, fieldRole: 'AXTextField',
-    provider: { bundle, activationUnsupported: true, direct: 'field' }, advance: 500 });
-  assert.equal((await configure({ advance: 500 })).chromeEnables, 3);
-  await controller.stop();
-  assert.equal((await configure()).chromeDisables, 1);
-  assert.deepEqual(selections.map(update => update.text), [direct, page.text, 'field']);
-});
-
-test('macOS Selected Text skips an unverified result at the poll deadline and resumes polling', async t => {
-  const { configure, controller, selections, warnings } = dispatchFixture(t, await compileDispatchFixture(t));
-  await configure({ fieldRole: 'AXWebArea', selection: 'previous' });
-  await controller.start({ selectedText: true, displays: [], graph: {} });
-  const current = () => controller.observeSelection(controller.current.id);
-  assert.equal(await current(), 'previous');
-
-  // The marker fits, but its final focus check would take the poll past three seconds.
-  const page = { bundle: 'com.apple.Safari', marker: 'opaque', text: 'unverified',
-    focusDelay: 0.8, delay: 1.5, recheckDelay: 0.9 };
-  const failed = await configure({ provider: page, advance: 500 });
-  assert.equal(failed.markerReads, 1);
-  assert.ok(failed.pollMs <= 3000);
-  assert.match(controller.state.selectionWarning, /timed out/);
-  assert.equal(await current(), 'previous');
-  const recovered = await configure({ provider: { ...page, text: 'first\nsecond', recheckDelay: 0.1 }, advance: 1000 });
-  assert.ok(recovered.pollMs <= 3000);
-  assert.equal(controller.state.selectionWarning, '');
-  assert.equal(await current(), 'first\nsecond');
-  assert.deepEqual(selections.map(update => update.text), ['previous', 'first\nsecond']);
-  assert.equal(warnings.length, 1);
-  await controller.stop();
-});
-
-test('macOS Selected Text distinguishes unchanged and changed children after a slow initial focus lookup', async t => {
-  const { configure, controller, selections } = dispatchFixture(t, await compileDispatchFixture(t));
-  const child = { bundle: 'com.google.Chrome', webParent: true, childDirect: 'more' };
-  await configure({ fieldRole: 'AXStaticText', provider: child });
-  await controller.start({ selectedText: true, displays: [], graph: {} });
-  const current = () => controller.observeSelection(controller.current.id);
-  assert.equal(await current(), 'more');
-  const page = { ...child, marker: 'opaque', text: 'two\nmore', childDirect: '',
-    focusDelay: 0.6, recheckDelay: 0.1, delay: 0.7 };
-  await configure({ provider: page, advance: 500 });
-  assert.equal(await current(), page.text);
-  const sampled = await configure({ provider: { ...page, childDirect: 'two', directDelay: 1.4 }, advance: 500 });
-  assert.ok(sampled.pollMs <= 3000);
-
-  const unavailable = { ...page, delay: 2.5, childDirect: 'two' };
-  const unchanged = await configure({ provider: unavailable, advance: 500 });
-  assert.ok(unchanged.pollMs <= 3000);
-  assert.equal(await current(), page.text);
-  await configure({ provider: { ...unavailable, childDirect: 'more' }, advance: 500 });
-  assert.equal(await current(), 'more');
-  assert.deepEqual(selections.map(update => update.text), ['more', page.text, 'more']);
-  await controller.stop();
-});
-
-test('macOS Selected Text keeps the complete page when a web marker cannot be resolved', async t => {
-  const tool = await compileDispatchFixture(t);
-  for (const bundle of ['com.google.Chrome', 'com.apple.Safari']) {
-    const page = { bundle, webParent: true, marker: 'opaque', text: 'two\nmore', childDirect: 'two' };
-    for (const childDirect of ['two', 'more']) {
-      await t.test(`${bundle} unresolved marker with child "${childDirect}"`, async t => {
-        const { configure, controller, selections } = dispatchFixture(t, tool);
-        await configure({ fieldRole: 'AXStaticText', provider: page });
-        await controller.start({ selectedText: true, displays: [], graph: {} });
-        const { id } = controller.current;
-        const snapshots = [await controller.observeSelection(id)];
-        await configure({ provider: { ...page, unresolved: true, childDirect }, advance: 500 });
-        snapshots.push(await controller.observeSelection(id));
-        const recovered = await configure({ provider: page, advance: 500 });
-        snapshots.push(await controller.observeSelection(id));
-
-        const unchanged = childDirect === page.childDirect;
-        assert.equal(recovered.markerReads, 3);
-        assert.deepEqual(snapshots, [page.text, unchanged ? page.text : childDirect, page.text]);
-        assert.deepEqual(selections.map(update => update.text),
-          unchanged ? [page.text] : [page.text, childDirect, page.text]);
-        await controller.stop();
-      });
-    }
-  }
-});
-
-test('macOS Selected Text rejects a web parent from a different process before reading', async t => {
-  const { configure, controller, selections } = dispatchFixture(t, await compileDispatchFixture(t));
-  const page = { bundle: 'com.google.Chrome', webParent: true, childDirect: 'child', marker: 'opaque', text: 'page' };
-  await configure({ fieldRole: 'AXStaticText', provider: { ...page, parentPID: 200 } });
-  await controller.start({ selectedText: true, displays: [], graph: {} });
-  assert.equal(await controller.observeSelection(controller.current.id), undefined);
-  const blocked = await configure();
-  assert.equal(blocked.selectionReads, 0);
-  assert.equal(blocked.markerReads, 0);
-  await configure({ provider: page, advance: 500 });
-  assert.deepEqual(selections.map(update => update.text), [page.text]);
-  await controller.stop();
-});
-
-test('macOS Selected Text restores system focus timeouts across Paste and selection polls', async t => {
-  const { configure, target } = dispatchFixture(t, await compileDispatchFixture(t));
-  const selections = [];
-  target.onSelection = (id, text) => { if (text) selections.push(text); };
-  await configure({ selection: 'previous', fieldRole: 'AXWebArea', noField: true, systemField: true });
-  await target.request('authorize', 'A');
-  await target.request('observe-selection', 'A');
-  const page = { bundle: 'com.apple.Safari', focusDelay: 0.35, marker: 'opaque',
-    delay: 1.5, text: 'page' };
-  const state = await configure({ provider: page, advance: 1000 });
-  assert.ok(state.pollMs <= 3000);
-  assert.equal(state.globalAXTimeout, 2);
-  assert.deepEqual(selections, ['previous', 'page']);
-  await target.request('insert', 'A', 'skip');
-  const skipped = await configure();
-  assert.equal(skipped.globalAXTimeout, 0.25);
-  assert.equal(skipped.keyDowns, 0);
-  assert.deepEqual(skipped.clipboard, originalClipboard);
-  const recovered = await configure({ provider: { ...page, text: 'complete' }, advance: 1000 });
-  assert.equal(recovered.globalAXTimeout, 2);
-  assert.deepEqual(selections, ['previous', 'page', 'complete']);
-  await target.request('stop-selection', 'A');
-  await target.request('release', 'A');
-});
-
-test('macOS Selected Text falls back across AX providers after optional query failures', async t => {
-  const tool = await compileDispatchFixture(t);
-  const text = '  café 東京🙂\n\tsecond line  \n';
-  const chrome = 'com.google.Chrome';
-  const terminal = 'com.apple.Terminal';
-  const page = { webParent: true, marker: 'opaque', text };
-  for (const [name, fieldRole, provider, axFailure] of [
-    ['Chrome field', 'AXTextField', { bundle: chrome, range: text }, 'AXSelectedText'],
-    ['Terminal area', 'AXTextArea', { bundle: terminal, range: text }, 'AXSelectedText'],
-    ['Terminal window', 'AXWindow', { bundle: terminal, terminal: true, range: text, styled: true }, 'AXSelectedText'],
-    ['Terminal attributed range', 'AXTextArea', { bundle: terminal, range: text }, 'AXStringForRange'],
-    ['Chrome page', 'AXStaticText', { bundle: chrome, ...page }, 'AXSelectedTextRange'],
-    ['Safari page', 'AXStaticText', { bundle: 'com.apple.Safari', ...page }, 'AXSelectedTextRange'],
-    ['TextEdit', 'AXTextArea', { bundle: 'com.apple.TextEdit', range: text }, 'AXSelectedText'],
-  ]) {
-    await t.test(name, async t => {
-      const { configure, controller, selections, warnings } = dispatchFixture(t, tool);
-      await configure({ selection: 'previous' });
-      await controller.start({ selectedText: true, displays: [], graph: {} });
-      const { id } = controller.current;
-      assert.equal(await controller.observeSelection(id), 'previous');
-      const state = await configure({ fieldRole, provider, axFailure, advance: 500 });
-      assert.equal(state.markerReads, provider.webParent ? 1 : 0);
-      assert.equal(await controller.observeSelection(id), text);
-      assert.deepEqual(selections.map(update => update.text), ['previous', text]);
-      assert.deepEqual(warnings, []);
-      await controller.stop();
-    });
-  }
-});
-
-test('macOS Selected Text discards a Terminal range if focus moves during the read', async t => {
-  const { configure, controller, selections, warnings } = dispatchFixture(t, await compileDispatchFixture(t));
-  const terminal = { bundle: 'com.apple.Terminal', terminal: true, range: 'previous' };
-  await configure({ fieldRole: 'AXWindow', provider: terminal });
-  await controller.start({ selectedText: true, displays: [], graph: {} });
-  const { id } = controller.current;
-  assert.equal(await controller.observeSelection(id), terminal.range);
-  await configure({ provider: { ...terminal, range: 'stale', moveOnRange: true }, advance: 500 });
-  assert.equal(await controller.observeSelection(id), terminal.range);
-  assert.deepEqual(warnings, []);
-  assert.deepEqual(selections.map(update => update.text), [terminal.range]);
-  await controller.stop();
-});
-
-test('macOS Selected Text preserves web selections across unsupported AX reads', async t => {
-  const tool = await compileDispatchFixture(t);
-  for (const bundle of ['com.google.Chrome', 'com.apple.Safari']) {
-    const page = { bundle, webParent: true };
-    await t.test(`${bundle} keeps a child clear when the web area has no selection API`, async t => {
-      const { configure, controller, selections, warnings } = dispatchFixture(t, tool);
-      const provider = { ...page, childDirect: 'selected' };
-      await configure({ fieldRole: 'AXStaticText', provider });
-      await controller.start({ selectedText: true, displays: [], graph: {} });
-      const { id } = controller.current;
-      assert.equal(await controller.observeSelection(id), provider.childDirect);
-      await configure({ provider: { ...provider, childDirect: '' }, advance: 500 });
-      assert.equal(await controller.observeSelection(id), provider.childDirect);
-      assert.deepEqual(warnings, []);
-      await configure({ provider, advance: 500 });
-      assert.deepEqual(selections.map(update => update.text), [provider.childDirect]);
-      await configure({ fieldRole: 'AXButton', provider: { bundle }, advance: 500 });
-      await configure({ advance: 500 });
-      assert.match(controller.state.selectionWarning, /does not expose/);
-      assert.equal(warnings.length, 1);
-      await controller.stop();
-    });
-  }
-});
-
-test('macOS Selected Text validates focus and field boundaries after a descendant timeout', async t => {
-  const { configure, controller, selections, warnings } = dispatchFixture(t, await compileDispatchFixture(t));
-  await configure({ selection: 'previous' });
   await controller.start({ selectedText: true, displays: [], graph: {} });
   const { id } = controller.current;
   await controller.observeSelection(id);
-  const page = { webParent: true, marker: 'opaque', text: 'page' };
-  const stale = await configure({ axFailure: 'AXSelectedTextRange', provider: { ...page, moveFocus: true }, advance: 500 });
-  assert.equal(stale.markerReads, 1);
-  assert.deepEqual(warnings, []);
-  await configure({ focused: 0, provider: page, protectedContent: true, advance: 1000 });
-  await configure({ protectedContent: false, protected: true, advance: 1000 });
-  await configure({ protected: false, fieldRole: 'AXTextField', advance: 1000 });
-  assert.match(controller.state.selectionWarning, /timed out/);
-  await configure({ fieldRole: 'AXTextArea', advance: 1000 });
-  await configure({ fieldRole: 'AXGroup', provider: { ...page, editable: true }, advance: 1000 });
-  await configure({ provider: page, axFailure: 'AXEditable', advance: 1000 });
-  const blocked = await configure({ axFailure: 'AXProtectedContent', advance: 1000 });
-  assert.equal(blocked.markerReads, 1);
-  assert.equal(warnings.length, 1);
-  assert.equal(await controller.observeSelection(id), 'previous');
-  await configure({ axFailure: 'AXSelectedTextRange', advance: 1000 });
-  assert.equal(controller.state.selectionWarning, '');
-  assert.deepEqual(selections.map(update => update.text), ['previous', page.text]);
-  await controller.stop();
-});
-
-test('macOS Selected Text treats AX no value as a clear and reserves unsupported warnings for each observer', async t => {
-  const { configure, controller, selections, warnings, target } = dispatchFixture(t, await compileDispatchFixture(t));
-  const editor = { bundle: 'com.apple.TextEdit', direct: 'previous' };
-  await configure({ fieldRole: 'AXTextArea', provider: editor });
-  await controller.start({ selectedText: true, displays: [], graph: {} });
-  const { id } = controller.current;
-  assert.equal(await controller.observeSelection(id), editor.direct);
-  await configure({ provider: { ...editor, noValue: true }, advance: 500 });
-  assert.equal(await controller.observeSelection(id), editor.direct);
-  assert.deepEqual(warnings, []);
-  await configure({ provider: { direct: 'recovered' }, advance: 500 });
-  await configure({ fieldRole: 'AXButton', provider: {}, advance: 500 });
-  await configure({ advance: 500 });
-  assert.match(controller.state.selectionWarning, /does not expose/);
-  assert.equal(warnings.length, 1);
-  const peerWarnings = [];
-  const onSelection = target.onSelection;
-  target.onSelection = (owner, text, error, warning) => {
-    if (owner === 'peer') peerWarnings.push(warning);
-    else onSelection(owner, text, error, warning);
-  };
-  await target.request('observe-selection', 'peer');
-  await configure({ advance: 500 });
-  assert.deepEqual(peerWarnings, [controller.state.selectionWarning]);
-  assert.equal(warnings.length, 2);
-  await target.request('stop-selection', 'peer');
-  await configure({ fieldRole: 'AXTextArea', provider: { noValue: true }, advance: 500 });
-  assert.equal(controller.state.selectionWarning, '');
+  const drag = { gesture: 'drag', selection: 'skip' };
+  for (const option of ['secureInput', 'protected', 'protectedContent', 'modifiers', 'failSnapshot']) {
+    assert.equal((await configure({ ...drag, [option]: true })).copies, 0, option);
+    await configure({ [option]: false });
+  }
+  await configure({ ...drag, frontPid: process.pid });
+  await configure({ ...drag, frontPid: 200, noField: true, systemField: true, systemFieldPID: 300 });
+  await configure({ ...drag, noField: false });
+  await configure({ ...drag, systemFieldPID: 0, axFailure: 'AXSubrole' });
+  const moved = await configure({ ...drag, axFailure: '', moveDuringSnapshot: true });
+  assert.equal(moved.copies, 0);
+  const stale = await configure({ ...drag, moveDuringCopy: true });
+  assert.equal(stale.copies, 1);
+  assert.deepEqual(stale.clipboard, originalClipboard);
+  const user = await configure({ ...drag, externalDuringRead: true });
+  assert.equal(user.copies, 2);
+  assert.deepEqual(user.clipboard, [{ [plainText]: 'newer user copy' }]);
+  assert.deepEqual(selections, []);
+  const recovered = await configure({ gesture: 'double', selection: 'recovered' });
+  assert.equal(recovered.copies, 3);
+  assert.deepEqual(recovered.clipboard, user.clipboard);
   assert.equal(await controller.observeSelection(id), 'recovered');
-  assert.deepEqual(selections.map(update => update.text), ['previous', 'recovered']);
   await controller.stop();
 });
 
-test('macOS Selected Text checks conventional selections for empty web markers and retains the last text', async t => {
+test('macOS Selected Text requires permission, detaches on Cancel and can emit the same text on restart', async t => {
   const { configure, controller, selections } = dispatchFixture(t, await compileDispatchFixture(t));
-  const empty = { marker: 'opaque', text: '' };
-  const direct = '  direct 東京🙂\n';
-  const range = '  range café\n';
-  const styled = '  styled café\n';
-  await configure({ fieldRole: 'AXWebArea', provider: empty });
-  await controller.start({ selectedText: true, displays: [], graph: {} });
-  const { id } = controller.current;
-  assert.equal(await controller.observeSelection(id), undefined);
-  await configure({ provider: { ...empty, direct, range }, advance: 500 });
-  await configure({ provider: { ...empty, direct: '', range }, advance: 500 });
-  await configure({ provider: { ...empty, direct: '', range: '' }, advance: 500 });
-  assert.equal(await controller.observeSelection(id), range);
-  await configure({ provider: { ...empty, range: styled, styled: true }, advance: 500 });
-  await configure({ provider: empty, axFailure: 'AXSelectedTextRange', advance: 500 });
-  assert.match(controller.state.selectionWarning, /timed out/);
-  await configure({ axFailure: '', advance: 1000 });
-  assert.equal(controller.state.selectionWarning, '');
-  assert.equal(await controller.observeSelection(id), styled);
-  assert.deepEqual(selections.map(update => update.text), [direct, range, styled]);
-  await controller.stop();
-});
-
-test('macOS Selected Text prefers complete web markers over partial descendants but keeps field selections', async t => {
-  const { configure, controller, selections } = dispatchFixture(t, await compileDispatchFixture(t));
-  const page = { bundle: 'com.google.Chrome', webParent: true, marker: 'opaque',
-    childDirect: 'first line', text: 'first line\n  second line 東京🙂 ' };
-  await configure({ provider: page });
-  await controller.start({ selectedText: true, displays: [], graph: {} });
-  assert.equal(await controller.observeSelection(controller.current.id), page.text);
-  await configure({ provider: { ...page, text: '' }, advance: 500 });
-  const field = '  café 東京🙂\t ';
-  const multiline = '  first café\n\t東京🙂 second  \n';
-  await configure({ fieldRole: 'AXTextField', provider: { ...page, childDirect: field }, advance: 500 });
-  await configure({ provider: { ...page, noValue: true }, advance: 500 });
-  assert.equal(await controller.observeSelection(controller.current.id), field);
-  await configure({ focused: 1, fieldRole: 'AXTextArea', provider: { ...page, childDirect: '' }, advance: 500 });
-  assert.equal(await controller.observeSelection(controller.current.id), field);
-  await configure({ provider: { ...page, noValue: true, range: multiline }, advance: 500 });
-  await configure({ frontPid: 200, provider: { direct: '' }, advance: 500 });
-  assert.equal(await controller.observeSelection(controller.current.id), multiline);
-  await configure({ frontPid: 100, provider: { ...page, childDirect: multiline }, advance: 500 });
-  await configure({ fieldRole: 'AXGroup', provider: { ...page, editable: true, childDirect: 'editor' }, advance: 500 });
-  const state = await configure({ provider: { ...page, editable: true, noValue: true }, advance: 500 });
-  assert.equal(await controller.observeSelection(controller.current.id), 'editor');
-  assert.equal(state.markerReads, 2);
-  assert.deepEqual(selections.map(update => update.text), [page.text, page.childDirect, field, multiline, 'editor']);
-  await controller.stop();
-});
-
-test('macOS Selected Text discards stale reads without consuming the unsupported provider warning', async t => {
-  const { configure, controller, selections, warnings } = dispatchFixture(t, await compileDispatchFixture(t));
-  await configure({ selection: 'previous' });
-  await controller.start({ selectedText: true, displays: [], graph: {} });
-  const { id } = controller.current;
-  assert.equal(await controller.observeSelection(id), 'previous');
-  const page = { webParent: true, marker: 'opaque', text: 'stale', moveFocus: true };
-  await configure({ provider: page, advance: 500 });
-  assert.deepEqual(warnings, []);
-  assert.equal(await controller.observeSelection(id), 'previous');
-  await configure({ provider: { direct: 'current' }, advance: 500 });
-  await configure({ provider: {}, advance: 500 });
-  await configure({ advance: 500 });
-  assert.deepEqual(selections.map(update => update.text), ['previous', 'current']);
-  assert.match(controller.state.selectionWarning, /does not expose/);
-  assert.equal(warnings.length, 1);
-  await controller.stop();
-});
-
-test('macOS Selected Text discards a stale range timeout without consuming the first real timeout warning', async t => {
-  const { configure, controller, selections, warnings } = dispatchFixture(t, await compileDispatchFixture(t));
-  await configure({ fieldRole: 'AXWebArea', provider: { direct: 'previous' } });
-  await controller.start({ selectedText: true, displays: [], graph: {} });
-  const { id } = controller.current;
-  assert.equal(await controller.observeSelection(id), 'previous');
-
-  const empty = { marker: 'opaque', text: '' };
-  const state = await configure({ provider: { ...empty, moveFocus: true }, axFailure: 'AXSelectedTextRange', advance: 500 });
-  assert.equal(state.markerReads, 1);
-  assert.deepEqual(warnings, []);
-  assert.equal(await controller.observeSelection(id), 'previous');
-  await configure({ provider: { direct: 'current' }, axFailure: '', advance: 500 });
-  assert.equal(await controller.observeSelection(id), 'current');
-  await configure({ provider: empty, axFailure: 'AXSelectedTextRange', advance: 500 });
-  await configure({ advance: 1000 });
-  assert.equal(warnings.length, 1);
-  assert.match(controller.state.selectionWarning, /timed out/);
-  assert.equal(await controller.observeSelection(id), 'current');
-  await configure({ provider: { direct: 'recovered' }, axFailure: '', advance: 1000 });
-  assert.equal(controller.state.selectionWarning, '');
-  assert.deepEqual(selections.map(update => update.text), ['previous', 'current', 'recovered']);
-  await controller.stop();
-});
-
-test('macOS Selected Text resolves web markers and resumes after an AX timeout without clearing', async t => {
-  const { configure, controller, selections, warnings } = dispatchFixture(t, await compileDispatchFixture(t));
   const plan = { selectedText: true, displays: [], graph: {} };
-  const text = '  English café 東京🙂\n next line  ';
-  const chrome = { bundle: 'com.google.Chrome', webParent: true, direct: '', marker: 'opaque', text };
-  await configure({ provider: chrome });
+  for (const [option, error] of [['canPost', /post keyboard events/], ['trusted', /Accessibility/]]) {
+    await configure({ [option]: false });
+    await controller.start(plan);
+    await assert.rejects(controller.observeSelection(controller.current.id), error);
+    assert.equal(controller.state.phase, 'running');
+    assert.equal((await configure({ [option]: true })).monitor, false);
+    await controller.cancel();
+  }
+  const drag = { gesture: 'drag', selection: 'same' };
   await controller.start(plan);
-  const { id } = controller.current;
-  assert.equal(await controller.observeSelection(id), text);
-  let state = await configure({ advance: 500 });
-  assert.equal(state.markerReads, 2);
-  assert.equal(state.chromeEnables, 1);
-  assert.deepEqual(selections.map(update => update.text), [text]);
-
-  const slow = { ...chrome, delay: 2.5, text: 'after timeout' };
-  state = await configure({ provider: slow, advance: 500 });
-  assert.ok(state.pollMs <= 3000);
-  assert.match(controller.state.selectionWarning, /timed out/);
-  assert.equal(await controller.observeSelection(id), text);
-  state = await configure({ advance: 400 });
-  assert.equal(state.markerReads, 3);
-  state = await configure({ provider: { ...slow, delay: 0 }, advance: 400 });
-  assert.equal(state.markerReads, 4);
-  assert.equal(controller.state.selectionWarning, '');
-  assert.equal(await controller.observeSelection(id), slow.text);
-
-  await configure({ frontPid: 200, axFailure: 'AXFocusedUIElement', advance: 500 });
-  await configure({ advance: 1000 });
-  assert.equal(warnings.length, 1);
-  await configure({ axFailure: '', provider: { ...chrome, unresolved: true }, advance: 1000 });
-  await configure({ advance: 500 });
-  assert.match(controller.state.selectionWarning, /does not expose/);
-  assert.equal(warnings.length, 2);
-  assert.deepEqual(selections.map(update => update.text), [text, slow.text]);
-  assert.equal(controller.state.phase, 'running');
-  await configure({ provider: { ...chrome, moveFocus: true, text: 'stale' }, advance: 500 });
-  await configure({ focused: 0, fieldRole: 'AXTextField', provider: { bundle: chrome.bundle, direct: slow.text }, advance: 500 });
-  assert.equal(controller.state.selectionWarning, '');
-  assert.equal(selections.length, 2);
-  await configure({ provider: { bundle: chrome.bundle, direct: 'field' }, advance: 500 });
-  await configure({ fieldRole: 'AXWebArea', provider: { bundle: 'com.apple.Safari', noValue: true,
-    marker: 'webkit', text: 'Safari\n' + text }, advance: 500 });
-  const terminal = { bundle: 'com.apple.Terminal', terminal: true, noValue: true, range: 'Terminal\n' + text };
-  await configure({ provider: { ...terminal, inactive: true, range: 'background' }, advance: 500 });
-  await configure({ provider: terminal, advance: 500 });
-  await configure({ missingField: true, provider: { ...terminal, styled: true, range: text }, advance: 500 });
-  await configure({ missingField: false, provider: { ...terminal, range: '' }, advance: 500 });
-  const before = await configure();
-  state = await configure({ protectedContent: true, provider: chrome, advance: 500 });
-  assert.equal(state.markerReads, before.markerReads);
-  assert.equal(await controller.observeSelection(id), text);
-  assert.deepEqual(selections.map(update => update.text), [text, slow.text, 'field', 'Safari\n' + text, terminal.range, text]);
+  const first = controller.current.id;
+  await controller.observeSelection(first);
+  await configure(drag);
+  const canceling = controller.cancel();
+  controller.selection(first, 'late during Cancel');
+  await canceling;
+  assert.equal((await configure(drag)).copies, 1);
+  await controller.start(plan);
+  const second = controller.current.id;
+  await controller.observeSelection(second);
+  controller.selection(first, 'late after restart');
+  await configure(drag);
+  assert.deepEqual(selections.map(({ id, text }) => [id, text]), [[first, 'same'], [second, 'same']]);
+  const revoked = await configure({ ...drag, trusted: false, advance: 500 });
+  assert.equal(revoked.monitor, false);
+  assert.equal(revoked.copies, 2);
+  await assert.rejects(controller.observeSelection(second), /Accessibility/);
   await controller.stop();
-  state = await configure();
-  assert.equal(state.chromeEnables, state.chromeDisables);
-  assert.equal(state.keyDowns, 0);
-  assert.deepEqual(state.clipboard, originalClipboard);
-
-  await configure({ protectedContent: false, axFailure: 'AXFocusedUIElement' });
-  await controller.start(plan);
-  assert.equal(await controller.observeSelection(controller.current.id), undefined);
-  assert.match(controller.state.selectionWarning, /timed out/);
-  assert.equal(warnings.length, 3);
-  await controller.cancel();
-  assert.equal(controller.state.selectionWarning, '');
 });
 
 test('macOS clipboard paste', async t => {
@@ -1744,12 +1345,13 @@ test('macOS concurrent authorizations serialize Paste through cleanup and releas
   const { target, configure, dispatched } = dispatchFixture(t, await compileDispatchFixture(t));
   const selections = [];
   target.onSelection = (id, text) => selections.push([id, text]);
-  await configure({ selection: 'first', frontPid: 200 });
+  await configure({ frontPid: 200 });
   for (const id of ['A', 'B']) {
     await target.request('authorize', id);
     await target.request('observe-selection', id);
   }
-  assert.deepEqual(selections, [['A', 'first'], ['B', 'first']]);
+  assert.equal((await configure({ gesture: 'drag', selection: 'first' })).copies, 1);
+  assert.deepEqual(selections.sort(), [['A', 'first'], ['B', 'first']]);
   const first = target.request('insert', 'A', 'A1');
   const second = target.request('insert', 'B', 'B1');
   const canceled = assert.rejects(target.request('insert', 'A', 'A2'), /no longer authorized/);
@@ -1758,16 +1360,18 @@ test('macOS concurrent authorizations serialize Paste through cleanup and releas
   await target.request('release', 'A');
   await target.request('stop-selection', 'A');
   await canceled;
-  const waiting = await configure({ advance: 200 });
+  const waiting = await configure({ advance: 200, gesture: 'double', selection: 'during paste' });
+  assert.equal(waiting.copies, 1);
   assert.equal(waiting.keyDowns, 1);
   assert.deepEqual(waiting.reads, ['A1']);
   assert.deepEqual((await configure({ advance: 50 })).clipboard, originalClipboard);
   await first;
   await dispatched(2);
-  await configure({ selection: 'new', advance: 500 });
+  await configure({ advance: 500 });
   await second;
   await dispatched(3);
-  const done = await configure({ advance: 500 });
+  const done = await configure({ advance: 500, gesture: 'double', selection: 'new' });
+  assert.equal(done.copies, 2);
   await third;
   assert.deepEqual(done.clipboard, originalClipboard);
   assert.deepEqual(done.reads, ['A1', 'B1', 'B2']);
