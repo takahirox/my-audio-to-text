@@ -235,10 +235,15 @@ export class DesktopSession {
     }
   }
 
-  floatingDisplay(id, nodeId, text) {
+  floatingDisplay(id, nodeId, text, size = {}) {
     const session = this.current;
     if (!session?.admitted || session.id !== id || this.state.phase === 'stopping'
-        || typeof text !== 'string' || !session.plan.graph.nodes.some(node => node.id === nodeId && node.type === 'FloatingDisplay')) return;
-    this.onFloatingDisplay({ sessionId: id, nodeId, text });
+        || !session.plan.graph.nodes.some(node => node.id === nodeId && node.type === 'FloatingDisplay')) return;
+    const update = { sessionId: id, nodeId, text };
+    if (Number.isFinite(size?.width)) update.width = size.width;
+    if (Number.isFinite(size?.height)) update.height = size.height;
+    if (typeof text === 'string' || (text === undefined && (update.width !== undefined || update.height !== undefined))) {
+      this.onFloatingDisplay(update);
+    }
   }
 }

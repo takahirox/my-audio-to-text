@@ -970,6 +970,12 @@ test('Floating Display shows two independent page panels and clears them while f
     literal.settings.value = other;
     entry.graph.nodes.push(graphNode('FloatingDisplay', 'preview'), literal, graphNode('FloatingDisplay', 'other'));
     entry.graph.edges.push(edge('asr', 'provisional', 'preview', 'text'), edge('literal', 'value', 'other', 'text'));
+    for (const [port, value] of [['width', 210], ['height', 84]]) {
+      const dimension = graphNode('Number', port);
+      dimension.settings.value = value;
+      entry.graph.nodes.push(dimension);
+      entry.graph.edges.push(edge(port, 'value', 'other', port));
+    }
     await new GraphLibrary(localStorage).save(id, entry.revision, entry.graph);
   }, { id: t.graphId, other });
   await enable(t);
@@ -992,6 +998,7 @@ test('Floating Display shows two independent page panels and clears them while f
     await expect.poll(async () => (await panels()).map(panel => fitsViewport(panel, smaller))).toEqual([true, true]);
     const [b, a] = await panels();
     expect([b.id, a.id]).toEqual(initialIds);
+    expect(b.box).toMatchObject({ width: 210, height: 84 });
     const micBefore = await inspectControl(t);
     expect(intersects(a.box, b.box)).toBe(false);
     expect(intersects(a.box, micBefore.button)).toBe(false);
@@ -1022,7 +1029,18 @@ test('Floating Display shows two independent page panels and clears them while f
     const text = '<b>東京🙂</b> '.repeat(55).trim();
     await emit('fixture-partial', 0, text);
     const byId = async id => (await panels()).find(panel => panel.id === id);
-    await expect.poll(() => byId(a.id)).toMatchObject({ text, visible: true, elements: 0, box: movedA });
+    await expect.poll(() => byId(a.id)).toMatchObject({ text, visible: true, elements: 0, scrollable: true });
+    const grown = await byId(a.id);
+    expect(grown.box.height).toBeGreaterThan(movedA.height);
+    expect(fitsViewport(grown, smaller)).toBe(true);
+
+    await dragDisplay(t.website, grown.box, -45, -80, 'end');
+    const resized = { ...grown.box, width: grown.box.width - 45, height: grown.box.height - 80 };
+    expect((await byId(a.id)).box).toEqual(resized);
+    await t.website.mouse.click(resized.x + resized.width - 14, resized.y + 12);
+    await expect.poll(visibleText).toEqual([other]);
+    await emit('fixture-partial', 0, 'reopened');
+    await expect.poll(() => byId(a.id)).toMatchObject({ text: 'reopened', visible: true, box: resized });
     expect(await byId(b.id)).toMatchObject({ text: other, box: movedB });
     await expect(field).toBeFocused();
     await expect(field).toHaveValue('before after');
@@ -1042,7 +1060,7 @@ test('Floating Display shows two independent page panels and clears them while f
     await expect.poll(() => byId(b.id)).toMatchObject({ text: other, visible: true, box: movedB });
     await emit('fixture-partial', 1, other);
     await expect.poll(visibleText).toEqual([other, other]);
-    expect(await byId(a.id)).toMatchObject({ box: movedA });
+    expect(await byId(a.id)).toMatchObject({ box: resized });
     expect(await byId(b.id)).toMatchObject({ box: movedB });
     await stop(t); await idle(t);
     expect(await panels()).toEqual([]);
@@ -1050,6 +1068,8 @@ test('Floating Display shows two independent page panels and clears them while f
     await start(t, '#second'); await recording(t);
     await expect.poll(visibleText).toEqual([other]);
     expect((await panels())[0].box).toEqual(b.box);
+    await dragDisplay(t.website, b.box, -40, -30, 'start');
+    expect((await panels())[0].box).toEqual({ x: b.box.x - 40, y: b.box.y - 30, width: 250, height: 114 });
     await toolbarVoice(t, false); await idle(t);
     await expect(widget(t.website)).toHaveCount(0);
     expect(await panels()).toEqual([]);
@@ -1167,7 +1187,8 @@ for (const viewport of [{ width: 320, height: 240 }, { width: 620, height: 800 }
       graph.nodes.push(literal, display);
       graph.edges.push(edge(literal.id, 'value', display.id, 'text'));
     }
-    const next = await new GraphLibrary(localStorage).create({ name: 'Floating preview', graph }, readLibrary(localStorage).revision);
+    const name = 'Translate Japanese to English with a live preview of the original transcript and the translated text side by side';
+    const next = await new GraphLibrary(localStorage).create({ name, graph }, readLibrary(localStorage).revision);
     return next.graphs.at(-1).id;
   }, [text, other]);
   const live = await t.context.newPage();
@@ -1190,7 +1211,37 @@ for (const viewport of [{ width: 320, height: 240 }, { width: 620, height: 800 }
     expect(panel.box.y + panel.box.height).toBeLessThanOrEqual(viewport.height);
     expect(intersects(panel.box, controls)).toBe(false);
   }
-  if (viewport.width === 620) {
+  if (viewport.width === 320) {
+    expect(await live.locator('#live-graph-name').evaluate(title =>
+      title.clientHeight > parseFloat(getComputedStyle(title).lineHeight) * 1.5)).toBe(true);
+    for (const panel of [first, second]) expect(panel.textHeight).toBeGreaterThanOrEqual(20);
+    for (const height of [321, 330, 360]) {
+      const size = { ...viewport, height };
+      await live.setViewportSize(size);
+      await expect(stop).toBeInViewport();
+      const heading = await live.locator('.recording-heading').boundingBox();
+      await expect(async () => {
+        const resized = await panels();
+        expect(resized).toHaveLength(2);
+        expect(intersects(resized[0].box, resized[1].box)).toBe(false);
+        for (const panel of resized) {
+          expect(fitsViewport(panel, size)).toBe(true);
+          expect(panel.box.y).toBeGreaterThanOrEqual(heading.y + heading.height);
+          expect(panel.textHeight).toBeGreaterThanOrEqual(20);
+        }
+      }).toPass({ timeout: 2000 });
+    }
+    const long = (await panels()).find(panel => panel.text === text);
+    expect(long.scrollable).toBe(true);
+    const { x, y, width, height } = long.box;
+    await live.mouse.move(x + width / 2, y + height - 18);
+    await live.mouse.wheel(0, 80);
+    await expect.poll(async () => (await panels()).find(panel => panel.id === long.id).scrollTop).toBeGreaterThan(0);
+    await live.mouse.click(x + width - 14, y + 12);
+    await expect.poll(async () => (await panels()).filter(panel => panel.visible).map(panel => panel.text)).toEqual([other]);
+    await expect(status).toHaveText('Running');
+    await expect(stop).toBeInViewport();
+  } else {
     const smaller = { width: 500, height: 620 };
     await live.setViewportSize(smaller);
     await expect.poll(async () => (await panels()).map(panel => fitsViewport(panel, smaller))).toEqual([true, true]);
@@ -1208,8 +1259,13 @@ for (const viewport of [{ width: 320, height: 240 }, { width: 620, height: 800 }
     expect(untouched).toEqual(resizedSecond);
 
     await live.setViewportSize({ ...smaller, height: 660 });
-    await expect.poll(async () => (await panels())[1].box.y).toBeGreaterThan(untouched.box.y);
-    expect((await panels())[0]).toEqual(moved);
+    // Long text uses the new space while a dragged short panel stays in place.
+    const long = [moved, untouched].find(panel => panel.text === text);
+    await expect.poll(async () => (await panels()).find(panel => panel.id === long.id).box.height)
+      .toBeGreaterThan(long.box.height);
+    const short = (await panels()).find(panel => panel.text === other);
+    if (moved.text === other) expect(short).toEqual(moved);
+    else expect(short.box.y).toBeGreaterThan(untouched.box.y);
   }
   await stop.click({ timeout: 2000 });
   await expect(status).toHaveText('Completed');

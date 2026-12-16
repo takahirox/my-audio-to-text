@@ -924,6 +924,12 @@ test('macOS Floating Display opens two independent inactive windows and closes t
   literal.settings.value = 'b';
   graph.nodes.push(literal, graphNode('FloatingDisplay', 'second-out'), graphNode('FloatingDisplay', 'unconnected'));
   graph.edges.push(edge('second', 'value', 'second-out', 'text'));
+  for (const [port, value] of [['width', 340], ['height', 135]]) {
+    const dimension = graphNode('Number', port);
+    dimension.settings.value = value;
+    graph.nodes.push(dimension);
+    graph.edges.push(edge(port, 'value', 'second-out', port));
+  }
   const id = await management.evaluate(async graph => (await window.desktop.add('Floating preview', graph)).id, graph);
   const displays = () => desktop.windows().filter(page => page.url().endsWith('/floating-display.html'));
   const indicator = desktop.windows().find(page => page.url().endsWith('/indicator.html'));
@@ -948,6 +954,11 @@ test('macOS Floating Display opens two independent inactive windows and closes t
 
   const nativeA = await desktop.browserWindow(a), nativeB = await desktop.browserWindow(b);
   const state = window => window.evaluate(win => ({ visible: win.isVisible(), focused: win.isFocused(), bounds: win.getBounds() }));
+  await eventually(async () => {
+    const { width, height } = (await state(nativeB)).bounds;
+    return width === 340 && height === 135;
+  }, 'Number inputs did not size the second display');
+  assert.ok(await nativeA.evaluate(win => win.isResizable()));
   const aBefore = await state(nativeA), bBefore = await state(nativeB);
   assert.equal(aBefore.visible && bBefore.visible, true);
   assert.equal(aBefore.focused || bBefore.focused, false);
@@ -973,6 +984,22 @@ test('macOS Floating Display opens two independent inactive windows and closes t
   await emit('a', 'Other text');
   await first.getByText('Other text', { exact: true }).waitFor();
   assert.deepEqual(await state(nativeA), movedA);
+
+  await emit('a', 'A longer selection for translation. '.repeat(30));
+  await eventually(async () => (await state(nativeA)).bounds.height > movedA.bounds.height, 'Height did not fit the text');
+  await emit('a', 'Short again');
+  await eventually(async () => (await state(nativeA)).bounds.height === movedA.bounds.height, 'Height did not shrink');
+  await nativeA.evaluate(win => win.setSize(320, 150));
+  await a.getByRole('button', { name: 'Close Floating Display' }).click();
+  await eventually(async () => !(await state(nativeA)).visible, 'Close did not hide the display');
+  assert.equal((await view()).session.phase, 'running');
+  assert.deepEqual(await state(nativeB), movedB);
+  await emit('a', 'Another selection');
+  await first.getByText('Another selection', { exact: true }).waitFor();
+  const reopened = await state(nativeA);
+  assert.ok(reopened.visible);
+  assert.equal(reopened.bounds.width, 320);
+  assert.equal(reopened.bounds.height, 150);
   assert.deepEqual(await state(nativeB), movedB);
   assert.equal(await focused(), focusedBefore);
   assert.deepEqual(await nativeIndicator.evaluate(window => window.getBounds()), indicatorBounds);

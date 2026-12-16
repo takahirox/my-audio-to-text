@@ -104,7 +104,7 @@ export function createGraphRuntime(host, {
         onTranslationState: (message, node, severity) => status(node, message, severity),
         onHoldState: (state, node) => status(node, state),
         onSpeakerState: (state, node) => status(node, state.message, state.severity, state.needsActivation),
-        onFloatingDisplay: (nodeId, text) => { if (active()) host.floatingDisplay(id, nodeId, text); },
+        onFloatingDisplay: (nodeId, text, size) => { if (active()) host.floatingDisplay(id, nodeId, text, size); },
         onSynthesizedAudio: (audio, audioSignal, node) => { if (active() && !audioSignal.aborted) host.audio(id, node, audio); },
         onModelProgress: (node, index, total) => status(node, `Loading local model ${index} of ${total}…`),
       });

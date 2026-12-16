@@ -115,8 +115,8 @@ const session = new TabSession(view => {
   element('stop').disabled = view.modelState !== 'preparing' && !['loading', 'starting', 'running'].includes(view.state);
   const nextState = JSON.stringify(graphState(view));
   if (!closed && nextState !== publishedState) { publishedState = nextState; stateChannel.postMessage(graphState(view)); }
-}, { graph, graphId: graphContext.id, graphName: graphContext.name, onFloatingDisplay: ({ sessionId, nodeId, text }) => {
-  if (sessionId === displaySessionId) floatingDisplays.update(nodeId, text);
+}, { graph, graphId: graphContext.id, graphName: graphContext.name, onFloatingDisplay: ({ sessionId, nodeId, text, ...size }) => {
+  if (sessionId === displaySessionId) floatingDisplays.update(nodeId, text, size);
 }, onSynthesizedAudio: (audio, signal) => {
   if (signal.aborted) return;
   const url = URL.createObjectURL(audioToWav(audio)); audioURLs.add(url);

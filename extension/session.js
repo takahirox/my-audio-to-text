@@ -292,9 +292,9 @@ export class TabSession {
         onDisplay: (id, state, port) => {
           if (this.ownsRuntime(session) || (!this.session && this.canceling === session)) this.update({ displays: { ...this.view.displays, [id]: { ...this.view.displays[id], [port]: state } } });
         },
-        onFloatingDisplay: (nodeId, text) => {
+        onFloatingDisplay: (nodeId, text, size) => {
           if (this.session === session && this.view.state !== 'stopping') {
-            this.onFloatingDisplay?.({ sessionId: session.id, nodeId, text });
+            this.onFloatingDisplay?.({ sessionId: session.id, nodeId, text, ...size });
           }
         },
         onCapturedAudio: (pcm, id) => {

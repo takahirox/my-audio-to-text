@@ -278,11 +278,23 @@ and connect `provisional` to its `text` input. Keep the `final` connection to
 the focused output.
 
 Each connected **Floating Display** opens its own window on the first
-nonempty TEXT delivery. Drag the handle at the top to move it. New text
-replaces that window's contents. An empty string hides the window, and
-the next text brings it back at the same position. Stop and Cancel close
-all of the session's floating windows. The recording indicator has its
-own window and controls.
+nonempty TEXT delivery. Drag the top bar to move it or a window edge to
+resize it. By default the window is 300 pixels wide and grows or shrinks
+to fit the text. Scroll inside it when the text exceeds the available
+screen height.
+
+Connect **Number** or another NUMBER output to either optional input,
+`width` or `height`, to set that dimension in pixels. For example, set
+`width` to 480 and leave `height` disconnected for automatic wrapping and
+height. Sizes are limited to the screen's work area. Manual resizing
+persists across text updates. A new NUMBER delivery adjusts only its own
+dimension.
+
+Click **×** or send empty text to hide just that window. The graph,
+other outputs and recording indicator keep running. The next nonempty text
+delivery brings the window back, which can happen immediately during
+continuous input. Stop and Cancel close all floating windows owned by
+that execution.
 
 To try two windows, connect **Selected Text** to one **Floating Display**
 and a **Text** Node with a fixed string to another. Save the graph and start

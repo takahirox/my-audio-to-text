@@ -18,7 +18,8 @@ body.live-page {
   gap: .8rem;
 }
 .live-page .page-header { margin-bottom: .5rem; }
-.live-page h1 { font-size: 1.5rem; }
+/* Reserve room for navigation, Stop and a readable Floating Display below it. */
+.live-page h1 { font-size: 1.5rem; max-height: max(2lh, 100dvh - 18rem); overflow: auto; }
 .live-page .capture-panel { padding: 0; margin: 0; border: 0; background: transparent; }
 .live-page .recording-heading { display: block; position: relative; z-index: 2; background: #fff; }
 .live-page .session-pill {
@@ -85,4 +86,12 @@ body.live-page {
   .live-page .display-tabs { padding-inline: .25rem; }
   .live-page .display-tabs button { padding-inline: .5rem; }
   .live-page .live-text-region .display-content { padding: .85rem 1rem; }
+}
+/* Leave room below Stop for Floating Displays even when the graph name wraps. */
+@media (max-height: 320px) {
+  body.live-page { padding-top: .25rem; }
+  .live-page .page-header { gap: 0 .5rem; margin-bottom: .25rem; }
+  .live-page h1 { font-size: 1.15rem; line-height: 1.2; }
+  .live-page .recording-heading { display: grid; grid-template-columns: auto 1fr; gap: .5rem; }
+  .live-page .session-pill { margin: 0; }
 }

@@ -476,11 +476,23 @@ own recording and Stop/Cancel controls.
 
 Floating Display also accepts TEXT from processors such as TextFormatter and
 translation. In both the website and Live, each connected Floating Display
-opens its own panel on the first nonempty delivery. Drag the handle at the top
-to move it. An empty string hides only that panel, and the next text brings it
-back at the same position. Stop or session teardown removes the session's
-panels. Graphs with Button actions driving a Floating Display run in Live,
-where those actions are available.
+opens its own panel on the first nonempty delivery. Drag the top bar to move
+it or the upper-left or lower-right corner to resize it. The default width
+adapts to the viewport and the height grows or shrinks to fit the text.
+Scroll inside the panel when the text exceeds the available height. Live
+keeps its Stop control above the panels.
+
+Connect **Number** or another NUMBER output to either optional input,
+`width` or `height`, to set that dimension in pixels. For example, set
+`width` to 480 and leave `height` disconnected for automatic wrapping and
+height. Sizes are limited to the available space. Manual resizing persists
+across text updates. A new NUMBER delivery adjusts only its own dimension.
+
+Click **×** or send empty text to hide just that panel. The graph and
+other outputs keep running. The next nonempty text delivery brings the
+panel back, which can happen immediately during continuous input. Stop or
+session teardown removes the session's panels. Graphs with Button actions
+driving a Floating Display run in Live, where those actions are available.
 
 To try two panels, connect **Selected Text** to one **Floating Display** and a
 **Text** Node with a fixed string to another. Save and [launch the graph from
