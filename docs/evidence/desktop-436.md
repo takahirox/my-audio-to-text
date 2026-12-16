@@ -244,6 +244,22 @@ on the extracted app reported 304 passes, seven skips and no failures.
 The packaged helper reported no Accessibility access. Live selections in
 Chrome pages and fields, Safari, Terminal and TextEdit remain unverified.
 
+## Unresolved web markers
+
+On 2026-12-16, the Chrome and Safari AX fixtures reproduced the regression
+on `f007486`. With focus on the same static text, one unresolved marker
+replaced `two\nmore` with `two` until the next poll. After the fix, both
+fixtures retained the multiline value for all three polls and emitted it
+once. When the child changed to `more`, both the events and the retained
+snapshots followed `two\nmore`, `more`, then `two\nmore` on recovery.
+
+The production build and strict signature check of the extracted app
+passed. All 983 Node tests passed. Using the F10 shortcut above, the
+packaged desktop suite passed 309 tests with the same seven skips.
+`git diff --check` passed against `c870066`. The Accessibility preflight
+returned false. Live Chrome pages and fields, Safari, Terminal and TextEdit
+remain unverified.
+
 ## Optional live application checks
 
 All four apps were installed. The production helper rejected

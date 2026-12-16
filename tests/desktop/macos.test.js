@@ -881,6 +881,33 @@ test('macOS Selected Text verifies the child of a readable page before markers f
   }
 });
 
+test('macOS Selected Text keeps the complete page when a web marker cannot be resolved', async t => {
+  const tool = await compileDispatchFixture(t);
+  for (const bundle of ['com.google.Chrome', 'com.apple.Safari']) {
+    const page = { bundle, webParent: true, marker: 'opaque', text: 'two\nmore', childDirect: 'two' };
+    for (const childDirect of ['two', 'more']) {
+      await t.test(`${bundle} unresolved marker with child "${childDirect}"`, async t => {
+        const { configure, controller, selections } = dispatchFixture(t, tool);
+        await configure({ fieldRole: 'AXStaticText', provider: page });
+        await controller.start({ selectedText: true, displays: [], graph: {} });
+        const { id } = controller.current;
+        const snapshots = [await controller.observeSelection(id)];
+        await configure({ provider: { ...page, unresolved: true, childDirect }, advance: 500 });
+        snapshots.push(await controller.observeSelection(id));
+        const recovered = await configure({ provider: page, advance: 500 });
+        snapshots.push(await controller.observeSelection(id));
+
+        const unchanged = childDirect === page.childDirect;
+        assert.equal(recovered.markerReads, 3);
+        assert.deepEqual(snapshots, [page.text, unchanged ? page.text : childDirect, page.text]);
+        assert.deepEqual(selections.map(update => update.text),
+          unchanged ? [page.text] : [page.text, childDirect, page.text]);
+        await controller.stop();
+      });
+    }
+  }
+});
+
 test('macOS Selected Text budgets activation, discovery and a slower final focus check', async t => {
   const { configure, controller, selections, warnings } = dispatchFixture(t, await compileDispatchFixture(t));
   await configure({ fieldRole: 'AXStaticText', selection: 'previous' });

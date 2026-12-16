@@ -494,7 +494,8 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, 
     NSString *descendant = nil;
     NSString *text = protected ? @"" : nil;
     AXError readError = kAXErrorSuccess;
-    BOOL unresolvedRange = NO, webTimeout = NO, descendantTimeout = NO, webFallback = NO;
+    BOOL unresolvedRange = NO, unresolvedWebRange = NO;
+    BOOL webTimeout = NO, descendantTimeout = NO, webFallback = NO;
     for (id item in candidates) {
         if (query->error) break;
         if (text.length && item != webArea && item != textField) continue;
@@ -509,8 +510,9 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, 
             // turn has a child, only probe for a fast, preferred page result.
             limitProbe(&attempt);
         }
+        BOOL *unresolved = item == webArea ? &unresolvedWebRange : &unresolvedRange;
         NSString *selection = readSelectedText((__bridge AXUIElementRef)item, item == webArea, pass,
-                                               &attempt, &unresolvedRange, &webFallback);
+                                               &attempt, unresolved, &webFallback);
         if (attempt.error == kAXErrorCannotComplete) {
             if (item == webArea) webTimeout = YES;
             else descendantTimeout = YES;
@@ -550,7 +552,7 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, 
         }
     }
     // A reported range without readable text contradicts a clear on another element.
-    if (unresolvedRange && !text.length) text = nil;
+    if ((unresolvedRange || unresolvedWebRange) && !text.length) text = nil;
     if (!query->error) query->error = readError;
     // A failed query short-circuits further AX calls. Recheck focus within
     // the same deadline before attributing either text or a warning to it.
@@ -605,16 +607,14 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, 
         }
     }
     if (query->error) return nil;
-    if (webTimeout) {
-        slowSelectionPID = pid;
-        if (text.length && webSelection.completeText) {
-            // Markers can recover before we ever read the child. Associate
-            // the first verified fragment, then compare only that exact child
-            // so a change to another part of the page can still be delivered.
-            if (!webSelection.descendant && [webSelection.completeText containsString:text])
-                webSelection.descendant = text;
-            if ((retryPage && retryFocus) || [text isEqualToString:webSelection.descendant]) return @"";
-        }
+    if (webTimeout) slowSelectionPID = pid;
+    if ((webTimeout || unresolvedWebRange) && text.length && webSelection.completeText) {
+        // An unreadable page can leave only its unchanged child. Associate
+        // the first verified fragment, then compare only that exact child
+        // so a change to another part of the page can still be delivered.
+        if (!webSelection.descendant && [webSelection.completeText containsString:text])
+            webSelection.descendant = text;
+        if ((retryPage && retryFocus) || [text isEqualToString:webSelection.descendant]) return @"";
     }
     if (webArea && field != webArea && text.length) {
         if (!webSelection) {
