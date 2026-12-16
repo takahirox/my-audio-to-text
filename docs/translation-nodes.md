@@ -110,17 +110,31 @@ worker pool is involved. Closing/hiding via page teardown releases the graph.
 Full offline use also requires local page/runtime assets; this page installs no
 offline service worker and makes no unconditional offline guarantee.
 
-Inputs are short snippets (up to 1,000 UTF-16 code units), with token budgets checked before inference. Generation is deterministic
-(`do_sample: false`) with a 256-token output cap; longer translations may reach
-that cap. This is a smoke/comparison surface for short text, not long-document
-translation or a quality guarantee. Empty input emits zero outputs; nonempty
-input emits one completed string. Playground requests are processed serially in
-arrival
-order through the Pipeline and worker queue. The extension wraps the same translation
-node with a session-owned committed FIFO scheduling adapter and verified
-cache-only loading; see [the extension guide](chrome-extension.md). Worker responses
-can contain zero
-or multiple strings; the adapter emits each in order before completing receive.
+TranslateGemma accepts a whole TEXT value per request in the desktop app,
+Chrome extension and Playground. The graph author chooses how much to send.
+For optional chunking, route committed text through
+[TextWindow](windowed-translation.md) and connect `Number.value` to
+`TextWindow.maxChars`. Character counts do not predict exact token counts.
+
+The Worker renders the complete prompt, including language instructions,
+turn markers, optional context and source. It tokenizes once with truncation
+disabled and sends those same tokens to the model. The usable window is the
+smaller of the loaded model's `max_position_embeddings` and the tokenizer's
+`model_max_length`. Actual WebGPU memory can limit inference further.
+
+Generation is deterministic (`do_sample: false`). The remaining window is
+available for output, up to four times the prompt token count. This guard
+allows expansion across languages while bounding runaway generation on small
+requests. A prompt that leaves no room for output or a generation that stops
+without a model end token reports an error. The Worker never splits the source
+or publishes a translation cut off by the budget.
+
+Empty input emits zero outputs from the Playground translation node. Nonempty
+input normally emits one completed string. Playground requests run serially
+through the Pipeline and Worker queue. The desktop app and extension wrap the
+same node with a session-owned committed FIFO and verified cache-only loading.
+See [the extension guide](chrome-extension.md). The adapter emits each Worker
+result in order before completing receive.
 Stop drains all receives and worker work before downstream sinks stop. Dispose
 is immediate cancellation. Nodes/graphs are single-use, matching the runtime.
 
@@ -226,8 +240,8 @@ Current graphs use version 15: adding an optional input needs no migration, and
 Auto Save/reload preserves an explicitly connected context edge.
 
 With no context value, or with explicit `""`, inference uses the unchanged
-structured translation item and official TranslateGemma chat template, with
-`max_new_tokens: 256, do_sample: false`. Sending `""` clears a previously supplied
+structured translation item and official TranslateGemma chat template.
+Sending `""` clears a previously supplied
 context. Whitespace is a nonempty context. Context-only updates never translate
 or replace a preview. Each accepted text/provisional request retains the latest
 context at receipt, including while loading or queued; subsequent context updates
@@ -253,14 +267,11 @@ decoding is requested. The prompt has one BOS, one user turn and an open model
 turn, disables added special tokens and truncation, and returns generated text
 only. Instructions do not guarantee model compliance or better translation.
 
-Limits: 1,000 UTF-16 code units per target, 4,000 per context, and 3,840 tokens
-for the complete context prompt with 256 output tokens reserved (4,096 total).
-Validation rejects over-budget data with an understandable error; it never
-silently truncates, retries with different text or falls back to another model.
-The token budget is checked with the loaded tokenizer before inference. A bad
-context update fails the Node visibly before storing it; prompt/inference errors
-use the existing committed or provisional error family and diagnostics. FIFO,
-latest-only previews, stale suppression and one owned Worker remain unchanged.
+The same token budget applies with and without context. The Worker checks it
+when the source and context are both known. It never drops the context to make
+a prompt fit. Budget errors use the committed or provisional error family and
+diagnostics, leaving later requests free to run. FIFO, latest-only previews,
+stale suppression and one owned Worker remain unchanged.
 
 The opt-in real-model probes compare official/context/reset prompts for person
 references and domain terminology in both directions, check context-marker echo,

@@ -26,7 +26,7 @@ test('pinned TranslateGemma: exact tokenized official/context prompts and option
       // This test owns one Worker/pipeline. The product Worker is independently
       // exercised by translategemma-context-smoke.spec.js and protocol tests.
       const source = legacySource + String.raw`
-        import { translateGemmaContextPrompt as alignedPrompt, validateTranslateGemmaPrompt as validateAligned } from '${new URL('../../translategemma-context.js', location.href)}';
+        import { translateGemmaContextPrompt as alignedPrompt } from '${new URL('../../translategemma-context.js', location.href)}';
         import { TRANSLATE_GEMMA_LANGUAGES } from '${new URL('../../translategemma-languages.js', location.href)}';
         import { translationRuntime } from '${new URL('../../translation-worker.js', location.href)}';
         self.onmessage = async ({ data: { model, probes, inference, remoteHost } }) => {
@@ -94,7 +94,6 @@ test('pinned TranslateGemma: exact tokenized official/context prompts and option
                 const options = { max_new_tokens: 256, do_sample: false, ...(typeof input === 'string' ? {
                   add_special_tokens: false, return_full_text: false, tokenizer_encode_kwargs: { truncation: false },
                 } : {}) };
-                if (typeof input === 'string') validateAligned({ tokenizer }, prompt);
                 const record = { mode, prompt, inputIds: encode(prompt), options }; run.modes.push(record);
                 record.promptTokens = record.inputIds.length;
                 if (!inference) continue;
