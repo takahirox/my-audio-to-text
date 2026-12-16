@@ -203,6 +203,8 @@ typedef enum {
 } SelectionPass;
 static id retryFocus;
 static SelectionPass retryPass;
+static id checkedFocus;
+static CFTimeInterval lastRecheckCost;
 static AXObserverRef selectionObserver;
 static id selectionElement;
 static CFAbsoluteTime nextSelectionRead;
@@ -234,6 +236,7 @@ static void stopSelection(void) {
     [selections removeAllObjects];
     slowSelectionPID = 0;
     retryFocus = nil;
+    checkedFocus = nil;
     webSelection = nil;
     deferredActivationPID = 0;
     for (id application in chromeApplications.allValues) {
@@ -421,10 +424,14 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, 
         if (!query->error) query->error = activationError;
         return nil;
     }
-    // Reserve at least the cost of the first focus lookup, including any
-    // system-wide fallback. Discovery and text reads share the rest.
+    // Even a timed-out read can finish with a fast focus check. On retry
+    // that measurement can free time for the same field's text. The final
+    // check still runs against the original poll deadline.
     CFTimeInterval focusCost = CFAbsoluteTimeGetCurrent() - focusStart;
-    query->deadline -= MAX(0.25, focusCost + 0.01);
+    CFTimeInterval defaultReserve = MAX(0.25, focusCost + 0.01);
+    query->deadline -= retry && [field isEqual:checkedFocus]
+        ? MIN(defaultReserve, lastRecheckCost + 0.01) : defaultReserve;
+    checkedFocus = nil;
     id element = field;
     BOOL sameFocus = retry && [field isEqual:retryFocus];
     SelectionPass pass = sameFocus ? retryPass : (retry ? SelectionFallbacks : SelectionInitial);
@@ -559,6 +566,9 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, 
         // A timeout still consumes this turn. Never publish its unverified
         // result, but let a cheaper path leave more time for the next check.
         query->error = selectionError(query->error, check.error);
+    } else {
+        checkedFocus = field;
+        lastRecheckCost = CFAbsoluteTimeGetCurrent() - recheckStart;
     }
     // No candidate was read. Keep this focus's pending pass for a fresh poll.
     if (discoveryTimedOut) return nil;
@@ -572,7 +582,7 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, 
         // Retry that path with the normal focus reserve and the other child
         // lookup. Keep no sampled text.
         webSelection.sample = sample;
-        webSelection.recheckCost = check.deadline - query->deadline;
+        webSelection.recheckCost = defaultReserve;
         retryFocus = field;
         retryPass = pass;
         return nil;
@@ -620,7 +630,7 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, 
         if (!descendant.length) descendant = nil;
         if (complete) {
             webSelection.sample = descendant ? DescendantVerified : sample;
-            webSelection.recheckCost = CFAbsoluteTimeGetCurrent() - recheckStart;
+            webSelection.recheckCost = lastRecheckCost;
             // The page satisfied this poll, but its child may still need the
             // longer, page-first retry to verify the fragment on the next one.
             if (descendantTimeout && webSelection.sample != DescendantVerified) slowSelectionPID = pid;
@@ -655,6 +665,7 @@ static void pollSelection(void) {
     if (IsSecureEventInputEnabled()) {
         webSelection = nil;
         retryFocus = nil;
+        checkedFocus = nil;
         watchSelection(nil, 0, NULL);
     } else {
         // Paste resets the process-wide timeout to 250 ms for its own checks.
@@ -667,6 +678,7 @@ static void pollSelection(void) {
         CFRelease(query.system);
         if (stale || pid != foregroundPID() || IsSecureEventInputEnabled()) {
             webSelection = nil;
+            checkedFocus = nil;
             return;
         }
         if (!text) {

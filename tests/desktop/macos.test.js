@@ -537,6 +537,47 @@ test('macOS Selected Text reserves time for slow web selections after marker tim
   }
 });
 
+test('macOS Selected Text budgets primary retries for a faster final focus check', async t => {
+  const tool = await compileDispatchFixture(t);
+  const text = 'first\nsecond';
+  const page = { marker: 'opaque', delay: 1.5, text };
+  for (const [bundle, fieldRole, read] of [
+    ['com.google.Chrome', 'AXWebArea', page],
+    ['com.apple.Safari', 'AXWebArea', page],
+    ['com.google.Chrome', 'AXTextField', { direct: text, directDelay: 1.5 }],
+    ['com.apple.Terminal', 'AXWindow', { terminal: true, range: text, rangeDelay: 1.5 }],
+  ]) {
+    await t.test(`${bundle} ${fieldRole}`, async t => {
+      const { configure, controller, selections, warnings } = dispatchFixture(t, tool);
+      await configure({ fieldRole, selection: 'previous' });
+      await controller.start({ selectedText: true, displays: [], graph: {} });
+      const current = () => controller.observeSelection(controller.current.id);
+      assert.equal(await current(), 'previous');
+      const provider = { bundle, focusDelay: 0.8, recheckDelay: 0.1, ...read };
+      const poll = async (overrides = {}) => {
+        const state = await configure({ provider: { ...provider, ...overrides }, advance: 1000 });
+        assert.ok(state.pollMs <= 3000, `poll took ${state.pollMs} ms`);
+      };
+      await poll();
+      assert.equal(await current(), 'previous');
+      assert.match(controller.state.selectionWarning, /timed out/);
+      await poll();
+      assert.equal(await current(), text);
+      assert.equal(controller.state.selectionWarning, '');
+      for (let i = 2; i < 40; i++) await poll();
+      // A previous fast check cannot authorize a result when this check
+      // runs out of time or the selection read itself moves focus.
+      if (read.marker) await poll({ text: 'stale', moveFocus: true });
+      else if (read.range) await poll({ range: 'stale', moveOnRange: true });
+      else await poll({ direct: 'unverified', recheckDelay: 0.9 });
+      assert.equal(await current(), text);
+      assert.equal(warnings.length, 1);
+      assert.deepEqual(selections.map(update => update.text), ['previous', text]);
+      await controller.stop();
+    });
+  }
+});
+
 test('macOS Selected Text bounds web retries and slow focus checks in the same poll', async t => {
   const tool = await compileDispatchFixture(t);
   for (const bundle of ['com.google.Chrome', 'com.apple.Safari']) {
