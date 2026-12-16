@@ -25,7 +25,7 @@ static NSString *axFailure;
 static NSString *fixtureSelection;
 static NSDictionary *provider;
 static NSUInteger markerReads, chromeEnables, chromeDisables;
-static NSUInteger selectionReads;
+static NSUInteger selectionReads, focusReads;
 static float globalAXTimeout, elementAXTimeout;
 static AXUIElementRef timedElement;
 static BOOL currentHostOnly;
@@ -110,19 +110,24 @@ static AXError copyAttribute(AXUIElementRef element, CFStringRef attribute, CFTy
     }
     id result = nil;
     if ([key isEqual:@"AXFocusedUIElement"]) {
-        if (providerTimedOut(element, @"focusDelay")) return kAXErrorCannotComplete;
+        BOOL recheck = object != systemElement && focusReads++ && provider[@"recheckDelay"];
+        if (providerTimedOut(element, recheck ? @"recheckDelay" : @"focusDelay")) return kAXErrorCannotComplete;
         if (missingField || (appFieldNoValue && object != systemElement)) return kAXErrorNoValue;
         if (object == systemElement ? systemField : !noField) result = fields[focused];
     } else if ([key isEqual:@"AXFocusedWindow"] && provider[@"terminal"]) {
         result = fields[0];
     } else if ([key isEqual:@"AXRole"] && !noRole) {
+        if (providerTimedOut(element, @"roleDelay")) return kAXErrorCannotComplete;
         if (provider[@"webParent"]) result = object == fields[2] ? @"AXWebArea" : (fieldRole ?: @"AXStaticText");
         else if (provider[@"terminal"]) result = object == fields[2] ? @"AXTextArea" :
             object == fields[1] ? @"AXScrollArea" : @"AXWindow";
         else if (button) result = @"AXButton";
         else result = menu ? @"AXMenuItem" : fieldRole ?: @"AXTextArea";
     }
-    else if ([key isEqual:@"AXParent"] && provider[@"webParent"] && object != fields[2]) result = fields[2];
+    else if ([key isEqual:@"AXParent"] && provider[@"webParent"] && object != fields[2]) {
+        if (providerTimedOut(element, @"parentDelay")) return kAXErrorCannotComplete;
+        result = fields[2];
+    }
     else if ([key isEqual:@"AXChildren"] && provider[@"terminal"]) result = @[object == fields[0] ? fields[1] : fields[2]];
     else if ([key isEqual:@"AXSubrole"]) {
         // Move focus after the post-staging identity and AXFocused reads.
@@ -231,6 +236,8 @@ static AXError getPid(AXUIElementRef element, pid_t *pid) {
     assert((__bridge id)element == fields[focused] || (provider && (__bridge id)element == fields[2]) ||
         (provider[@"terminal"] && (__bridge id)element == fields[1]));
     *pid = systemFieldPID ?: frontPid;
+    if (provider[@"webParent"] && (__bridge id)element == fields[2] && provider[@"parentPID"])
+        *pid = [provider[@"parentPID"] intValue];
     return kAXErrorSuccess;
 }
 
@@ -420,6 +427,7 @@ static void handleFixture(NSDictionary *message) {
         advanceTime([options[@"advance"] unsignedLongLongValue]);
         insertWhenReleased();
         uint64_t start = timeMs;
+        focusReads = 0;
         pollSelection();
         pollMs = timeMs - start;
     }
