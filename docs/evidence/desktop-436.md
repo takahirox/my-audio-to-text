@@ -121,6 +121,26 @@ archive passed. With the same shortcut and skip categories listed above,
 `git diff --check` passed against main. The extracted helper still reported
 that Accessibility access was unavailable, so no live app checks ran.
 
+## Slow child without an earlier marker timeout
+
+On 2026-12-16, all 12 new Chrome and Safari fixture cases reproduced the
+failure on PR head `4a69712` with main at `c870066`. Each started with
+`more` and no page markers. The page then returned `two\nmore` in 100 ms
+with a missing, empty or timed-out child. During six more successful page
+reads, the child needed 1.5 seconds to return `two`. When markers timed
+out, the helper either replaced the full selection with `two` or missed
+the change back to `more`.
+
+With the fix, the helper verified the slow child and stopped probing it.
+Across 40 marker timeouts, the unchanged child never replaced the page.
+The change to `more` appeared once within four polls. Every measured poll
+stayed within three seconds. All 185 focused native checks and 983 Node
+tests passed. The production build and signature verification of the
+extracted app passed. Using the same shortcut and skip categories as above,
+`npm run test:desktop` passed 246 tests with seven skips and no failures.
+`git diff --check` passed against main. The packaged helper still reported
+that Accessibility access was unavailable, so no live selections were tested.
+
 ## Optional live application checks
 
 All four apps were installed. The production helper rejected
