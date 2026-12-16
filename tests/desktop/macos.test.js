@@ -421,6 +421,43 @@ test('macOS Selected Text reads Chrome fields while tree activation keeps timing
   assert.equal((await configure()).chromeDisables, 1);
 });
 
+test('macOS Selected Text retries Chrome editable ranges when markers keep timing out', async t => {
+  const tool = await compileDispatchFixture(t);
+  for (const fieldRole of ['AXTextField', 'AXTextArea']) {
+    await t.test(fieldRole, async t => {
+      const { configure, controller, selections, warnings } = dispatchFixture(t, tool);
+      await configure({ fieldRole, selection: 'previous' });
+      await controller.start({ selectedText: true, displays: [], graph: {} });
+      const { id } = controller.current;
+      assert.equal(await controller.observeSelection(id), 'previous');
+      const range = '  か\u3099 café\t東京🙂\n ';
+      const field = { bundle: 'com.google.Chrome', focusDelay: 0.5, marker: 'opaque', delay: 2.5, range };
+      const poll = async (provider, count, options = {}) => {
+        for (let i = 0; i < count; i++) {
+          const state = await configure({ provider, advance: 1000, focused: 0, ...options });
+          assert.ok(state.pollMs <= 3000, `poll took ${state.pollMs} ms`);
+        }
+      };
+      await poll(field, 1);
+      assert.match(controller.state.selectionWarning, /timed out/);
+      assert.equal(await controller.observeSelection(id), 'previous');
+      await poll(field, 3);
+      const recovered = await controller.observeSelection(id);
+      await poll(field, 36);
+      assert.equal(await controller.observeSelection(id), range);
+      assert.equal(recovered, range);
+      assert.equal(controller.state.selectionWarning, '');
+      assert.equal(warnings.length, 1);
+
+      await poll({ ...field, range: 'stale', moveOnRange: true }, 4);
+      await poll({ ...field, range: 'protected' }, 4, { protectedContent: true });
+      await poll({ ...field, range: 'next', delay: 0.1 }, 1, { protectedContent: false });
+      assert.deepEqual(selections.map(update => update.text), ['previous', range, 'next']);
+      await controller.stop();
+    });
+  }
+});
+
 test('macOS Selected Text reads Safari text and ranges when web markers keep timing out', async t => {
   const { configure, controller, selections, warnings } = dispatchFixture(t, await compileDispatchFixture(t));
   const text = '  Safari café\n\t東京🙂 ';
@@ -723,15 +760,16 @@ test('macOS Selected Text keeps a complete page across slow, recovered and slow 
 test('macOS Selected Text verifies the child of a readable page before markers fail', async t => {
   const tool = await compileDispatchFixture(t);
   for (const bundle of ['com.google.Chrome', 'com.apple.Safari']) {
-    const page = { bundle, webParent: true, marker: 'opaque', text: 'two\nmore', delay: 0.1, focusDelay: 0.1 };
-    for (const [path, previous, child, startWithoutMarkers] of [
+    for (const [path, previous, child, startWithoutMarkers, focusDelay = 0.1] of [
       ['inherited', 'more', { childDirect: 'two' }],
       ['slow direct without prior marker timeout', 'more', { childDirect: 'two', directDelay: 1.5 }, true],
+      ['slow direct and focus without prior marker timeout', 'more', { childDirect: 'two', directDelay: 1.5 }, true, 0.7],
       ['slow direct', undefined, { childDirect: 'two', directDelay: 0.3 }],
       ['range only', undefined, { range: 'two', childRangeDelay: 0.3 }],
       ['attributed range after direct timeout', 'more',
         { directDelay: 2.5, focusDelay: 0.7, range: 'two', childRangeDelay: 0.3, styled: true }],
     ]) {
+      const page = { bundle, webParent: true, marker: 'opaque', text: 'two\nmore', delay: 0.1, focusDelay };
       for (const [sample, initial] of [
         ['missing', {}], ['empty', { childDirect: '' }], ['timed out', { childDirect: 'two', directDelay: 2.5 }],
       ]) {

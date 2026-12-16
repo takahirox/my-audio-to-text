@@ -141,6 +141,38 @@ extracted app passed. Using the same shortcut and skip categories as above,
 `git diff --check` passed against main. The packaged helper still reported
 that Accessibility access was unavailable, so no live selections were tested.
 
+## Slow focus checks and Chrome editable ranges
+
+On 2026-12-16, the native fixtures reproduced 14 failures on PR head
+`5a4bf33` with main at `c870066`. Raising both focus checks to 700 ms
+reproduced the two incorrect outcomes above for all 12 Chrome and Safari
+cases. In Chrome, both `AXTextField` and `AXTextArea` kept the previous
+value for 40 polls despite an immediately readable range. The marker
+lookup took 2.5 seconds and each focus check took 500 ms.
+
+With the fix, repeat page reads verified the 1.5-second child and stopped
+sampling it. During 40 subsequent marker timeouts, `two` never replaced
+`two\nmore` and a change back to `more` appeared once within four polls.
+Both Chrome controls delivered the exact range within four polls, including
+combining marks, tabs, spaces and a newline. A focus change during the
+range read discarded the result, and protected content produced no text.
+All measured polls stayed within three seconds.
+
+All 200 focused native checks and 983 Node tests passed. The production
+build passed, and the extracted app passed strict signature verification.
+The packaged helper reported that Accessibility access was unavailable,
+so the per-app results remain fixture-only.
+
+Both `npm run test:desktop` runs used the extracted archive and the same
+shortcut and skip categories as above. Each reported 260 passes, seven
+skips and one timeout. The first timed out in overlapping model downloads,
+which passed in isolation. Closing the test app after Live Cancel also
+stalled and required terminating that instance. Both checks passed on a
+fresh extraction, where the Live model list test timed out instead.
+All 225 applicable macOS tests passed on that run. A separate rerun of
+`graph-parity.test.js` passed all 36 applicable tests, including both
+previously timed-out cases. `git diff --check` passed against main.
+
 ## Optional live application checks
 
 All four apps were installed. The production helper rejected

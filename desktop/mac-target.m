@@ -198,7 +198,7 @@ static NSMutableSet<NSNumber *> *chromeActivationUnsupported;
 static pid_t deferredActivationPID;
 static pid_t slowSelectionPID;
 typedef enum {
-    SelectionInitial, SelectionFallbacks, SelectionFocusFirst, SelectionWebDirect, SelectionWebRange
+    SelectionInitial, SelectionFallbacks, SelectionFocusFirst, SelectionWebDirect, SelectionRange
 } SelectionPass;
 static id retryFocus;
 static SelectionPass retryPass;
@@ -287,7 +287,7 @@ static NSString *readSelectedText(AXUIElementRef field, BOOL webArea, SelectionP
                                   BOOL *unresolvedRange, BOOL *webFallback) {
     // Optional representations share a deadline, but a failure in one must
     // not short-circuit another. Only nonempty text overrides a read error.
-    BOOL reserveRange = pass == SelectionFallbacks || pass == SelectionWebRange;
+    BOOL reserveRange = pass == SelectionFallbacks || pass == SelectionRange;
     AXQuery directQuery = *query;
     NSString *direct = webArea ? nil : directSelection(field, &directQuery, reserveRange);
     if (direct.length) return direct;
@@ -296,7 +296,7 @@ static NSString *readSelectedText(AXUIElementRef field, BOOL webArea, SelectionP
     // representation can be empty while the other still has selected text.
     AXQuery markerQuery = *query;
     // After a full marker retry, share one short probe across both marker calls.
-    if (pass == SelectionWebDirect || pass == SelectionWebRange)
+    if (pass == SelectionWebDirect || pass == SelectionRange)
         limitProbe(&markerQuery);
     id markers = attribute(field, CFSTR("AXSelectedTextMarkerRange"), &markerQuery);
     NSString *markerText = nil;
@@ -422,13 +422,14 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, 
     }
     // Reserve at least the cost of the first focus lookup, including any
     // system-wide fallback. Discovery and text reads share the rest.
-    query->deadline -= MAX(0.25, CFAbsoluteTimeGetCurrent() - focusStart + 0.01);
+    CFTimeInterval focusCost = CFAbsoluteTimeGetCurrent() - focusStart;
+    query->deadline -= MAX(0.25, focusCost + 0.01);
     id element = field;
     BOOL sameFocus = retry && [field isEqual:retryFocus];
     SelectionPass pass = sameFocus ? retryPass : (retry ? SelectionFallbacks : SelectionInitial);
     if (!sameFocus) retryFocus = nil;
     if (![field isEqual:webSelection.focus]) webSelection = nil;
-    BOOL webFirst = pass == SelectionFallbacks || pass == SelectionWebDirect || pass == SelectionWebRange;
+    BOOL webFirst = pass == SelectionFallbacks || pass == SelectionWebDirect || pass == SelectionRange;
     BOOL protected = NO;
     id terminalArea = nil;
     id webArea = nil, textField = nil;
@@ -527,8 +528,12 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, 
         if (newPage) {
             descendant = directSelection((__bridge AXUIElementRef)field, &probe, YES);
         } else {
+            // A repeat page can spend the discovery margin on its missing
+            // child. Still reserve the measured focus cost and require a
+            // fresh check against the original poll deadline below.
+            probe.deadline = check.deadline - MAX(0.25, focusCost);
             BOOL reserveRange = sample == DescendantNeedsRange;
-            SelectionPass childPass = reserveRange ? SelectionWebRange : SelectionFocusFirst;
+            SelectionPass childPass = reserveRange ? SelectionRange : SelectionFocusFirst;
             BOOL childUnresolved = NO, childFallback = NO;
             descendant = readSelectedText((__bridge AXUIElementRef)field, NO, childPass,
                                           &probe, &childUnresolved, &childFallback);
@@ -563,15 +568,17 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, 
         // Without a known page fallback, try the child early. Otherwise give it
         // a fresh turn only if the last page attempt left no verified text.
         if (field != webArea && (!text.length || check.error) &&
-            ((pass == SelectionFallbacks && !retryPage) || (pass == SelectionWebRange && retryPage))) {
+            ((pass == SelectionFallbacks && !retryPage) || (pass == SelectionRange && retryPage))) {
             retryFocus = field;
             retryPass = SelectionFocusFirst;
         } else if (webArea && (pass == SelectionFallbacks || (pass == SelectionFocusFirst && !retryPage))) {
             retryFocus = field;
             retryPass = SelectionWebDirect;
-        } else if (webArea && pass == SelectionWebDirect) {
+        } else if ((webArea && pass == SelectionWebDirect) || (!webArea && pass == SelectionFocusFirst)) {
+            // A field has no enclosing page retry. After full marker and
+            // direct attempts, limit both probes so its range gets a turn.
             retryFocus = field;
-            retryPass = SelectionWebRange;
+            retryPass = SelectionRange;
         }
     }
     if (query->error) return nil;
