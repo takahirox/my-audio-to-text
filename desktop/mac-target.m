@@ -530,10 +530,10 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, 
         if (newPage) {
             descendant = directSelection((__bridge AXUIElementRef)field, &probe, YES);
         } else {
-            // On a repeat page, budget for the slower of this focus lookup
-            // and the last recheck. Leave time for a fresh AX call even if
-            // both were instantaneous.
-            probe.deadline = check.deadline - MAX(0.01, MAX(focusCost, webSelection.recheckCost));
+            // The initial lookup has already spent its share of this poll.
+            // Reserve the last recheck's cost for a fresh check on this page,
+            // with a minimum even when the previous check was instantaneous.
+            probe.deadline = check.deadline - MAX(0.01, webSelection.recheckCost);
             BOOL reserveRange = sample == DescendantNeedsRange;
             SelectionPass childPass = reserveRange ? SelectionRange : SelectionFocusFirst;
             BOOL childUnresolved = NO, childFallback = NO;

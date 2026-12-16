@@ -199,6 +199,29 @@ seven skips and no failures. `git diff --check` passed against main.
 The packaged helper reported that Accessibility access was unavailable,
 so no live app selections were tested.
 
+## Slower initial focus lookup than final check
+
+On 2026-12-16, all 12 added Chrome and Safari fixture cases failed on
+the tree of PR head `95a0dce`. After `more`, the page delivered
+`two\nmore` with a missing, empty or timed-out child. Six further page
+reads left the fragment unverified. The initial lookup took 600 ms and
+the marker read took 700 ms. Reserving another 600 ms for a 100 ms
+focus check left only 1,100 ms for a 1,400 ms child read.
+
+Using the measured final check cost let the helper verify `two` and
+stop probing the child. With markers then delayed by 2.5 seconds,
+`DesktopSession` retained the full selection for 40 polls when the
+child stayed at `two`. A change back to `more` arrived once within
+four polls. All 111 checks in the page and child fixture passed,
+including the three-second poll bound.
+
+All 983 Node tests passed. The production desktop build and strict
+signature verification of the extracted app passed. With the same
+shortcut and skip categories as above, the extracted app's desktop
+suite reported 299 passes, seven skips and no failures. The macOS
+test driver reported no Accessibility or keyboard access, so no live
+app checks ran. `git diff --check` passed against main at `c870066`.
+
 ## Optional live application checks
 
 All four apps were installed. The production helper rejected
