@@ -227,9 +227,10 @@ using the [Apple Silicon build commands](#apple-silicon-macos).
   Text**, or enable it under **System Settings → Privacy & Security →
   Microphone**.
 - Under **Privacy & Security → Device Control and Data Access** on macOS
-  27.2, enable **My Audio to Text** for focused-field access and posting
-  Command+V. The setting is called **Accessibility** on older
-  releases and again on macOS 27.3. Use **+** to select the actual built
+  27.2, enable **My Audio to Text** for focused-field access, selection
+  gestures, and posting Command+C and Command+V. The setting is called
+  **Accessibility** on older releases and again on macOS 27.3.
+  Use **+** to select the actual built
   bundle if it is missing. If macOS identifies the native helper separately,
   add that executable using **Command+Shift+G** in the file picker. Its
   path inside the bundle is `Contents/MacOS/focused-text`. The app
@@ -344,37 +345,41 @@ another app. Selecting different text replaces the value. **Stop** and
   including when it matches the previous click. Select text before pressing
   the Button because Text Processing requires a nonempty input.
 
-Prepare the processor's model as usual. For either graph, start in **Run graphs** and
-switch to the application that has the text. You can also assign the graph
-a shortcut, select text in the external app, and use its shortcut or the
-graph's **Start** entry in the tray. Start requires neither microphone
-access nor a focused output Node. Use **Stop** to finish and drain accepted
-work, or **Cancel** to discard pending work.
+Prepare the processor's model as usual. Start the graph in **Run graphs**,
+from the tray, or with its assigned shortcut. Then select text in another
+app. Start requires neither microphone access nor a focused output Node.
+Use **Stop** to finish and drain accepted work, or **Cancel** to discard
+pending work.
 
-On macOS, grant [Accessibility access](#packaged-app-permissions). The helper
-requests Chrome’s web accessibility tree while observing selections. It can
-take a few seconds to become available. The helper checks web text markers
-for Chrome and Safari pages, and reads selected text or ranges in Chrome
-text fields, Terminal.app and TextEdit. Support depends on the focused view
-exposing the selection. Each poll allows up to three seconds, including a
-final focus check. Selections can be missed when the app responds slowly.
-[Native fixtures](evidence/desktop-436.md) cover these paths. Live selections
-in these apps remain unverified.
+On macOS, grant [Accessibility and clipboard access](#packaged-app-permissions).
+After Start, drag across text and release, double-click a word, or select
+with Shift and the arrow keys and release Shift. The helper sends one
+**Command+C** to the foreground app for all listening graphs. You don't need
+to press Copy. An existing selection at Start needs to be selected again.
+Ordinary single clicks and idle time never trigger Copy.
 
-If the available reads time out or the focused item does not support
-selection, **Run graphs** and the indicator show each warning once per
-graph session. The helper keeps polling and retains the previous text.
-A successful read clears the warning, even if the text is unchanged.
-Clearing a selection does not trigger an unsupported-item warning. If focus
-moves during a read, the helper discards the old result and its warning.
+The app can copy from read-only views even when Accessibility exposes no
+selection. The helper checks for secure input, protected content and focus
+changes. It skips gestures while a focused-output Paste is in progress.
+Other gestures can be missed, and a drag or double-click can trigger the
+app's Copy action even if you didn't select text. If Copy fails, produces
+no new clipboard generation or returns no text, the previous value stays
+in place.
 
-On X11, enable AT-SPI accessibility in the desktop session.
+**Clipboard privacy and limits.** Before Copy, the helper saves the current
+clipboard items in memory, including readable non-text formats. It skips
+the attempt if it can't save them. It waits up to about 150 ms for new text,
+then restores the saved items on this Mac unless it observes another write.
+This is a best effort. Clipboard history and other apps can see the
+temporary copy. Unsupported formats may prevent restoration. A delayed
+Copy can arrive after the wait and replace the clipboard. macOS offers no
+atomic swap, so a concurrent external write can be indistinguishable from
+the requested Copy or race with restoration.
 
-Both platforms read selections from editable and read-only controls that
-expose them through the OS. The helper skips protected fields and pauses
-during macOS secure input. Graph Actions use the last selection
-from an external app. Selected Text uses neither the clipboard nor
-keyboard shortcuts to read text.
+On X11, enable AT-SPI accessibility in the desktop session. The helper
+reads exposed selections directly without using the clipboard or sending
+a shortcut. On both platforms, Graph Actions use the last selection
+from an external app.
 
 ### Models and hardware
 
@@ -515,6 +520,22 @@ Use `DESKTOP_GRAPH_TEST_PROFILE` with a disposable test profile to reuse
 verified model files across graph smoke runs. If another desktop instance
 owns the default shortcut, run the macOS suite with a free
 `DESKTOP_TEST_SHORTCUT`, such as `Control+Alt+Super+F10`.
+
+### Issue #441 validation
+
+On Apple Silicon macOS 27.2.1, the desktop build and extracted app signature
+check passed. All 983 Node tests passed. The desktop suite passed 62 tests
+and skipped seven platform-specific or opt-in cases. Two shortcut tests
+couldn't register the default shortcut. Both passed on rerun with
+`DESKTOP_TEST_SHORTCUT=Control+Alt+Super+F10`.
+
+The [native fixture](../tests/desktop/macos-dispatch-fixture.m) simulated
+gestures, focus and key delivery with no Accessibility selection data.
+It used a private AppKit pasteboard. The [host tests](../tests/desktop/macos.test.js)
+verified one Copy across two subscribers, repeated and failed reads, idle
+and protected input, Stop and Cancel, restoration of text, HTML and binary
+data, preservation of a newer copy and coordination with Paste. Live Copy
+in Chrome, Terminal, Safari and TextEdit was not tested.
 
 ### Issue #417 validation
 
