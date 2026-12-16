@@ -1,7 +1,0 @@
-:root { color-scheme: dark; font: 14px system-ui, sans-serif; }
-body { margin: 0; padding: 4px 12px; background: #171a22; color: #f6f7fa; }
-.activity { display: flex; gap: 12px; align-items: center; min-height: 50px; }
-strong { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-width: 6rem; }
-[role="status"] { overflow-wrap: anywhere; }
-.activity[data-recording="true"] strong::before { content: ''; display: inline-block; background: #fa6868; width: 9px; height: 9px; border-radius: 50%; margin-right: 8px; }
-button { font: inherit; padding: 6px 9px; cursor: pointer; }
