@@ -720,12 +720,13 @@ test('macOS Selected Text keeps a complete page across slow, recovered and slow 
   }
 });
 
-test('macOS Selected Text verifies the child of a recovered page before markers fail again', async t => {
+test('macOS Selected Text verifies the child of a readable page before markers fail', async t => {
   const tool = await compileDispatchFixture(t);
   for (const bundle of ['com.google.Chrome', 'com.apple.Safari']) {
     const page = { bundle, webParent: true, marker: 'opaque', text: 'two\nmore', delay: 0.1, focusDelay: 0.1 };
-    for (const [path, previous, child] of [
+    for (const [path, previous, child, startWithoutMarkers] of [
       ['inherited', 'more', { childDirect: 'two' }],
+      ['slow direct without prior marker timeout', 'more', { childDirect: 'two', directDelay: 1.5 }, true],
       ['slow direct', undefined, { childDirect: 'two', directDelay: 0.3 }],
       ['range only', undefined, { range: 'two', childRangeDelay: 0.3 }],
       ['attributed range after direct timeout', 'more',
@@ -746,8 +747,11 @@ test('macOS Selected Text verifies the child of a recovered page before markers 
               }
               return state;
             };
-            // A fragment delivered before recovery may also occur in the new page.
-            await configure({ fieldRole: 'AXStaticText', provider: { ...page, childDirect: previous, delay: 2.5 } });
+            // A fragment delivered before the page becomes readable may also occur in it.
+            const start = startWithoutMarkers
+              ? { bundle, webParent: true, focusDelay: page.focusDelay }
+              : { ...page, delay: 2.5 };
+            await configure({ fieldRole: 'AXStaticText', provider: { ...start, childDirect: previous } });
             await controller.start({ selectedText: true, displays: [], graph: {} });
             await controller.observeSelection(controller.current.id);
             const expected = previous ? [previous] : [];

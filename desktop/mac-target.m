@@ -485,7 +485,7 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, 
     NSString *descendant = nil;
     NSString *text = protected ? @"" : nil;
     AXError readError = kAXErrorSuccess;
-    BOOL unresolvedRange = NO, webTimeout = NO, webFallback = NO;
+    BOOL unresolvedRange = NO, webTimeout = NO, descendantTimeout = NO, webFallback = NO;
     for (id item in candidates) {
         if (query->error) break;
         if (text.length && item != webArea && item != textField) continue;
@@ -502,7 +502,10 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, 
         }
         NSString *selection = readSelectedText((__bridge AXUIElementRef)item, item == webArea, pass,
                                                &attempt, &unresolvedRange, &webFallback);
-        if (item == webArea && attempt.error == kAXErrorCannotComplete) webTimeout = YES;
+        if (attempt.error == kAXErrorCannotComplete) {
+            if (item == webArea) webTimeout = YES;
+            else descendantTimeout = YES;
+        }
         readError = selection.length || (item == webArea && text.length)
             ? kAXErrorSuccess : selectionError(readError, attempt.error);
         // Unsupported ancestors must not erase a confirmed empty selection.
@@ -595,7 +598,12 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, 
         // A fragment from a child-only poll can suppress a duplicate in the
         // meantime, but must not prevent sampling the newly readable page.
         if (!descendant.length) descendant = nil;
-        if (complete) webSelection.sample = descendant ? DescendantVerified : sample;
+        if (complete) {
+            webSelection.sample = descendant ? DescendantVerified : sample;
+            // The page satisfied this poll, but its child may still need the
+            // longer, page-first retry to verify the fragment on the next one.
+            if (descendantTimeout && webSelection.sample != DescendantVerified) slowSelectionPID = pid;
+        }
         if (newPage && !webSelection.completeText && !descendant && webSelection.descendant &&
             [text containsString:webSelection.descendant])
             descendant = webSelection.descendant;
