@@ -356,8 +356,10 @@ requests Chrome’s web accessibility tree while observing selections. It can
 take a few seconds to become available. The helper checks web text markers
 for Chrome and Safari pages, and reads selected text or ranges in Chrome
 text fields, Terminal.app and TextEdit. Support depends on the focused view
-exposing the selection. [Native fixtures](evidence/desktop-436.md) cover
-these paths. Live app checks were unavailable without Accessibility access.
+exposing the selection. Each poll allows up to three seconds, including a
+final focus check. Selections can be missed when the app responds slowly.
+[Native fixtures](evidence/desktop-436.md) cover these paths. Live selections
+in these apps remain unverified.
 
 If the available reads time out or the focused item does not support
 selection, **Run graphs** and the indicator show each warning once per

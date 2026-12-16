@@ -360,525 +360,72 @@ test('macOS Cancel ends active AX observation and lets a fresh session emit the 
   await controller.stop();
 });
 
-test('macOS Selected Text retries Chrome activation and disables only successful requests', async t => {
+test('macOS Selected Text reads exposed Chrome fields and balances successful tree activation', async t => {
   const { configure, controller, selections } = dispatchFixture(t, await compileDispatchFixture(t));
-  const chrome = { bundle: 'com.google.Chrome', webParent: true, marker: 'opaque', text: 'page', activationDelay: 1.5 };
-  await configure({ selection: 'previous' });
-  await controller.start({ selectedText: true, displays: [], graph: {} });
-  const { id } = controller.current;
-  assert.equal(await controller.observeSelection(id), 'previous');
-
-  let state = await configure({ frontPid: 200, provider: chrome, advance: 500 });
-  assert.equal(state.chromeEnables, 1);
-  assert.match(controller.state.selectionWarning, /timed out/);
-  assert.equal(await controller.observeSelection(id), 'previous');
-  state = await configure({ advance: 400 });
-  assert.equal(state.chromeEnables, 1);
-  state = await configure({ advance: 400 });
-  assert.equal(state.chromeEnables, 2);
-  assert.equal(state.globalAXTimeout, 2);
-  assert.equal(controller.state.selectionWarning, '');
-  assert.equal(await controller.observeSelection(id), 'page');
-  state = await configure({ advance: 1000 });
-  assert.equal(state.chromeEnables, 2);
-
-  const field = { bundle: chrome.bundle, activationUnsupported: true, direct: 'field' };
-  await configure({ frontPid: 300, provider: field, advance: 500 });
-  state = await configure({ advance: 500 });
-  assert.equal(state.chromeEnables, 3);
-  await configure({ frontPid: 400, provider: chrome, advance: 500 });
-  await controller.stop();
-  state = await configure();
-  assert.equal(state.chromeEnables, 4);
-  assert.equal(state.chromeDisables, 1);
-  assert.deepEqual(selections.map(update => update.text), ['previous', 'page', 'field']);
-});
-
-test('macOS Selected Text reads Chrome fields while tree activation keeps timing out', async t => {
-  const { configure, controller, selections } = dispatchFixture(t, await compileDispatchFixture(t));
+  const bundle = 'com.google.Chrome';
   const direct = '  Chrome café\t東京🙂\n ';
-  const field = { bundle: 'com.google.Chrome', direct, activationDelay: 2.5 };
-  await configure({ fieldRole: 'AXTextField', provider: field });
+  await configure({ fieldRole: 'AXTextField', provider: { bundle, direct, activationDelay: 2.5 } });
   await controller.start({ selectedText: true, displays: [], graph: {} });
-  const { id } = controller.current;
-  await controller.observeSelection(id);
-  for (let i = 0; i < 3; i++) await configure({ advance: 1000 });
-  const state = await configure();
-  assert.ok(state.chromeEnables >= 2);
-  assert.ok(state.selectionReads > 0);
-  assert.equal(await controller.observeSelection(id), direct);
-  assert.equal(controller.state.selectionWarning, '');
-  await configure({ provider: { ...field, direct: '' }, advance: 1000 });
-  assert.equal(await controller.observeSelection(id), direct);
-  // Two consecutive two-second timeouts would exhaust the three-second poll.
-  const page = { ...field, marker: 'opaque', text: 'page', direct: 'page', delay: 2.5 };
-  await configure({ fieldRole: 'AXWebArea', provider: page, advance: 1000 });
-  await configure({ advance: 1000 });
-  assert.equal(await controller.observeSelection(id), page.direct);
-  await configure({ provider: { ...page, activationDelay: 0, delay: 0, text: 'complete' }, advance: 1000 });
-  assert.deepEqual(selections.map(update => update.text), [direct, 'page', 'complete']);
+  assert.equal(await controller.observeSelection(controller.current.id), direct);
+  assert.equal((await configure()).chromeEnables, 1);
+
+  const page = { bundle, marker: 'opaque', text: 'page' };
+  await configure({ fieldRole: 'AXWebArea', provider: page, advance: 500 });
+  assert.equal((await configure({ advance: 500 })).chromeEnables, 2);
+  await configure({ frontPid: 200, fieldRole: 'AXTextField',
+    provider: { bundle, activationUnsupported: true, direct: 'field' }, advance: 500 });
+  assert.equal((await configure({ advance: 500 })).chromeEnables, 3);
   await controller.stop();
   assert.equal((await configure()).chromeDisables, 1);
+  assert.deepEqual(selections.map(update => update.text), [direct, page.text, 'field']);
 });
 
-test('macOS Selected Text retries Chrome editable ranges when markers keep timing out', async t => {
-  const tool = await compileDispatchFixture(t);
-  for (const fieldRole of ['AXTextField', 'AXTextArea']) {
-    await t.test(fieldRole, async t => {
-      const { configure, controller, selections, warnings } = dispatchFixture(t, tool);
-      await configure({ fieldRole, selection: 'previous' });
-      await controller.start({ selectedText: true, displays: [], graph: {} });
-      const { id } = controller.current;
-      assert.equal(await controller.observeSelection(id), 'previous');
-      const range = '  か\u3099 café\t東京🙂\n ';
-      const field = { bundle: 'com.google.Chrome', focusDelay: 0.5, marker: 'opaque', delay: 2.5, range };
-      const poll = async (provider, count, options = {}) => {
-        for (let i = 0; i < count; i++) {
-          const state = await configure({ provider, advance: 1000, focused: 0, ...options });
-          assert.ok(state.pollMs <= 3000, `poll took ${state.pollMs} ms`);
-        }
-      };
-      await poll(field, 1);
-      assert.match(controller.state.selectionWarning, /timed out/);
-      assert.equal(await controller.observeSelection(id), 'previous');
-      await poll(field, 3);
-      const recovered = await controller.observeSelection(id);
-      await poll(field, 36);
-      assert.equal(await controller.observeSelection(id), range);
-      assert.equal(recovered, range);
-      assert.equal(controller.state.selectionWarning, '');
-      assert.equal(warnings.length, 1);
-
-      await poll({ ...field, range: 'stale', moveOnRange: true }, 4);
-      await poll({ ...field, range: 'protected' }, 4, { protectedContent: true });
-      await poll({ ...field, range: 'next', delay: 0.1 }, 1, { protectedContent: false });
-      assert.deepEqual(selections.map(update => update.text), ['previous', range, 'next']);
-      await controller.stop();
-    });
-  }
-});
-
-test('macOS Selected Text reads Safari text and ranges when web markers keep timing out', async t => {
+test('macOS Selected Text skips an unverified result at the poll deadline and resumes polling', async t => {
   const { configure, controller, selections, warnings } = dispatchFixture(t, await compileDispatchFixture(t));
-  const text = '  Safari café\n\t東京🙂 ';
-  const page = { bundle: 'com.apple.Safari', marker: 'opaque', text, direct: text, delay: 2.5 };
-  await configure({ fieldRole: 'AXWebArea', provider: page });
+  await configure({ fieldRole: 'AXWebArea', selection: 'previous' });
   await controller.start({ selectedText: true, displays: [], graph: {} });
-  const { id } = controller.current;
-  await controller.observeSelection(id);
-  for (let i = 0; i < 3; i++) await configure({ advance: 1000 });
-  const state = await configure();
-  assert.ok(state.markerReads >= 2);
-  assert.ok(state.selectionReads > 0);
-  assert.equal(await controller.observeSelection(id), text);
+  const current = () => controller.observeSelection(controller.current.id);
+  assert.equal(await current(), 'previous');
+
+  // The marker fits, but its final focus check would take the poll past three seconds.
+  const page = { bundle: 'com.apple.Safari', marker: 'opaque', text: 'unverified',
+    focusDelay: 0.8, delay: 1.5, recheckDelay: 0.9 };
+  const failed = await configure({ provider: page, advance: 500 });
+  assert.equal(failed.markerReads, 1);
+  assert.ok(failed.pollMs <= 3000);
+  assert.match(controller.state.selectionWarning, /timed out/);
+  assert.equal(await current(), 'previous');
+  const recovered = await configure({ provider: { ...page, text: 'first\nsecond', recheckDelay: 0.1 }, advance: 1000 });
+  assert.ok(recovered.pollMs <= 3000);
   assert.equal(controller.state.selectionWarning, '');
-  await configure({ provider: { ...page, direct: 'stale', moveFocus: true }, advance: 1000 });
-  const protectedState = await configure({ protectedContent: true, provider: page, advance: 1000 });
-  assert.equal(protectedState.selectionReads, state.selectionReads + 1);
-  assert.equal(await controller.observeSelection(id), text);
-  const range = '  range\n東京🙂 ';
-  await configure({ protectedContent: false, provider: { ...page, direct: '', range }, advance: 1000 });
-  await configure({ provider: { ...page, direct: '' }, advance: 1000 });
-  assert.equal(await controller.observeSelection(id), range);
+  assert.equal(await current(), 'first\nsecond');
+  assert.deepEqual(selections.map(update => update.text), ['previous', 'first\nsecond']);
   assert.equal(warnings.length, 1);
-  await configure({ provider: { ...page, delay: 0, text: 'complete', direct: 'partial' }, advance: 1000 });
-  assert.deepEqual(selections.map(update => update.text), [text, range, 'complete']);
   await controller.stop();
 });
 
-test('macOS Selected Text reserves time for slow web selections after marker timeouts', async t => {
-  const tool = await compileDispatchFixture(t);
-  for (const bundle of ['com.google.Chrome', 'com.apple.Safari']) {
-    for (const path of ['direct', 'range']) {
-      await t.test(`${bundle} ${path}`, async t => {
-        const { configure, controller, selections, warnings } = dispatchFixture(t, tool);
-        await configure({ fieldRole: 'AXWebArea', selection: 'previous' });
-        await controller.start({ selectedText: true, displays: [], graph: {} });
-        const { id } = controller.current;
-        assert.equal(await controller.observeSelection(id), 'previous');
-        const short = '  か\u3099 東京🙂\t\n';
-        const page = { bundle, marker: 'opaque', text: 'complete', delay: 2.5,
-          [path]: short, [path + 'Delay']: 1.5 };
-        const poll = async provider => {
-          const state = await configure({ provider, focused: 0, advance: 1000 });
-          assert.ok(state.pollMs <= 3000, `poll took ${state.pollMs} ms`);
-        };
-        await poll(page);
-        assert.match(controller.state.selectionWarning, /timed out/);
-        assert.equal(await controller.observeSelection(id), 'previous');
-        await poll(page);
-        await poll(page);
-        assert.equal(await controller.observeSelection(id), short);
-        assert.equal(controller.state.selectionWarning, '');
+test('macOS Selected Text distinguishes unchanged and changed children after a slow initial focus lookup', async t => {
+  const { configure, controller, selections } = dispatchFixture(t, await compileDispatchFixture(t));
+  const child = { bundle: 'com.google.Chrome', webParent: true, childDirect: 'more' };
+  await configure({ fieldRole: 'AXStaticText', provider: child });
+  await controller.start({ selectedText: true, displays: [], graph: {} });
+  const current = () => controller.observeSelection(controller.current.id);
+  assert.equal(await current(), 'more');
+  const page = { ...child, marker: 'opaque', text: 'two\nmore', childDirect: '',
+    focusDelay: 0.6, recheckDelay: 0.1, delay: 0.7 };
+  await configure({ provider: page, advance: 500 });
+  assert.equal(await current(), page.text);
+  const sampled = await configure({ provider: { ...page, childDirect: 'two', directDelay: 1.4 }, advance: 500 });
+  assert.ok(sampled.pollMs <= 3000);
 
-        // A second unresponsive representation must not starve the working
-        // one. Discard its reply if focus changed during the marker probe.
-        const long = short.repeat(1024);
-        const other = path === 'direct' ? { range: 'late', rangeDelay: 2.5 } : { directDelay: 2.5 };
-        const slow = { ...page, ...other, [path]: long, focusDelay: 0.2 };
-        await poll(slow);
-        if (path === 'range') await poll(slow);
-        await poll({ ...slow, moveFocus: true });
-        assert.equal(await controller.observeSelection(id), short);
-        await poll(slow);
-        assert.equal(await controller.observeSelection(id), long);
-        assert.equal(controller.state.selectionWarning, '');
-
-        // Restore the full marker budget after success, and prefer a fast
-        // marker even during a retry reserved for conventional reads.
-        await poll({ ...page, delay: 1.5 });
-        await poll(page);
-        await poll({ ...page, delay: 0.1, text: 'recovered' });
-        assert.deepEqual(selections.map(update => update.text), ['previous', short, long, page.text, 'recovered']);
-        assert.equal(warnings.length, 1);
-        await controller.stop();
-      });
-    }
-  }
-});
-
-test('macOS Selected Text budgets primary retries for a faster final focus check', async t => {
-  const tool = await compileDispatchFixture(t);
-  const text = 'first\nsecond';
-  const page = { marker: 'opaque', delay: 1.5, text };
-  for (const [bundle, fieldRole, read] of [
-    ['com.google.Chrome', 'AXWebArea', page],
-    ['com.apple.Safari', 'AXWebArea', page],
-    ['com.google.Chrome', 'AXTextField', { direct: text, directDelay: 1.5 }],
-    ['com.apple.Terminal', 'AXWindow', { terminal: true, range: text, rangeDelay: 1.5 }],
-  ]) {
-    await t.test(`${bundle} ${fieldRole}`, async t => {
-      const { configure, controller, selections, warnings } = dispatchFixture(t, tool);
-      await configure({ fieldRole, selection: 'previous' });
-      await controller.start({ selectedText: true, displays: [], graph: {} });
-      const current = () => controller.observeSelection(controller.current.id);
-      assert.equal(await current(), 'previous');
-      const provider = { bundle, focusDelay: 0.8, recheckDelay: 0.1, ...read };
-      const poll = async (overrides = {}) => {
-        const state = await configure({ provider: { ...provider, ...overrides }, advance: 1000 });
-        assert.ok(state.pollMs <= 3000, `poll took ${state.pollMs} ms`);
-      };
-      await poll();
-      assert.equal(await current(), 'previous');
-      assert.match(controller.state.selectionWarning, /timed out/);
-      await poll();
-      assert.equal(await current(), text);
-      assert.equal(controller.state.selectionWarning, '');
-      for (let i = 2; i < 40; i++) await poll();
-      // A previous fast check cannot authorize a result when this check
-      // runs out of time or the selection read itself moves focus.
-      if (read.marker) await poll({ text: 'stale', moveFocus: true });
-      else if (read.range) await poll({ range: 'stale', moveOnRange: true });
-      else await poll({ direct: 'unverified', recheckDelay: 0.9 });
-      assert.equal(await current(), text);
-      assert.equal(warnings.length, 1);
-      assert.deepEqual(selections.map(update => update.text), ['previous', text]);
-      await controller.stop();
-    });
-  }
-});
-
-test('macOS Selected Text bounds web retries and slow focus checks in the same poll', async t => {
-  const tool = await compileDispatchFixture(t);
-  for (const bundle of ['com.google.Chrome', 'com.apple.Safari']) {
-    for (const path of ['direct', 'range']) {
-      for (const [fieldRole, focusDelay] of [
-        ['AXStaticText', 0], ['AXWebArea', 0.5], ['AXWebArea', 0.7], ['AXStaticText', 0.7],
-      ]) {
-        await t.test(`${bundle} ${fieldRole} ${path} focus=${focusDelay}`, async t => {
-          const { configure, controller, selections, warnings } = dispatchFixture(t, tool);
-          await configure({ fieldRole, selection: 'previous' });
-          await controller.start({ selectedText: true, displays: [], graph: {} });
-          const { id } = controller.current;
-          assert.equal(await controller.observeSelection(id), 'previous');
-          const text = '  か\u3099 東京🙂\t\n';
-          const provider = { bundle, marker: 'opaque', text: 'complete', delay: 2.5,
-            [path]: text, [path + 'Delay']: 1.5, focusDelay };
-          if (fieldRole === 'AXStaticText') {
-            Object.assign(provider, { webParent: true, childDirect: '' });
-            if (path === 'range') provider.childRangeDelay = 2.5;
-          }
-          const durations = [];
-          for (let poll = 0; poll < 10; poll++) {
-            const state = await configure({ provider, advance: 1000 });
-            durations.push(state.pollMs);
-            if (!poll) {
-              assert.equal(await controller.observeSelection(id), 'previous');
-              assert.match(controller.state.selectionWarning, /timed out/);
-            }
-          }
-          assert.ok(Math.max(...durations) <= 3000, `polls in ms: ${durations}`);
-          assert.deepEqual(selections.map(update => update.text), ['previous', text]);
-          assert.equal(warnings.length, 1);
-          await controller.stop();
-        });
-      }
-    }
-  }
-});
-
-test('macOS Selected Text keeps complete web ranges and verifies slow child fallbacks', async t => {
-  const tool = await compileDispatchFixture(t);
-  for (const bundle of ['com.google.Chrome', 'com.apple.Safari']) {
-    const start = async t => {
-      const { configure, controller, selections, warnings } = dispatchFixture(t, tool);
-      await configure({ fieldRole: 'AXStaticText', selection: 'previous' });
-      await controller.start({ selectedText: true, displays: [], graph: {} });
-      const current = () => controller.observeSelection(controller.current.id);
-      assert.equal(await current(), 'previous');
-      const poll = async (provider, count) => {
-        for (let i = 0; i < count; i++) {
-          const state = await configure({ provider: { bundle, webParent: true, ...provider }, advance: 1000 });
-          assert.ok(state.pollMs <= 3000, `poll took ${state.pollMs} ms`);
-        }
-      };
-      return { controller, current, selections, warnings, poll };
-    };
-    for (const delay of [0.5, 0.7]) {
-      await t.test(`${bundle} retains the complete page with focus=${delay}`, async t => {
-        const { controller, current, selections, warnings, poll } = await start(t);
-        const page = { childDirect: 'first', marker: 'opaque', delay: 2.5,
-          range: 'first\nsecond', rangeDelay: 1.5, focusDelay: delay };
-        await poll(page, 4);
-        assert.equal(await current(), page.range);
-        await poll(page, 9);
-        assert.deepEqual(selections.map(update => update.text), ['previous', 'first', page.range]);
-
-        // A failed parent lookup must not forget which page supplied the text.
-        await poll({ ...page, parentDelay: 2.5 }, 1);
-        await poll(page, 4);
-        assert.deepEqual(selections.map(update => update.text), ['previous', 'first', page.range]);
-        await poll({ ...page, rangeDelay: 2.5, childDirect: 'changed' }, 4);
-        assert.equal(await current(), 'changed');
-        assert.equal(warnings.length, 1);
-        await controller.stop();
-      });
-
-      await t.test(`${bundle} verifies the slow child with recheck=${delay}`, async t => {
-        const { controller, current, selections, warnings, poll } = await start(t);
-        const child = { childDirect: 'child', directDelay: 1.5, focusDelay: 0.1, recheckDelay: delay };
-        await poll(child, 4);
-        assert.equal(await current(), child.childDirect);
-        await poll(child, 16);
-        assert.deepEqual(selections.map(update => update.text), ['previous', child.childDirect]);
-        assert.equal(warnings.length, 1);
-        await controller.stop();
-      });
-    }
-  }
-});
-
-test('macOS Selected Text keeps a complete page across slow, recovered and slow markers', async t => {
-  const tool = await compileDispatchFixture(t);
-  for (const bundle of ['com.google.Chrome', 'com.apple.Safari']) {
-    for (const path of ['direct', 'range']) {
-      for (const focusDelay of [0.5, 0.7]) {
-        const label = `${bundle} ${path} focus=${focusDelay}`;
-        const text = 'first\nsecond';
-        const page = { bundle, webParent: true, childDirect: 'first', marker: 'opaque',
-          text, [path]: text, [path + 'Delay']: 1.5, focusDelay, delay: 2.5 };
-        // Let the child answer quickly while every page route times out.
-        const unavailable = { bundle, webParent: true, childDirect: 'first', marker: 'opaque',
-          delay: 2.5, range: 'late', rangeDelay: 2.5, focusDelay: 0.1 };
-        const start = async (t, initial) => {
-          const { configure, controller, selections } = dispatchFixture(t, tool);
-          const poll = async (provider, count, options = {}) => {
-            let state;
-            for (let i = 0; i < count; i++) {
-              state = await configure({ provider, advance: 1000, ...options });
-              assert.ok(state.pollMs <= 3000, `poll took ${state.pollMs} ms`);
-            }
-            return state;
-          };
-          const emitted = () => selections.map(update => update.text);
-          await configure({ fieldRole: 'AXStaticText', provider: initial });
-          await controller.start({ selectedText: true, displays: [], graph: {} });
-          await controller.observeSelection(controller.current.id); // First slow poll.
-          return { controller, emitted, poll };
-        };
-
-        await t.test(`${label} recovers before the first verified child`, async t => {
-          const slow = { ...page, directDelay: 1.5 };
-          const { controller, emitted, poll } = await start(t, slow);
-          assert.deepEqual(emitted(), []);
-          await poll({ ...slow, delay: 0.1 }, 1);
-          assert.deepEqual(emitted(), [text]);
-          await poll(slow, 8);
-          assert.deepEqual(emitted(), [text]);
-          await controller.stop();
-        });
-
-        for (const childDirect of ['two', 'first']) {
-          await t.test(`${label} new page followed by child "${childDirect}"`, async t => {
-            const { controller, emitted, poll } = await start(t, page);
-            await poll(page, 3);
-            assert.deepEqual(emitted(), ['first', text]);
-            const next = { ...page, childDirect: 'two', text: 'two\nmore', [path]: 'two\nmore', delay: 0.1 };
-            await poll(next, 3);
-            assert.deepEqual(emitted(), ['first', text, next.text]);
-            const fallback = { ...unavailable, childDirect };
-            await poll(fallback, 4);
-            const expected = ['first', text, next.text];
-            if (childDirect !== next.childDirect) expected.push(childDirect);
-            assert.deepEqual(emitted(), expected);
-            await poll(fallback, 8);
-            assert.deepEqual(emitted(), expected);
-            await controller.stop();
-          });
-        }
-
-        for (const [sample, initial, childDirect] of [
-          ['empty', { childDirect: '' }, 'two'],
-          ['timed-out', { directDelay: 1.5 }, 'more'],
-        ]) {
-          await t.test(`${label} retries the ${sample} child sample after marker recovery`, async t => {
-            const { controller, emitted, poll } = await start(t, page);
-            await poll(page, 3);
-            assert.deepEqual(emitted(), ['first', text]);
-            const recovered = { ...page, text: 'two\nmore', [path]: 'two\nmore', delay: 0.1,
-              childDirect: 'two', directDelay: 0 };
-            const first = await poll({ ...recovered, ...initial }, 1);
-            const expected = ['first', text, recovered.text];
-            assert.deepEqual(emitted(), expected);
-            const steady = await poll(recovered, 6);
-            assert.equal(steady.selectionReads, first.selectionReads + 1);
-            assert.deepEqual(emitted(), expected);
-
-            // Give both conventional page reads their turns before accepting a changed child.
-            const fallback = { ...unavailable, childDirect };
-            await poll(fallback, 2);
-            assert.deepEqual(emitted(), expected);
-            await poll(fallback, 2);
-            if (childDirect !== recovered.childDirect) expected.push(childDirect);
-            assert.deepEqual(emitted(), expected);
-            await poll(fallback, 36);
-            assert.deepEqual(emitted(), expected);
-            await controller.stop();
-          });
-        }
-
-        await t.test(`${label} delivers changes to another part of the same selection`, async t => {
-          const { controller, emitted, poll } = await start(t, page);
-          await poll(page, 3);
-          await poll({ ...page, delay: 0.1 }, 3);
-          await poll({ ...unavailable, childDirect: 'second' }, 4);
-          assert.deepEqual(emitted(), ['first', text, 'second']);
-
-          const next = { bundle, webParent: true, focusDelay, marker: 'opaque',
-            childDirect: 'two', text: 'two\nmore', delay: 0 };
-          await poll(next, 3);
-          await poll({ ...unavailable, childDirect: 'more' }, 4);
-          assert.deepEqual(emitted(), ['first', text, 'second', next.text, 'more']);
-          await controller.stop();
-        });
-
-        await t.test(`${label} recovers after the page fallback`, async t => {
-          const { controller, emitted, poll } = await start(t, page);
-          await poll(page, 3);
-          assert.deepEqual(emitted(), ['first', text]);
-          await poll({ ...page, delay: 0.1 }, 1);
-          await poll(page, 4);
-          assert.deepEqual(emitted(), ['first', text]);
-
-          await poll(unavailable, 8);
-          assert.deepEqual(emitted(), ['first', text]);
-          const changed = { ...unavailable, childDirect: 'changed' };
-          await poll(changed, 4);
-          assert.deepEqual(emitted(), ['first', text, 'changed']);
-
-          // Another focus in the same web area can select the same fragment.
-          const recovered = { ...changed, delay: 0.1, text: 'changed\nsecond' };
-          await poll(recovered, 1);
-          await poll(changed, 1, { focused: 1 });
-          assert.deepEqual(emitted(), ['first', text, 'changed', recovered.text, 'changed']);
-          await controller.stop();
-        });
-      }
-    }
-  }
-});
-
-test('macOS Selected Text verifies the child of a readable page before markers fail', async t => {
-  const tool = await compileDispatchFixture(t);
-  for (const bundle of ['com.google.Chrome', 'com.apple.Safari']) {
-    for (const [path, previous, child, startWithoutMarkers, timing] of [
-      ['inherited', 'more', { childDirect: 'two' }],
-      ['slow direct without prior marker timeout', 'more', { childDirect: 'two', directDelay: 1.5 }, true],
-      ['slow direct and focus without prior marker timeout', 'more',
-        { childDirect: 'two', directDelay: 1.5 }, true, { focusDelay: 0.7 }],
-      ['slow page and direct with fast focus', 'more', { childDirect: 'two', directDelay: 1.9 }, true, { delay: 0.8 }],
-      ['slower initial focus than recheck', 'more', { childDirect: 'two', directDelay: 1.4 }, true,
-        { focusDelay: 0.6, recheckDelay: 0.1, delay: 0.7 }],
-      ['slow page and slower final focus after direct timeout', 'more',
-        { directDelay: 2.5, recheckDelay: 0.2, range: 'two', childRangeDelay: 0.3 }, false, { delay: 0.8 }],
-      ['slow direct', undefined, { childDirect: 'two', directDelay: 0.3 }],
-      ['range only', undefined, { range: 'two', childRangeDelay: 0.3 }],
-      ['attributed range after direct timeout', 'more',
-        { directDelay: 2.5, focusDelay: 0.7, range: 'two', childRangeDelay: 0.3, styled: true }],
-    ]) {
-      const page = { bundle, webParent: true, marker: 'opaque', text: 'two\nmore', delay: 0.1, focusDelay: 0.1, ...timing };
-      for (const [sample, initial] of [
-        ['missing', {}], ['empty', { childDirect: '' }], ['timed out', { childDirect: 'two', directDelay: 2.5 }],
-      ]) {
-        for (const childDirect of ['two', 'more']) {
-          await t.test(`${bundle} ${path}, initially ${sample}, fallback "${childDirect}"`, async t => {
-            const { configure, controller, selections } = dispatchFixture(t, tool);
-            const emitted = () => selections.map(update => update.text);
-            const poll = async (provider, count) => {
-              let state;
-              for (let i = 0; i < count; i++) {
-                state = await configure({ provider: { ...page, ...provider }, advance: 1000 });
-                assert.ok(state.pollMs <= 3000, `poll took ${state.pollMs} ms`);
-              }
-              return state;
-            };
-            // A fragment delivered before the page becomes readable may also occur in it.
-            const start = startWithoutMarkers
-              ? { bundle, webParent: true, focusDelay: page.focusDelay }
-              : { ...page, delay: 2.5 };
-            await configure({ fieldRole: 'AXStaticText', provider: { ...start, childDirect: previous } });
-            await controller.start({ selectedText: true, displays: [], graph: {} });
-            await controller.observeSelection(controller.current.id);
-            const expected = previous ? [previous] : [];
-            assert.deepEqual(emitted(), expected);
-            const first = await poll(initial, 1);
-            expected.push(page.text);
-            assert.deepEqual(emitted(), expected);
-            const sampled = await poll(child, 2);
-            const steady = await poll(child, 4);
-            assert.equal(steady.markerReads, first.markerReads + 6);
-            assert.deepEqual(emitted(), expected);
-
-            const fallback = { delay: 2.5, childDirect };
-            await poll(fallback, 4);
-            const afterRetries = emitted();
-            await poll(fallback, 36);
-            if (childDirect === 'more') expected.push(childDirect);
-            assert.deepEqual(emitted(), expected);
-            assert.deepEqual(afterRetries, expected);
-            assert.ok(sampled.selectionReads > first.selectionReads);
-            assert.equal(steady.selectionReads, sampled.selectionReads);
-            await controller.stop();
-          });
-        }
-      }
-    }
-    await t.test(`${bundle} reserves a known slower recheck while the child stays unavailable`, async t => {
-      const { configure, controller, selections, warnings } = dispatchFixture(t, tool);
-      const provider = { bundle, webParent: true, marker: 'opaque', text: 'two\nmore',
-        delay: 0.8, directDelay: 2.5, focusDelay: 0.1, recheckDelay: 0.2 };
-      await configure({ fieldRole: 'AXStaticText', provider });
-      await controller.start({ selectedText: true, displays: [], graph: {} });
-      assert.equal(await controller.observeSelection(controller.current.id), provider.text);
-      for (let i = 0; i < 4; i++) {
-        const state = await configure({ advance: 1000 });
-        assert.ok(state.pollMs <= 3000, `poll took ${state.pollMs} ms`);
-      }
-      assert.deepEqual(warnings, []);
-      assert.deepEqual(selections.map(update => update.text), [provider.text]);
-      await controller.stop();
-    });
-  }
+  const unavailable = { ...page, delay: 2.5, childDirect: 'two' };
+  const unchanged = await configure({ provider: unavailable, advance: 500 });
+  assert.ok(unchanged.pollMs <= 3000);
+  assert.equal(await current(), page.text);
+  await configure({ provider: { ...unavailable, childDirect: 'more' }, advance: 500 });
+  assert.equal(await current(), 'more');
+  assert.deepEqual(selections.map(update => update.text), ['more', page.text, 'more']);
+  await controller.stop();
 });
 
 test('macOS Selected Text keeps the complete page when a web marker cannot be resolved', async t => {
@@ -908,38 +455,18 @@ test('macOS Selected Text keeps the complete page when a web marker cannot be re
   }
 });
 
-test('macOS Selected Text budgets activation, discovery and a slower final focus check', async t => {
-  const { configure, controller, selections, warnings } = dispatchFixture(t, await compileDispatchFixture(t));
-  await configure({ fieldRole: 'AXStaticText', selection: 'previous' });
+test('macOS Selected Text rejects a web parent from a different process before reading', async t => {
+  const { configure, controller, selections } = dispatchFixture(t, await compileDispatchFixture(t));
+  const page = { bundle: 'com.google.Chrome', webParent: true, childDirect: 'child', marker: 'opaque', text: 'page' };
+  await configure({ fieldRole: 'AXStaticText', provider: { ...page, parentPID: 200 } });
   await controller.start({ selectedText: true, displays: [], graph: {} });
-  const { id } = controller.current;
-  assert.equal(await controller.observeSelection(id), 'previous');
-  const page = { bundle: 'com.google.Chrome', webParent: true, childDirect: '',
-    marker: 'opaque', text: 'complete', direct: 'page', focusDelay: 0.1 };
-  const poll = async provider => {
-    const state = await configure({ provider: { ...page, ...provider }, advance: 1000 });
-    assert.ok(state.pollMs <= 3000, `poll took ${state.pollMs} ms`);
-    return state;
-  };
-  const first = await poll({ activationDelay: 1.5 });
-  const second = await poll({ activationDelay: 1.5, roleDelay: 0.7, parentDelay: 1.2 });
-  assert.equal(second.chromeEnables, 2);
-  assert.equal(second.selectionReads, first.selectionReads);
-  assert.equal((await poll({ roleDelay: 0.9, parentDelay: 1.5 })).markerReads, 0);
-  assert.match(controller.state.selectionWarning, /timed out/);
-  assert.equal((await poll({ parentPID: 200 })).selectionReads, first.selectionReads);
-  assert.match(controller.state.selectionWarning, /does not expose/);
-  await poll({ delay: 1.5, recheckDelay: 2.5 });
-  assert.equal(await controller.observeSelection(id), 'previous');
-  assert.equal(warnings.length, 2);
-  const slow = { delay: 2.5, directDelay: 1.5, recheckDelay: 0.9 };
-  for (let i = 0; i < 5; i++) await poll(slow);
-  assert.equal(await controller.observeSelection(id), 'page');
-  await poll({ delay: 0.1 });
-  assert.equal(controller.state.selectionWarning, '');
-  assert.deepEqual(selections.map(update => update.text), ['previous', 'page', 'complete']);
+  assert.equal(await controller.observeSelection(controller.current.id), undefined);
+  const blocked = await configure();
+  assert.equal(blocked.selectionReads, 0);
+  assert.equal(blocked.markerReads, 0);
+  await configure({ provider: page, advance: 500 });
+  assert.deepEqual(selections.map(update => update.text), [page.text]);
   await controller.stop();
-  assert.equal((await configure()).chromeDisables, 1);
 });
 
 test('macOS Selected Text restores system focus timeouts across Paste and selection polls', async t => {
@@ -950,19 +477,17 @@ test('macOS Selected Text restores system focus timeouts across Paste and select
   await target.request('authorize', 'A');
   await target.request('observe-selection', 'A');
   const page = { bundle: 'com.apple.Safari', focusDelay: 0.35, marker: 'opaque',
-    delay: 2.5, text: 'complete', direct: 'page', directDelay: 1.5 };
-  for (let poll = 0; poll < 3; poll++) {
-    const state = await configure({ provider: page, advance: 1000 });
-    assert.ok(state.pollMs <= 3000);
-    assert.equal(state.globalAXTimeout, poll ? 2 : 1);
-  }
+    delay: 1.5, text: 'page' };
+  const state = await configure({ provider: page, advance: 1000 });
+  assert.ok(state.pollMs <= 3000);
+  assert.equal(state.globalAXTimeout, 2);
   assert.deepEqual(selections, ['previous', 'page']);
   await target.request('insert', 'A', 'skip');
   const skipped = await configure();
   assert.equal(skipped.globalAXTimeout, 0.25);
   assert.equal(skipped.keyDowns, 0);
   assert.deepEqual(skipped.clipboard, originalClipboard);
-  const recovered = await configure({ provider: { ...page, delay: 1.5 }, advance: 1000 });
+  const recovered = await configure({ provider: { ...page, text: 'complete' }, advance: 1000 });
   assert.equal(recovered.globalAXTimeout, 2);
   assert.deepEqual(selections, ['previous', 'page', 'complete']);
   await target.request('stop-selection', 'A');
@@ -990,10 +515,8 @@ test('macOS Selected Text falls back across AX providers after optional query fa
       await controller.start({ selectedText: true, displays: [], graph: {} });
       const { id } = controller.current;
       assert.equal(await controller.observeSelection(id), 'previous');
-      await configure({ fieldRole, provider, axFailure });
-      let state;
-      for (let poll = 0; poll < 4; poll++) state = await configure({ advance: 1000 });
-      assert.equal(state.markerReads, provider.webParent ? 4 : 0);
+      const state = await configure({ fieldRole, provider, axFailure, advance: 500 });
+      assert.equal(state.markerReads, provider.webParent ? 1 : 0);
       assert.equal(await controller.observeSelection(id), text);
       assert.deepEqual(selections.map(update => update.text), ['previous', text]);
       assert.deepEqual(warnings, []);
@@ -1002,165 +525,24 @@ test('macOS Selected Text falls back across AX providers after optional query fa
   }
 });
 
-test('macOS Selected Text keeps a readable descendant when the web area times out', async t => {
-  const tool = await compileDispatchFixture(t);
-  for (const bundle of ['com.google.Chrome', 'com.apple.Safari']) {
-    await t.test(bundle, async t => {
-      const { configure, controller, selections, warnings } = dispatchFixture(t, tool);
-      await configure({ selection: 'previous' });
-      await controller.start({ selectedText: true, displays: [], graph: {} });
-      const { id } = controller.current;
-      assert.equal(await controller.observeSelection(id), 'previous');
-      const childDirect = '  か\u3099 東京🙂\t\n';
-      const page = { bundle, webParent: true, childDirect };
-      await configure({ fieldRole: 'AXStaticText', provider: page, axFailure: 'AXSelectedTextRange' });
-      for (let poll = 0; poll < 4; poll++) {
-        await configure({ advance: 1000 });
-        assert.equal(await controller.observeSelection(id), childDirect);
-      }
-      // A slow preferred representation still gets a longer attempt, even
-      // when the initial timeout produced usable text and no warning.
-      const text = childDirect + '  café\n🙂'.repeat(1024);
-      const full = { ...page, marker: 'opaque', text, delay: 1.5 };
-      await configure({ axFailure: '', provider: full, advance: 1000 });
-      await configure({ advance: 1000 });
-      assert.equal(await controller.observeSelection(id), text);
-
-      const fallback = { ...full, childDirect: text + '\t', delay: 2.5, range: 'late', rangeDelay: 2.5 };
-      await configure({ provider: { ...fallback, moveFocus: true }, advance: 1000 });
-      assert.equal(await controller.observeSelection(id), text);
-      const retry = await configure({ focused: 0, provider: fallback, advance: 1000 });
-      assert.equal(retry.globalAXTimeout, 2);
-      assert.ok(retry.pollMs <= 3000);
-      assert.equal(await controller.observeSelection(id), fallback.childDirect);
-      await configure({ provider: { ...full, text: '短🙂', delay: 0 }, advance: 1000 });
-      assert.deepEqual(selections.map(update => update.text), ['previous', childDirect, text, fallback.childDirect, '短🙂']);
-      assert.deepEqual(warnings, []);
-      // Even the descendant may need a full retry after the web reads fail.
-      const slowChild = { ...fallback, childDirect: '  slow\t東京🙂 ', directDelay: 1.5 };
-      await configure({ provider: slowChild, advance: 1000 });
-      assert.match(controller.state.selectionWarning, /timed out/);
-      assert.equal(await controller.observeSelection(id), '短🙂');
-      const recovered = await configure({ advance: 1000 });
-      assert.ok(recovered.pollMs <= 3000);
-      assert.equal(await controller.observeSelection(id), slowChild.childDirect);
-      assert.equal(controller.state.selectionWarning, '');
-      const slowPage = { ...page, direct: text, directDelay: 1.9 };
-      await configure({ provider: slowPage, axFailure: 'AXSelectedTextRange', advance: 1000 });
-      assert.equal(await controller.observeSelection(id), text);
-
-      // A valid child is still only a fallback for a complete page range.
-      const partial = { ...fallback, childDirect: 'first', range: 'first\nsecond', rangeDelay: 1.5 };
-      await configure({ focused: 1, provider: partial, axFailure: '', advance: 1000 });
-      assert.equal(await controller.observeSelection(id), partial.childDirect);
-      await configure({ advance: 1000 });
-      assert.equal(await controller.observeSelection(id), partial.range);
-      const delivered = selections.length;
-      for (let poll = 0; poll < 4; poll++) await configure({ advance: 1000 });
-      assert.equal(selections.length, delivered);
-      const childOnly = { ...partial, rangeDelay: 2.5, childDirect: 'child only' };
-      for (let poll = 0; poll < 3; poll++) await configure({ provider: childOnly, advance: 1000 });
-      assert.equal(await controller.observeSelection(id), childOnly.childDirect);
-      await controller.stop();
-    });
-  }
-});
-
-test('macOS Selected Text budgets a range retry after a persistent direct timeout', async t => {
-  const tool = await compileDispatchFixture(t);
-  for (const [name, fieldRole, app] of [
-    ['Chrome field', 'AXTextField', { bundle: 'com.google.Chrome' }],
-    ['Terminal area', 'AXTextArea', { bundle: 'com.apple.Terminal' }],
-    ['Terminal window', 'AXWindow', { bundle: 'com.apple.Terminal', terminal: true, styled: true }],
-    ['TextEdit', 'AXTextArea', { bundle: 'com.apple.TextEdit' }],
-  ]) {
-    await t.test(name, async t => {
-      const { configure, controller, selections, warnings } = dispatchFixture(t, tool);
-      await configure({ selection: 'previous' });
-      await controller.start({ selectedText: true, displays: [], graph: {} });
-      const { id } = controller.current;
-      assert.equal(await controller.observeSelection(id), 'previous');
-      const range = '  café 東京🙂\n\tか\u3099  ';
-      const provider = { ...app, directDelay: 2.5, rangeDelay: 1.5, range };
-      await configure({ fieldRole, provider, advance: 1000 });
-      assert.match(controller.state.selectionWarning, /timed out/);
-      assert.equal(await controller.observeSelection(id), 'previous');
-      for (let poll = 1; poll < 4; poll++) {
-        const state = await configure({ advance: 1000 });
-        assert.ok(state.pollMs <= 3000, `poll took ${state.pollMs} ms`);
-        assert.equal(await controller.observeSelection(id), range);
-        assert.equal(controller.state.selectionWarning, '');
-      }
-      const long = { ...provider, range: range.repeat(1024), focusDelay: 0.2 };
-      await configure({ provider: { ...long, moveOnRange: true }, advance: 1000 });
-      assert.equal(await controller.observeSelection(id), range);
-      const state = await configure({ focused: 0, provider: long, advance: 1000 });
-      assert.ok(state.pollMs <= 3000);
-      assert.equal(await controller.observeSelection(id), long.range);
-      await configure({ provider: { ...app, direct: 'recovered', directDelay: 1.5 }, advance: 1000 });
-      await configure({ provider: { ...app, direct: '' }, advance: 1000 });
-      assert.equal(await controller.observeSelection(id), 'recovered');
-      assert.deepEqual(selections.map(update => update.text), ['previous', range, long.range, 'recovered']);
-      const slowDirect = { ...provider, direct: '  direct 東京🙂 ', directDelay: 1.5, rangeDelay: 2.5 };
-      await configure({ provider: slowDirect, advance: 1000 });
-      await configure({ advance: 1000 });
-      assert.equal(await controller.observeSelection(id), slowDirect.direct);
-      assert.equal(controller.state.selectionWarning, '');
-      assert.equal(warnings.length, 1);
-      await controller.stop();
-    });
-  }
-});
-
-test('macOS Selected Text reserves a complete retry when Chrome activation also times out', async t => {
+test('macOS Selected Text discards a Terminal range if focus moves during the read', async t => {
   const { configure, controller, selections, warnings } = dispatchFixture(t, await compileDispatchFixture(t));
-  const chrome = { bundle: 'com.google.Chrome', activationDelay: 2.5 };
-  const field = { ...chrome, directDelay: 2.5, rangeDelay: 1.5, range: '  field\t東京🙂 ' };
-  await configure({ fieldRole: 'AXTextField', provider: field });
+  const terminal = { bundle: 'com.apple.Terminal', terminal: true, range: 'previous' };
+  await configure({ fieldRole: 'AXWindow', provider: terminal });
   await controller.start({ selectedText: true, displays: [], graph: {} });
   const { id } = controller.current;
-  await controller.observeSelection(id);
-  for (let poll = 0; poll < 3; poll++) await configure({ advance: 1000 });
-  assert.equal(await controller.observeSelection(id), field.range);
-
-  const page = { ...chrome, webParent: true, marker: 'opaque', delay: 1.5, text: 'first\nsecond' };
-  await configure({ fieldRole: 'AXStaticText', provider: { ...page, childRangeDelay: 2.5 }, advance: 1000 });
-  await configure({ advance: 1000 });
-  assert.equal(await controller.observeSelection(id), page.text);
-  for (let poll = 0; poll < 4; poll++) {
-    await configure({ provider: { ...page, childDirect: 'first' }, advance: 1000 });
-  }
-  assert.deepEqual(selections.map(update => update.text), [field.range, page.text]);
-  assert.equal(warnings.length, 1);
+  assert.equal(await controller.observeSelection(id), terminal.range);
+  await configure({ provider: { ...terminal, range: 'stale', moveOnRange: true }, advance: 500 });
+  assert.equal(await controller.observeSelection(id), terminal.range);
+  assert.deepEqual(warnings, []);
+  assert.deepEqual(selections.map(update => update.text), [terminal.range]);
   await controller.stop();
 });
 
-test('macOS Selected Text preserves web selections across slow and unsupported AX reads', async t => {
+test('macOS Selected Text preserves web selections across unsupported AX reads', async t => {
   const tool = await compileDispatchFixture(t);
   for (const bundle of ['com.google.Chrome', 'com.apple.Safari']) {
     const page = { bundle, webParent: true };
-    await t.test(`${bundle} retries slow markers despite a persistent child range timeout`, async t => {
-      const { configure, controller, selections, warnings } = dispatchFixture(t, tool);
-      await configure({ selection: 'previous' });
-      await controller.start({ selectedText: true, displays: [], graph: {} });
-      const { id } = controller.current;
-      assert.equal(await controller.observeSelection(id), 'previous');
-
-      const provider = { ...page, childRangeDelay: 2.5, marker: 'opaque', delay: 1.5, text: '  page\n東京🙂 ' };
-      const first = await configure({ fieldRole: 'AXStaticText', provider, advance: 500 });
-      assert.equal(first.markerReads, 1);
-      assert.match(controller.state.selectionWarning, /timed out/);
-      assert.equal(await controller.observeSelection(id), 'previous');
-      const retry = await configure({ advance: 1000 });
-      assert.equal(retry.markerReads, 2);
-      assert.equal(await controller.observeSelection(id), provider.text);
-      assert.equal(controller.state.selectionWarning, '');
-      await configure({ provider: { ...provider, text: 'stale', moveFocus: true }, advance: 1000 });
-      assert.deepEqual(selections.map(update => update.text), ['previous', provider.text]);
-      assert.equal(warnings.length, 1);
-      await controller.stop();
-    });
-
     await t.test(`${bundle} keeps a child clear when the web area has no selection API`, async t => {
       const { configure, controller, selections, warnings } = dispatchFixture(t, tool);
       const provider = { ...page, childDirect: 'selected' };
@@ -1337,7 +719,7 @@ test('macOS Selected Text discards a stale range timeout without consuming the f
   await controller.stop();
 });
 
-test('macOS Selected Text resolves web markers and retries slow AX providers without clearing', async t => {
+test('macOS Selected Text resolves web markers and resumes after an AX timeout without clearing', async t => {
   const { configure, controller, selections, warnings } = dispatchFixture(t, await compileDispatchFixture(t));
   const plan = { selectedText: true, displays: [], graph: {} };
   const text = '  English café 東京🙂\n next line  ';
@@ -1351,15 +733,15 @@ test('macOS Selected Text resolves web markers and retries slow AX providers wit
   assert.equal(state.chromeEnables, 1);
   assert.deepEqual(selections.map(update => update.text), [text]);
 
-  const slow = { ...chrome, delay: 1.5, text: 'after timeout' };
+  const slow = { ...chrome, delay: 2.5, text: 'after timeout' };
   state = await configure({ provider: slow, advance: 500 });
-  assert.equal(state.globalAXTimeout, 1);
+  assert.ok(state.pollMs <= 3000);
   assert.match(controller.state.selectionWarning, /timed out/);
   assert.equal(await controller.observeSelection(id), text);
   state = await configure({ advance: 400 });
   assert.equal(state.markerReads, 3);
-  state = await configure({ advance: 400 });
-  assert.equal(state.globalAXTimeout, 2);
+  state = await configure({ provider: { ...slow, delay: 0 }, advance: 400 });
+  assert.equal(state.markerReads, 4);
   assert.equal(controller.state.selectionWarning, '');
   assert.equal(await controller.observeSelection(id), slow.text);
 
