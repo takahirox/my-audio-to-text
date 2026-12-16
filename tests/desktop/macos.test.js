@@ -766,6 +766,8 @@ test('macOS Selected Text verifies the child of a readable page before markers f
       ['slow direct and focus without prior marker timeout', 'more',
         { childDirect: 'two', directDelay: 1.5 }, true, { focusDelay: 0.7 }],
       ['slow page and direct with fast focus', 'more', { childDirect: 'two', directDelay: 1.9 }, true, { delay: 0.8 }],
+      ['slower initial focus than recheck', 'more', { childDirect: 'two', directDelay: 1.4 }, true,
+        { focusDelay: 0.6, recheckDelay: 0.1, delay: 0.7 }],
       ['slow page and slower final focus after direct timeout', 'more',
         { directDelay: 2.5, recheckDelay: 0.2, range: 'two', childRangeDelay: 0.3 }, false, { delay: 0.8 }],
       ['slow direct', undefined, { childDirect: 'two', directDelay: 0.3 }],
