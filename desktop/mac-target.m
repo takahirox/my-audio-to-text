@@ -186,6 +186,7 @@ typedef enum {
 @property(strong) id area;
 @property(copy) NSString *descendant;
 @property DescendantSample sample;
+@property CFTimeInterval recheckCost;
 @property(copy) NSString *completeText;
 @property BOOL hasPageFallback;
 @end
@@ -520,7 +521,8 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, 
     BOOL complete = webArea && field != webArea && textElement == webArea && text.length;
     BOOL newPage = complete && ![text isEqualToString:webSelection.completeText];
     DescendantSample sample = newPage ? DescendantNeedsDirect : webSelection.sample;
-    if (complete && webFirst && sample != DescendantVerified) {
+    BOOL probeChild = complete && webFirst && sample != DescendantVerified;
+    if (probeChild) {
         // Keep the first page delivery cheap. On subsequent reads give both
         // direct and range lookups a turn with the remaining text budget.
         // Optional failures must not invalidate the page or its focus check.
@@ -528,10 +530,10 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, 
         if (newPage) {
             descendant = directSelection((__bridge AXUIElementRef)field, &probe, YES);
         } else {
-            // A repeat page can spend the discovery margin on its missing
-            // child. Still reserve the measured focus cost and require a
-            // fresh check against the original poll deadline below.
-            probe.deadline = check.deadline - MAX(0.25, focusCost);
+            // On a repeat page, budget for the slower of this focus lookup
+            // and the last recheck. Leave time for a fresh AX call even if
+            // both were instantaneous.
+            probe.deadline = check.deadline - MAX(0.01, MAX(focusCost, webSelection.recheckCost));
             BOOL reserveRange = sample == DescendantNeedsRange;
             SelectionPass childPass = reserveRange ? SelectionRange : SelectionFocusFirst;
             BOOL childUnresolved = NO, childFallback = NO;
@@ -545,6 +547,7 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, 
     if (!query->error) query->error = readError;
     // A failed query short-circuits further AX calls. Recheck focus within
     // the same deadline before attributing either text or a warning to it.
+    CFAbsoluteTime recheckStart = CFAbsoluteTimeGetCurrent();
     if (![field isEqual:selectionFocus(app, front, &check)] ||
         (terminalArea && ![attribute((__bridge AXUIElementRef)terminalArea,
                                      kAXFocusedAttribute, &check) isEqual:@YES]) ||
@@ -564,6 +567,16 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, 
     // even if the last poll succeeded through markers.
     BOOL retryPage = webSelection.hasPageFallback;
     retryFocus = nil;
+    if (probeChild && !newPage && check.error == kAXErrorCannotComplete) {
+        // A slower recheck invalidates this poll, but the page read worked.
+        // Retry that path with the normal focus reserve and the other child
+        // lookup. Keep no sampled text.
+        webSelection.sample = sample;
+        webSelection.recheckCost = check.deadline - query->deadline;
+        retryFocus = field;
+        retryPass = pass;
+        return nil;
+    }
     if (query->error == kAXErrorCannotComplete || webTimeout) {
         // Without a known page fallback, try the child early. Otherwise give it
         // a fresh turn only if the last page attempt left no verified text.
@@ -607,6 +620,7 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, 
         if (!descendant.length) descendant = nil;
         if (complete) {
             webSelection.sample = descendant ? DescendantVerified : sample;
+            webSelection.recheckCost = CFAbsoluteTimeGetCurrent() - recheckStart;
             // The page satisfied this poll, but its child may still need the
             // longer, page-first retry to verify the fragment on the next one.
             if (descendantTimeout && webSelection.sample != DescendantVerified) slowSelectionPID = pid;

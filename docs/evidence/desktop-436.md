@@ -173,6 +173,32 @@ All 225 applicable macOS tests passed on that run. A separate rerun of
 `graph-parity.test.js` passed all 36 applicable tests, including both
 previously timed-out cases. `git diff --check` passed against main.
 
+## Slow child reads with fast focus checks
+
+On 2026-12-16, Chrome and Safari fixtures reproduced 12 failures on
+`f429dfe` with main at `c870066`. After delivering `more`, each fixture
+read `two\nmore` with an initially missing, empty or timed-out child.
+Six more page reads failed to associate `two` with the page. Each focus
+check took 100 ms and the marker read took 800 ms. The fixed focus
+reserve left 1.85 seconds for a 1.9-second child read.
+
+With the fix, the helper verified the child and stopped sampling it.
+Across 40 subsequent polls with 2.5-second marker delays, unchanged
+`two` never replaced the full text. A change back to `more` appeared
+once within four polls. The same outcomes held when a 200 ms final
+focus check exceeded the time left after a direct read and the next
+poll used a child range. A consistently slower final check with an
+unavailable child produced no warning. All measured polls stayed
+within three seconds.
+
+All 99 checks in the page and child fixture and all 983 Node tests passed.
+The production desktop build and strict signature verification of the
+extracted app passed. With the same shortcut and skip categories as
+above, `npm run test:desktop` on the extracted app reported 287 passes,
+seven skips and no failures. `git diff --check` passed against main.
+The packaged helper reported that Accessibility access was unavailable,
+so no live app selections were tested.
+
 ## Optional live application checks
 
 All four apps were installed. The production helper rejected
