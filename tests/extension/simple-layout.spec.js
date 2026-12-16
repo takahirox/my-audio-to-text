@@ -12,6 +12,7 @@ for (const type of ['Qwen3TtsStreaming', 'CosyVoice3Streaming', 'TranslateGemma4
     await writeFile(path.join(f.root, 'web', workerFile), `
       self.onmessage = ({data}) => {
         if (data.type === 'load') postMessage({id:data.id,type:'ready'});
+        if (data.type === 'translate' && data.text === 'over budget') postMessage({id:data.id,type:'error',recoverable:true,message:'Prompt too long'});
         if (data.type === 'drain') postMessage({id:data.id,type:'drained'});
       };`);
     const live = await openGraph(f);
@@ -44,12 +45,12 @@ for (const type of ['Qwen3TtsStreaming', 'CosyVoice3Streaming', 'TranslateGemma4
       await expect(live.locator('#errors')).toContainText('text queue full');
       await expect(live.locator('#errors')).toContainText('Stop drains accepted speech, then Start again');
     } else {
-      await send('x'.repeat(1001));
-      await expect(live.locator('#errors')).toContainText('1,000 characters');
-      await send('x'.repeat(32769));
+      await send('over budget');
+      await expect(live.locator('#errors')).toContainText('Prompt too long');
+      await send('active'); await send('x'.repeat(32769));
       await expect(live.locator('#errors')).toContainText('Translation backlog limit exceeded');
       await expect(live.locator('#errors')).toContainText('Start a new session to retry');
-      await expect(live.locator('#errors')).not.toContainText('1,000 characters');
+      await expect(live.locator('#errors')).not.toContainText('Prompt too long');
     }
     await expect(live.locator('#errors')).toBeVisible();
     await expect(live.locator('#errors')).toHaveAttribute('role', 'alert');

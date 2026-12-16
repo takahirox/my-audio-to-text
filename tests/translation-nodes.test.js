@@ -93,7 +93,7 @@ for (const Node of [TranslateGemmaTranslationNode]) {
       assert.equal(f.errors.length, 1); assert.deepEqual(f.output, []);
       assert.equal(f.workers[0].terminated, 1); await f.pipeline.dispose();
     }
-    for (const value of [42, 'x'.repeat(1001)]) {
+    for (const value of [42, null]) {
       const f = fixture(Node); await f.pipeline.start(); f.emit(value);
       await assert.rejects(f.pipeline.stop(), AggregateError);
       assert.deepEqual(f.output, []); await f.pipeline.dispose();

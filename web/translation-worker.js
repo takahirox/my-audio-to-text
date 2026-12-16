@@ -1,3 +1,5 @@
+export class TranslationLimitError extends RangeError {}
+
 // Shared message plumbing, never a model manager. Called inside each owned Worker.
 export function serveTranslationWorker(load) {
   let translator, queue = Promise.resolve();
@@ -11,7 +13,7 @@ export function serveTranslationWorker(load) {
           self.postMessage({ type: 'ready', id });
         } else if (type === 'translate') {
           if (!translator) throw new Error('Translation model is not ready.');
-          if (typeof text !== 'string' || text.length > 1000) throw new TypeError('Invalid translation text.');
+          if (typeof text !== 'string') throw new TypeError('Invalid translation text.');
           const texts = text.trim() ? await translator(text, data) : [];
           if (!Array.isArray(texts) || texts.some(value => typeof value !== 'string')) {
             throw new Error('Model returned invalid translated text.');
@@ -21,7 +23,7 @@ export function serveTranslationWorker(load) {
           self.postMessage({ type: 'drained', id });
         } else throw new Error(`Unknown translation request: ${type}`);
       } catch (error) {
-        self.postMessage({ type: 'error', id, message: error.message || String(error) });
+        self.postMessage({ type: 'error', id, recoverable: error instanceof TranslationLimitError, message: error.message || String(error) });
       }
     });
   };
