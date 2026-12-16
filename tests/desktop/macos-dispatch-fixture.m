@@ -117,7 +117,6 @@ static AXError copyAttribute(AXUIElementRef element, CFStringRef attribute, CFTy
     } else if ([key isEqual:@"AXFocusedWindow"] && provider[@"terminal"]) {
         result = fields[0];
     } else if ([key isEqual:@"AXRole"] && !noRole) {
-        if (providerTimedOut(element, @"roleDelay")) return kAXErrorCannotComplete;
         if (provider[@"webParent"]) result = object == fields[2] ? @"AXWebArea" : (fieldRole ?: @"AXStaticText");
         else if (provider[@"terminal"]) result = object == fields[2] ? @"AXTextArea" :
             object == fields[1] ? @"AXScrollArea" : @"AXWindow";
@@ -125,7 +124,6 @@ static AXError copyAttribute(AXUIElementRef element, CFStringRef attribute, CFTy
         else result = menu ? @"AXMenuItem" : fieldRole ?: @"AXTextArea";
     }
     else if ([key isEqual:@"AXParent"] && provider[@"webParent"] && object != fields[2]) {
-        if (providerTimedOut(element, @"parentDelay")) return kAXErrorCannotComplete;
         result = fields[2];
     }
     else if ([key isEqual:@"AXChildren"] && provider[@"terminal"]) result = @[object == fields[0] ? fields[1] : fields[2]];
@@ -152,12 +150,8 @@ static AXError copyAttribute(AXUIElementRef element, CFStringRef attribute, CFTy
     } else if ([key isEqual:@"AXSelectedTextMarkerRange"] && provider[@"marker"] &&
                (!provider[@"webParent"] || object == fields[2])) {
         result = provider[@"marker"];
-    } else if ([key isEqual:@"AXSelectedTextRange"] && provider[@"webParent"] &&
-               object != fields[2] && providerTimedOut(element, @"childRangeDelay")) {
-        return kAXErrorCannotComplete;
     } else if ([key isEqual:@"AXSelectedTextRange"] && provider[@"range"] &&
                (!provider[@"terminal"] || object == fields[2])) {
-        if (providerTimedOut(element, @"rangeDelay")) return kAXErrorCannotComplete;
         if (provider[@"moveOnRange"]) focused = 1;
         CFRange range = CFRangeMake(123, [provider[@"range"] length]);
         result = CFBridgingRelease(AXValueCreate(kAXValueCFRangeType, &range));

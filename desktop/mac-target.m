@@ -173,22 +173,14 @@ static id focusedField(AXUIElementRef application, pid_t pid, BOOL *unverifiedOw
 @implementation SelectionSubscriber
 @end
 
-typedef enum {
-    DescendantNeedsDirect, DescendantNeedsRange, DescendantVerified
-} DescendantSample;
-
-// Keep the verified page text and its child separate from the next retry.
-// This association survives observer timeouts and completed retry passes.
+// Remember only the child seen alongside a complete page selection.
+// A failed marker read can otherwise publish that same fragment as new.
 @interface WebSelection : NSObject
 @property pid_t frontPID;
 @property pid_t provider;
 @property(strong) id focus;
 @property(strong) id area;
 @property(copy) NSString *descendant;
-@property DescendantSample sample;
-@property CFTimeInterval recheckCost;
-@property(copy) NSString *completeText;
-@property BOOL hasPageFallback;
 @end
 @implementation WebSelection
 @end
@@ -196,15 +188,6 @@ static WebSelection *webSelection;
 static NSMutableDictionary<NSString *, SelectionSubscriber *> *selections;
 static NSMutableDictionary<NSNumber *, id> *chromeApplications;
 static NSMutableSet<NSNumber *> *chromeActivationUnsupported;
-static pid_t deferredActivationPID;
-static pid_t slowSelectionPID;
-typedef enum {
-    SelectionInitial, SelectionFallbacks, SelectionFocusFirst, SelectionWebDirect, SelectionRange
-} SelectionPass;
-static id retryFocus;
-static SelectionPass retryPass;
-static id checkedFocus;
-static CFTimeInterval lastRecheckCost;
 static AXObserverRef selectionObserver;
 static id selectionElement;
 static CFAbsoluteTime nextSelectionRead;
@@ -234,11 +217,7 @@ static void watchSelection(id element, pid_t pid, const AXQuery *query) {
 static void stopSelection(void) {
     watchSelection(nil, 0, NULL);
     [selections removeAllObjects];
-    slowSelectionPID = 0;
-    retryFocus = nil;
-    checkedFocus = nil;
     webSelection = nil;
-    deferredActivationPID = 0;
     for (id application in chromeApplications.allValues) {
         // Balance Chrome's reference-counted request, including on pipe closure.
         AXUIElementSetAttributeValue((__bridge AXUIElementRef)application,
@@ -268,58 +247,27 @@ static BOOL protectedElement(AXUIElementRef field, id role, AXQuery *query) {
         [attribute(field, CFSTR("AXProtectedContent"), query) isEqual:@YES];
 }
 
-// Leave room for a full retry where possible. Even on a tight budget,
-// briefly check for a recovered marker or a fast direct selection.
-static void limitProbe(AXQuery *query) {
-    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
-    CFTimeInterval spare = query->deadline - now - query->messageTimeout;
-    query->deadline = MIN(query->deadline, now + MIN(0.2, MAX(0.02, spare)));
-}
-
-static NSString *directSelection(AXUIElementRef field, AXQuery *query, BOOL reserveRange) {
-    if (reserveRange) limitProbe(query);
-    id text = attribute(field, kAXSelectedTextAttribute, query);
-    return [text isKindOfClass:NSString.class] ? text : nil;
-}
-
-// If all representations fail, keep a timeout eligible for the longer retry.
+// Prefer a timeout diagnostic if none of the available representations worked.
 static AXError selectionError(AXError first, AXError next) {
     return !first || next == kAXErrorCannotComplete ? next : first;
 }
 
-static NSString *readSelectedText(AXUIElementRef field, BOOL webArea, SelectionPass pass, AXQuery *query,
-                                  BOOL *unresolvedRange, BOOL *webFallback) {
-    // Optional representations share a deadline, but a failure in one must
-    // not short-circuit another. Only nonempty text overrides a read error.
-    BOOL reserveRange = pass == SelectionFallbacks || pass == SelectionRange;
-    AXQuery directQuery = *query;
-    NSString *direct = webArea ? nil : directSelection(field, &directQuery, reserveRange);
-    if (direct.length) return direct;
-
-    // Web areas prefer markers for selections spanning DOM nodes, but either
-    // representation can be empty while the other still has selected text.
+static NSString *readSelectedText(AXUIElementRef field, BOOL webArea, AXQuery *query, BOOL *unresolvedRange) {
+    // Markers can span DOM nodes. A missing or empty marker still allows
+    // the conventional reads used by text fields and native editors.
     AXQuery markerQuery = *query;
-    // After a full marker retry, share one short probe across both marker calls.
-    if (pass == SelectionWebDirect || pass == SelectionRange)
-        limitProbe(&markerQuery);
-    id markers = attribute(field, CFSTR("AXSelectedTextMarkerRange"), &markerQuery);
+    id markers = webArea ? attribute(field, CFSTR("AXSelectedTextMarkerRange"), &markerQuery) : nil;
     NSString *markerText = nil;
     if (markers) {
         id text = queryValue(field, CFSTR("AXStringForTextMarkerRange"), markers, &markerQuery);
         if ([text isKindOfClass:NSString.class]) markerText = text;
         if (markerText.length) return markerText;
     }
-    // Give complete markers the longer retry before accepting a conventional
-    // selection. Both paths share the deadline for the final focus check.
-    if (markerQuery.error == kAXErrorCannotComplete && pass == SelectionInitial) {
-        query->error = markerQuery.error;
-        return nil;
-    }
-    if (webArea) {
-        *webFallback = YES;
-        direct = directSelection(field, &directQuery, reserveRange);
-    }
-    if (direct.length) return direct;
+    // Each representation can fail independently, within the same deadline.
+    AXQuery directQuery = *query;
+    id direct = attribute(field, kAXSelectedTextAttribute, &directQuery);
+    if (![direct isKindOfClass:NSString.class]) direct = nil;
+    if ([direct length]) return direct;
     AXQuery rangeQuery = *query;
     id rangeValue = attribute(field, kAXSelectedTextRangeAttribute, &rangeQuery);
     CFRange range;
@@ -335,12 +283,6 @@ static NSString *readSelectedText(AXUIElementRef field, BOOL webArea, SelectionP
             if ([styled isKindOfClass:NSAttributedString.class] && [styled length]) return [styled string];
             rangeQuery.error = selectionError(plainQuery.error, rangeQuery.error);
         }
-    }
-    // A direct-only provider may itself need the longer timeout.
-    if (reserveRange && directQuery.error == kAXErrorCannotComplete) {
-        directQuery = *query;
-        direct = directSelection(field, &directQuery, NO);
-        if (direct.length) return direct;
     }
     // An unresolved range or failed query is not evidence of a clear.
     query->error = selectionError(directQuery.error, selectionError(markerQuery.error, rangeQuery.error));
@@ -386,16 +328,10 @@ static id selectionFocus(AXUIElementRef app, NSRunningApplication *front, AXQuer
 
 static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, BOOL *stale) {
     pid_t pid = front.processIdentifier;
-    BOOL retry = slowSelectionPID == pid;
     AXError activationError = kAXErrorSuccess;
     id application = CFBridgingRelease(AXUIElementCreateApplication(pid));
     AXUIElementRef app = (__bridge AXUIElementRef)application;
-    if (deferredActivationPID == pid) {
-        // Reserve a full poll for reads. Another two-second activation attempt
-        // could leave too little time for web markers and the focus recheck.
-        deferredActivationPID = 0;
-        activationError = kAXErrorCannotComplete;
-    } else if ([front.bundleIdentifier isEqual:@"com.google.Chrome"] && !chromeApplications[@(pid)] &&
+    if ([front.bundleIdentifier isEqual:@"com.google.Chrome"] && !chromeApplications[@(pid)] &&
         ![chromeActivationUnsupported containsObject:@(pid)]) {
         // Chrome builds its web tree asynchronously. Repeated writes restart
         // its debounce timer. Only successful requests need balancing on Stop.
@@ -406,38 +342,20 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, 
             chromeApplications[@(pid)] = application;
         } else if (status == kAXErrorAttributeUnsupported || status == kAXErrorNotImplemented) {
             [chromeActivationUnsupported addObject:@(pid)];
-        } else if (status == kAXErrorCannotComplete) {
-            // Don't spend a web/range retry on the fraction of a poll left
-            // after slow activation. Chrome may already expose the selection.
-            if (retry) deferredActivationPID = pid;
-            query->error = status;
-            return nil;
         } else {
+            // An already exposed field may still be readable this poll.
             activationError = status;
         }
     }
     AXQuery check = *query;
-    CFAbsoluteTime focusStart = CFAbsoluteTimeGetCurrent();
     id field = selectionFocus(app, front, query);
     if (!field) {
         if (query->error != kAXErrorCannotComplete) webSelection = nil;
         if (!query->error) query->error = activationError;
         return nil;
     }
-    // Even a timed-out read can finish with a fast focus check. On retry
-    // that measurement can free time for the same field's text. The final
-    // check still runs against the original poll deadline.
-    CFTimeInterval focusCost = CFAbsoluteTimeGetCurrent() - focusStart;
-    CFTimeInterval defaultReserve = MAX(0.25, focusCost + 0.01);
-    query->deadline -= retry && [field isEqual:checkedFocus]
-        ? MIN(defaultReserve, lastRecheckCost + 0.01) : defaultReserve;
-    checkedFocus = nil;
     id element = field;
-    BOOL sameFocus = retry && [field isEqual:retryFocus];
-    SelectionPass pass = sameFocus ? retryPass : (retry ? SelectionFallbacks : SelectionInitial);
-    if (!sameFocus) retryFocus = nil;
     if (![field isEqual:webSelection.focus]) webSelection = nil;
-    BOOL webFirst = pass == SelectionFallbacks || pass == SelectionWebDirect || pass == SelectionRange;
     BOOL protected = NO;
     id terminalArea = nil;
     id webArea = nil, textField = nil;
@@ -475,174 +393,66 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, 
                 continue;
             }
         }
-        // Validate the path before reading. On retry a two-second descendant
-        // timeout could otherwise starve the complete web selection and focus
-        // recheck. Keep descendants available if the web area has no text.
+        // Validate the path before reading any selection on it.
         if ([role isEqual:@"AXWebArea"]) webArea = element;
-        if (webFirst && webArea) [candidates insertObject:element atIndex:0];
-        else [candidates addObject:element];
+        [candidates addObject:element];
         if (webArea || [role isEqual:@"AXWindow"] || [role isEqual:@"AXApplication"]) break;
         // An editable control owns its selection even when it cannot be read.
         if ([role isEqual:@"AXTextField"] || [role isEqual:@"AXTextArea"]) textField = element;
         if (textField || [attribute(candidate, CFSTR("AXEditable"), query) isEqual:@YES]) break;
         element = elementAttribute(candidate, kAXParentAttribute, query);
     }
-    BOOL discoveryTimedOut = query->error == kAXErrorCannotComplete;
-    if (provider != webSelection.provider || (!discoveryTimedOut && ![webArea isEqual:webSelection.area]))
-        webSelection = nil;
     id textElement = nil;
-    NSString *descendant = nil;
     NSString *text = protected ? @"" : nil;
+    NSString *descendant = nil;
     AXError readError = kAXErrorSuccess;
-    BOOL unresolvedRange = NO, unresolvedWebRange = NO;
-    BOOL webTimeout = NO, descendantTimeout = NO, webFallback = NO;
+    BOOL unresolvedRange = NO, pageFailed = NO;
     for (id item in candidates) {
         if (query->error) break;
         if (text.length && item != webArea && item != textField) continue;
         AXQuery attempt = *query;
         attempt.noValue = NO;
-        if (pass == SelectionFallbacks && item == webArea && candidates.count > 1) {
-            // Save time for a fresh child without shortening the marker retry.
-            CFTimeInterval spare = attempt.deadline - CFAbsoluteTimeGetCurrent() - attempt.messageTimeout;
-            attempt.deadline -= MIN(0.5, MAX(0, spare));
-        } else if (pass == SelectionFocusFirst && item == webArea && text.length) {
-            // The final focus lookup can be slower than the first. Once this
-            // turn has a child, only probe for a fast, preferred page result.
-            limitProbe(&attempt);
+        BOOL unresolved = NO;
+        NSString *selection = readSelectedText((__bridge AXUIElementRef)item, item == webArea, &attempt, &unresolved);
+        if (item == webArea) {
+            descendant = text;
+            pageFailed = attempt.error || unresolved;
         }
-        BOOL *unresolved = item == webArea ? &unresolvedWebRange : &unresolvedRange;
-        NSString *selection = readSelectedText((__bridge AXUIElementRef)item, item == webArea, pass,
-                                               &attempt, unresolved, &webFallback);
-        if (attempt.error == kAXErrorCannotComplete) {
-            if (item == webArea) webTimeout = YES;
-            else descendantTimeout = YES;
-        }
-        readError = selection.length || (item == webArea && text.length)
-            ? kAXErrorSuccess : selectionError(readError, attempt.error);
-        // Unsupported ancestors must not erase a confirmed empty selection.
+        readError = selectionError(readError, attempt.error);
+        unresolvedRange |= unresolved;
+        // Prefer a complete web selection, but keep a readable descendant
+        // when the web area has no text. Unsupported ancestors cannot clear it.
         if (selection && (!text.length || selection.length)) {
-            if (item != webArea) descendant = selection;
             text = selection;
             textElement = item;
         }
-        if (item == webArea && selection.length) break;
     }
-    BOOL complete = webArea && field != webArea && textElement == webArea && text.length;
-    BOOL newPage = complete && ![text isEqualToString:webSelection.completeText];
-    DescendantSample sample = newPage ? DescendantNeedsDirect : webSelection.sample;
-    BOOL probeChild = complete && webFirst && sample != DescendantVerified;
-    if (probeChild) {
-        // Keep the first page delivery cheap. On subsequent reads give both
-        // direct and range lookups a turn with the remaining text budget.
-        // Optional failures must not invalidate the page or its focus check.
-        AXQuery probe = *query;
-        if (newPage) {
-            descendant = directSelection((__bridge AXUIElementRef)field, &probe, YES);
-        } else {
-            // The initial lookup has already spent its share of this poll.
-            // Reserve the last recheck's cost for a fresh check on this page,
-            // with a minimum even when the previous check was instantaneous.
-            probe.deadline = check.deadline - MAX(0.01, webSelection.recheckCost);
-            BOOL reserveRange = sample == DescendantNeedsRange;
-            SelectionPass childPass = reserveRange ? SelectionRange : SelectionFocusFirst;
-            BOOL childUnresolved = NO, childFallback = NO;
-            descendant = readSelectedText((__bridge AXUIElementRef)field, NO, childPass,
-                                          &probe, &childUnresolved, &childFallback);
-            sample = reserveRange ? DescendantNeedsDirect : DescendantNeedsRange;
-        }
-    }
-    // A reported range without readable text contradicts a clear on another element.
-    if ((unresolvedRange || unresolvedWebRange) && !text.length) text = nil;
-    if (!query->error) query->error = readError;
-    // A failed query short-circuits further AX calls. Recheck focus within
-    // the same deadline before attributing either text or a warning to it.
-    CFAbsoluteTime recheckStart = CFAbsoluteTimeGetCurrent();
+
+    // Recheck focus even after a failed read, before publishing text or a warning.
     if (![field isEqual:selectionFocus(app, front, &check)] ||
         (terminalArea && ![attribute((__bridge AXUIElementRef)terminalArea,
                                      kAXFocusedAttribute, &check) isEqual:@YES]) ||
         pid != foregroundPID()) {
-        if (!check.error) {
-            *stale = YES;
-            return nil;
-        }
-        // A timeout still consumes this turn. Never publish its unverified
-        // result, but let a cheaper path leave more time for the next check.
-        query->error = selectionError(query->error, check.error);
-    } else {
-        checkedFocus = field;
-        lastRecheckCost = CFAbsoluteTimeGetCurrent() - recheckStart;
-    }
-    // No candidate was read. Keep this focus's pending pass for a fresh poll.
-    if (discoveryTimedOut) return nil;
-    if (!protected && !text.length && !query->error) query->error = activationError;
-    // Give a previously successful conventional page read its dedicated turns
-    // even if the last poll succeeded through markers.
-    BOOL retryPage = webSelection.hasPageFallback;
-    retryFocus = nil;
-    if (probeChild && !newPage && check.error == kAXErrorCannotComplete) {
-        // A slower recheck invalidates this poll, but the page read worked.
-        // Retry that path with the normal focus reserve and the other child
-        // lookup. Keep no sampled text.
-        webSelection.sample = sample;
-        webSelection.recheckCost = defaultReserve;
-        retryFocus = field;
-        retryPass = pass;
+        *stale = !check.error;
+        query->error = check.error;
         return nil;
     }
-    if (query->error == kAXErrorCannotComplete || webTimeout) {
-        // Without a known page fallback, try the child early. Otherwise give it
-        // a fresh turn only if the last page attempt left no verified text.
-        if (field != webArea && (!text.length || check.error) &&
-            ((pass == SelectionFallbacks && !retryPage) || (pass == SelectionRange && retryPage))) {
-            retryFocus = field;
-            retryPass = SelectionFocusFirst;
-        } else if (webArea && (pass == SelectionFallbacks || (pass == SelectionFocusFirst && !retryPage))) {
-            retryFocus = field;
-            retryPass = SelectionWebDirect;
-        } else if ((webArea && pass == SelectionWebDirect) || (!webArea && pass == SelectionFocusFirst)) {
-            // A field has no enclosing page retry. After full marker and
-            // direct attempts, limit both probes so its range gets a turn.
-            retryFocus = field;
-            retryPass = SelectionRange;
-        }
-    }
     if (query->error) return nil;
-    if (webTimeout) slowSelectionPID = pid;
-    if ((webTimeout || unresolvedWebRange) && text.length && webSelection.completeText) {
-        // An unreadable page can leave only its unchanged child. Associate
-        // the first verified fragment, then compare only that exact child
-        // so a change to another part of the page can still be delivered.
-        if (!webSelection.descendant && [webSelection.completeText containsString:text])
-            webSelection.descendant = text;
-        if ((retryPage && retryFocus) || [text isEqualToString:webSelection.descendant]) return @"";
+    if (!text.length && !protected) {
+        query->error = readError ?: activationError;
+        if (query->error || unresolvedRange) return nil;
     }
-    if (webArea && field != webArea && text.length) {
-        if (!webSelection) {
-            webSelection = [WebSelection new];
-            webSelection.frontPID = pid;
-            webSelection.provider = provider;
-            webSelection.focus = field;
-            webSelection.area = webArea;
-        }
-        // Only a child read alongside this page verifies the association.
-        // A fragment from a child-only poll can suppress a duplicate in the
-        // meantime, but must not prevent sampling the newly readable page.
-        if (!descendant.length) descendant = nil;
-        if (complete) {
-            webSelection.sample = descendant ? DescendantVerified : sample;
-            webSelection.recheckCost = lastRecheckCost;
-            // The page satisfied this poll, but its child may still need the
-            // longer, page-first retry to verify the fragment on the next one.
-            if (descendantTimeout && webSelection.sample != DescendantVerified) slowSelectionPID = pid;
-        }
-        if (newPage && !webSelection.completeText && !descendant && webSelection.descendant &&
-            [text containsString:webSelection.descendant])
-            descendant = webSelection.descendant;
-        if (descendant || newPage) webSelection.descendant = descendant;
-        webSelection.completeText = complete ? text : nil;
-        webSelection.hasPageFallback = complete && (webFallback || retryPage);
-    } else {
-        webSelection = nil;
+    if (pageFailed && provider == webSelection.provider && [webArea isEqual:webSelection.area] &&
+        [text isEqualToString:webSelection.descendant]) return @"";
+
+    webSelection = nil;
+    if (webArea && textElement == webArea && text.length && descendant.length) {
+        webSelection = [WebSelection new];
+        webSelection.frontPID = pid;
+        webSelection.provider = provider;
+        webSelection.focus = field;
+        webSelection.area = webArea;
+        webSelection.descendant = descendant;
     }
     if (text) watchSelection(textElement, provider, &check);
     return text;
@@ -664,13 +474,11 @@ static void pollSelection(void) {
     NSString *text = nil;
     if (IsSecureEventInputEnabled()) {
         webSelection = nil;
-        retryFocus = nil;
-        checkedFocus = nil;
         watchSelection(nil, 0, NULL);
     } else {
         // Paste resets the process-wide timeout to 250 ms for its own checks.
         AXQuery query = { .deadline = CFAbsoluteTimeGetCurrent() + 3.0,
-                          .messageTimeout = slowSelectionPID == pid ? 2.0 : 1.0,
+                          .messageTimeout = 2.0,
                           .system = AXUIElementCreateSystemWide() };
         query.error = AXUIElementSetMessagingTimeout(query.system, query.messageTimeout);
         BOOL stale = NO;
@@ -678,12 +486,10 @@ static void pollSelection(void) {
         CFRelease(query.system);
         if (stale || pid != foregroundPID() || IsSecureEventInputEnabled()) {
             webSelection = nil;
-            checkedFocus = nil;
             return;
         }
         if (!text) {
             watchSelection(nil, 0, NULL);
-            if (query.error == kAXErrorCannotComplete) slowSelectionPID = pid;
             if (query.error) nextSelectionRead = CFAbsoluteTimeGetCurrent() + 0.7;
             warnSelection(query.error);
             return;
