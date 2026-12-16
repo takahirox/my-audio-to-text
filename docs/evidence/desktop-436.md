@@ -222,6 +222,28 @@ suite reported 299 passes, seven skips and no failures. The macOS
 test driver reported no Accessibility or keyboard access, so no live
 app checks ran. `git diff --check` passed against main at `c870066`.
 
+## Primary reads after a slow initial focus lookup
+
+On 2026-12-16, four native fixtures reproduced the timeout on PR head
+`3ab6c46`. Chrome and Safari web markers, a Chrome field's direct read
+and a Terminal window's focused text area range all retained `previous`
+for 40 polls. Each initial focus lookup took 800 ms. Reserving another
+810 ms left only 1,390 ms for a 1,500 ms read. The final check took 100 ms.
+
+With the fix, each fixture delivered `first\nsecond` on the first retry,
+cleared its timeout warning and emitted no duplicate through poll 40.
+The page and Terminal fixtures discarded a result after focus moved.
+The Chrome field discarded a result when its final check slowed to 900 ms
+and exceeded the remaining time. Every poll stayed within three seconds.
+
+All 244 focused native checks and 983 Node tests passed. The production
+desktop build and strict signature verification of the extracted app passed.
+With the same shortcut and skip categories as above, `npm run test:desktop`
+on the extracted app reported 304 passes, seven skips and no failures.
+`git diff --check` passed against main at `c870066`.
+The packaged helper reported no Accessibility access. Live selections in
+Chrome pages and fields, Safari, Terminal and TextEdit remain unverified.
+
 ## Optional live application checks
 
 All four apps were installed. The production helper rejected
