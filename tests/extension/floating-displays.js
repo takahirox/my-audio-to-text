@@ -10,8 +10,11 @@ export async function floatingDisplays(context, page) {
       const { result } = await cdp.send('Runtime.callFunctionOn', { objectId: object.objectId, returnByValue: true,
         functionDeclaration: `function() {
           const text = this.querySelector('p');
+          const style = getComputedStyle(text);
           const { x, y, width, height } = this.host.getBoundingClientRect();
           return { text:text.textContent, elements:text.childElementCount, box:{ x, y, width, height },
+            textHeight:text.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom),
+            scrollTop:text.scrollTop,
             scrollable:text.scrollHeight > text.clientHeight, visible:width > 0 && height > 0 };
         }` });
       return { id: node.backendNodeId, ...result.value };

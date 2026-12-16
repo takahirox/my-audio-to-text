@@ -86,3 +86,11 @@ body.live-page {
   .live-page .display-tabs button { padding-inline: .5rem; }
   .live-page .live-text-region .display-content { padding: .85rem 1rem; }
 }
+/* Leave room below Stop for Floating Displays even when the graph name wraps. */
+@media (max-height: 320px) {
+  body.live-page { padding-top: .25rem; }
+  .live-page .page-header { gap: 0 .5rem; margin-bottom: .25rem; }
+  .live-page h1 { font-size: 1.15rem; line-height: 1.2; max-height: 2lh; overflow: auto; }
+  .live-page .recording-heading { display: grid; grid-template-columns: auto 1fr; gap: .5rem; }
+  .live-page .session-pill { margin: 0; }
+}

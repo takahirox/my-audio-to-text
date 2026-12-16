@@ -1187,7 +1187,8 @@ for (const viewport of [{ width: 320, height: 240 }, { width: 620, height: 800 }
       graph.nodes.push(literal, display);
       graph.edges.push(edge(literal.id, 'value', display.id, 'text'));
     }
-    const next = await new GraphLibrary(localStorage).create({ name: 'Floating preview', graph }, readLibrary(localStorage).revision);
+    const name = 'Translate Japanese to English with a live preview';
+    const next = await new GraphLibrary(localStorage).create({ name, graph }, readLibrary(localStorage).revision);
     return next.graphs.at(-1).id;
   }, [text, other]);
   const live = await t.context.newPage();
@@ -1210,7 +1211,21 @@ for (const viewport of [{ width: 320, height: 240 }, { width: 620, height: 800 }
     expect(panel.box.y + panel.box.height).toBeLessThanOrEqual(viewport.height);
     expect(intersects(panel.box, controls)).toBe(false);
   }
-  if (viewport.width === 620) {
+  if (viewport.width === 320) {
+    expect(await live.locator('#live-graph-name').evaluate(title =>
+      title.clientHeight > parseFloat(getComputedStyle(title).lineHeight) * 1.5)).toBe(true);
+    const long = [first, second].find(panel => panel.text === text);
+    for (const panel of [first, second]) expect(panel.textHeight).toBeGreaterThanOrEqual(20);
+    expect(long.scrollable).toBe(true);
+    const { x, y, width, height } = long.box;
+    await live.mouse.move(x + width / 2, y + height - 18);
+    await live.mouse.wheel(0, 80);
+    await expect.poll(async () => (await panels()).find(panel => panel.id === long.id).scrollTop).toBeGreaterThan(0);
+    await live.mouse.click(x + width - 14, y + 12);
+    await expect.poll(async () => (await panels()).filter(panel => panel.visible).map(panel => panel.text)).toEqual([other]);
+    await expect(status).toHaveText('Running');
+    await expect(stop).toBeInViewport();
+  } else {
     const smaller = { width: 500, height: 620 };
     await live.setViewportSize(smaller);
     await expect.poll(async () => (await panels()).map(panel => fitsViewport(panel, smaller))).toEqual([true, true]);
