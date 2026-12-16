@@ -173,6 +173,10 @@ static id focusedField(AXUIElementRef application, pid_t pid, BOOL *unverifiedOw
 @implementation SelectionSubscriber
 @end
 
+typedef enum {
+    DescendantNeedsDirect, DescendantNeedsRange, DescendantVerified
+} DescendantSample;
+
 // Keep the verified page text and its child separate from the next retry.
 // This association survives observer timeouts and completed retry passes.
 @interface WebSelection : NSObject
@@ -181,6 +185,7 @@ static id focusedField(AXUIElementRef application, pid_t pid, BOOL *unverifiedOw
 @property(strong) id focus;
 @property(strong) id area;
 @property(copy) NSString *descendant;
+@property DescendantSample sample;
 @property(copy) NSString *completeText;
 @property BOOL hasPageFallback;
 @end
@@ -510,11 +515,22 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, 
     }
     BOOL complete = webArea && field != webArea && textElement == webArea && text.length;
     BOOL newPage = complete && ![text isEqualToString:webSelection.completeText];
-    if (complete && webFirst && (newPage || !webSelection.descendant)) {
-        // The page can be ready before its child. Retry a missing sample
-        // within the read budget, leaving the final focus check untouched.
+    DescendantSample sample = newPage ? DescendantNeedsDirect : webSelection.sample;
+    if (complete && webFirst && sample != DescendantVerified) {
+        // Keep the first page delivery cheap. On subsequent reads give both
+        // direct and range lookups a turn with the remaining text budget.
+        // Optional failures must not invalidate the page or its focus check.
         AXQuery probe = *query;
-        descendant = directSelection((__bridge AXUIElementRef)field, &probe, YES);
+        if (newPage) {
+            descendant = directSelection((__bridge AXUIElementRef)field, &probe, YES);
+        } else {
+            BOOL reserveRange = sample == DescendantNeedsRange;
+            SelectionPass childPass = reserveRange ? SelectionWebRange : SelectionFocusFirst;
+            BOOL childUnresolved = NO, childFallback = NO;
+            descendant = readSelectedText((__bridge AXUIElementRef)field, NO, childPass,
+                                          &probe, &childUnresolved, &childFallback);
+            sample = reserveRange ? DescendantNeedsDirect : DescendantNeedsRange;
+        }
     }
     // A reported range without readable text contradicts a clear on another element.
     if (unresolvedRange && !text.length) text = nil;
@@ -575,10 +591,11 @@ static NSString *selectionSnapshot(NSRunningApplication *front, AXQuery *query, 
             webSelection.focus = field;
             webSelection.area = webArea;
         }
-        // An empty sample identifies no fragment, just like a timed-out read.
+        // Only a child read alongside this page verifies the association.
+        // A fragment from a child-only poll can suppress a duplicate in the
+        // meantime, but must not prevent sampling the newly readable page.
         if (!descendant.length) descendant = nil;
-        // A child can arrive before the first complete read. Don't carry it
-        // from one complete selection to another, even on the same web area.
+        if (complete) webSelection.sample = descendant ? DescendantVerified : sample;
         if (newPage && !webSelection.completeText && !descendant && webSelection.descendant &&
             [text containsString:webSelection.descendant])
             descendant = webSelection.descendant;

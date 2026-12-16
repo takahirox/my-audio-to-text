@@ -720,6 +720,63 @@ test('macOS Selected Text keeps a complete page across slow, recovered and slow 
   }
 });
 
+test('macOS Selected Text verifies the child of a recovered page before markers fail again', async t => {
+  const tool = await compileDispatchFixture(t);
+  for (const bundle of ['com.google.Chrome', 'com.apple.Safari']) {
+    const page = { bundle, webParent: true, marker: 'opaque', text: 'two\nmore', delay: 0.1, focusDelay: 0.1 };
+    for (const [path, previous, child] of [
+      ['inherited', 'more', { childDirect: 'two' }],
+      ['slow direct', undefined, { childDirect: 'two', directDelay: 0.3 }],
+      ['range only', undefined, { range: 'two', childRangeDelay: 0.3 }],
+      ['attributed range after direct timeout', 'more',
+        { directDelay: 2.5, focusDelay: 0.7, range: 'two', childRangeDelay: 0.3, styled: true }],
+    ]) {
+      for (const [sample, initial] of [
+        ['missing', {}], ['empty', { childDirect: '' }], ['timed out', { childDirect: 'two', directDelay: 2.5 }],
+      ]) {
+        for (const childDirect of ['two', 'more']) {
+          await t.test(`${bundle} ${path}, initially ${sample}, fallback "${childDirect}"`, async t => {
+            const { configure, controller, selections } = dispatchFixture(t, tool);
+            const emitted = () => selections.map(update => update.text);
+            const poll = async (provider, count) => {
+              let state;
+              for (let i = 0; i < count; i++) {
+                state = await configure({ provider: { ...page, ...provider }, advance: 1000 });
+                assert.ok(state.pollMs <= 3000, `poll took ${state.pollMs} ms`);
+              }
+              return state;
+            };
+            // A fragment delivered before recovery may also occur in the new page.
+            await configure({ fieldRole: 'AXStaticText', provider: { ...page, childDirect: previous, delay: 2.5 } });
+            await controller.start({ selectedText: true, displays: [], graph: {} });
+            await controller.observeSelection(controller.current.id);
+            const expected = previous ? [previous] : [];
+            assert.deepEqual(emitted(), expected);
+            const first = await poll(initial, 1);
+            expected.push(page.text);
+            assert.deepEqual(emitted(), expected);
+            const sampled = await poll(child, 2);
+            const steady = await poll(child, 4);
+            assert.equal(steady.markerReads, first.markerReads + 6);
+            assert.deepEqual(emitted(), expected);
+
+            const fallback = { delay: 2.5, childDirect };
+            await poll(fallback, 4);
+            const afterRetries = emitted();
+            await poll(fallback, 36);
+            if (childDirect === 'more') expected.push(childDirect);
+            assert.deepEqual(emitted(), expected);
+            assert.deepEqual(afterRetries, expected);
+            assert.ok(sampled.selectionReads > first.selectionReads);
+            assert.equal(steady.selectionReads, sampled.selectionReads);
+            await controller.stop();
+          });
+        }
+      }
+    }
+  }
+});
+
 test('macOS Selected Text budgets activation, discovery and a slower final focus check', async t => {
   const { configure, controller, selections, warnings } = dispatchFixture(t, await compileDispatchFixture(t));
   await configure({ fieldRole: 'AXStaticText', selection: 'previous' });

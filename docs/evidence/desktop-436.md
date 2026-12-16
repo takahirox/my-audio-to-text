@@ -97,6 +97,30 @@ the same text produces no duplicate event, and a subsequent unsupported
 button warns once. A marker range that cannot be resolved to text still
 triggers the warning when no other representation supplies text.
 
+## Child selection after marker recovery
+
+On 2026-12-16, the Chrome and Safari fixtures reproduced both failures on
+PR head `ddec71f` with main at `c870066`. After delivering `more` during a
+marker timeout, the helper kept treating it as the child of `two\nmore`.
+When markers failed again, it replaced the full text with an unchanged
+`two` or missed a change back to `more`. Without a prior child, a 300 ms
+direct read or a range-only read also failed to identify the change.
+
+All 48 new cases passed with the fix. Each started with a missing, empty
+or timed-out sample, then allowed six successful 100 ms marker reads.
+The helper verified the child and stopped probing it. Across 40 subsequent
+marker timeouts, the unchanged child never replaced the full text and a
+change to `more` appeared once within four polls. This also passed for an
+attributed range with a persistent direct timeout and 700 ms focus checks.
+Every measured poll stayed within three seconds.
+
+The focused native suite passed all 173 checks and `npm test` passed all
+983 tests. The production build and signature verification of the extracted
+archive passed. With the same shortcut and skip categories listed above,
+`npm run test:desktop` passed 234 tests with seven skips and no failures.
+`git diff --check` passed against main. The extracted helper still reported
+that Accessibility access was unavailable, so no live app checks ran.
+
 ## Optional live application checks
 
 All four apps were installed. The production helper rejected
