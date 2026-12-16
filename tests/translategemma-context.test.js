@@ -17,8 +17,6 @@ test('context prompt separates untrusted reference data without allowing tokeniz
   assert.match(prompt, /Do not translate, summarize, continue, or include this context in the response/);
   assert.doesNotMatch(prompt, /JSON|text field|context field/);
   assert.throws(() => validateTranslateGemmaContext(null), /must be TEXT/);
-  assert.throws(() => validateTranslateGemmaContext('x'.repeat(4001)), /4,000/);
-  assert.throws(() => translateGemmaContextPrompt('x'.repeat(1001), 'context', { source_lang: 'en', target_lang: 'ja' }), /1,000/);
   assert.throws(() => translateGemmaContextPrompt('text', 'context', { source_lang: 'xx', target_lang: 'fr' }), /source_lang/);
 });
 
@@ -41,7 +39,7 @@ for (const [direction, source, target] of [['en-ja', 'English', 'Japanese'], ['j
 
 // Execute the production Worker and shared protocol. Only the model runtime is
 // replaced: these assertions establish prompt/transport contracts, not quality.
-async function workerFixture(t, direction) {
+async function workerFixture(t, direction, { capacity = 8192, tokenizerLimit = 1e30 } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'gemma-context-'));
   for (const name of ['optional-model-assets.js', 'translategemma-worker.js', 'translategemma-context.js', 'translategemma-languages.js', 'translation-worker.js', 'translation-models.js', 'gpu-lifecycle.js']) {
     await copyFile(new URL('../web/' + name, import.meta.url), join(root, name));
@@ -52,23 +50,37 @@ async function workerFixture(t, direction) {
     export const env = { backends: { onnx: { wasm: {} } } };
     export async function pipeline() {
       self.loads = (self.loads || 0) + 1;
-      const translate = async (input, options) => {
-        self.calls.push({ input, options });
-        if (self.inferenceError) throw Error('Controlled device failure');
-        if (self.invalidOutput) return [{ generated_text: null }];
-        return [{ generated_text: typeof input === 'string' ? ' Context translation ' : [...input, { role: 'assistant', content: ' Official translation ' }] }];
-      };
-      translate.tokenizer = (prompt, options) => {
+      const tokenizer = (prompt, options) => {
         self.tokenizations.push({ prompt, options });
-        return { input_ids: { dims: [1, self.tokenCount] } };
+        return { input_ids: { dims: [1, self.tokenCount], prompt }, attention_mask: 'mask' };
       };
-      return translate;
+      tokenizer.model_max_length = ${tokenizerLimit};
+      tokenizer.apply_chat_template = (messages, options) => {
+        self.templates.push({ messages, options });
+        return 'official:' + messages[0].content[0].text;
+      };
+      tokenizer.decode = (tokens, options) => {
+        self.decoded.push({ tokens, options });
+        return tokens[0] === 7n ? ' Official translation ' : ' Context translation ';
+      };
+      const model = {
+        config: { max_position_embeddings: ${capacity}, eos_token_id: 1 },
+        generation_config: { eos_token_id: [1, 106] },
+        async generate({ input_ids, attention_mask, ...options }) {
+          const official = input_ids.prompt.startsWith('official:');
+          self.calls.push({ input: official ? self.templates.at(-1).messages : input_ids.prompt, input_ids, attention_mask, options });
+          if (self.inferenceError) throw Error('Controlled device failure');
+          const output = self.output ?? [official ? 7n : 8n, 106n];
+          return { tolist: () => [[...Array(input_ids.dims[1]).fill(1n), ...output]] };
+        }
+      };
+      return { tokenizer, model };
     }
   `);
   const previous = globalThis.self, replies = [], pending = new Map();
   globalThis.self = {
     location: { protocol: 'http:' }, navigator: { gpu: { requestAdapter: async () => ({}) } },
-    calls: [], tokenizations: [], tokenCount: 3840,
+    calls: [], templates: [], tokenizations: [], decoded: [], tokenCount: 100,
     postMessage(data) { replies.push(data); pending.get(data.id)?.(data); },
   };
   t.after(async () => { globalThis.self = previous; await rm(root, { recursive: true, force: true }); });
@@ -82,50 +94,74 @@ async function workerFixture(t, direction) {
 }
 
 for (const direction of ['en-ja', 'ja-en']) {
-  test(`${direction}: absent/empty context preserves the exact official call; context uses bounded raw chat with generation-only output`, async t => {
+  test(`${direction}: official and context prompts use the measured tensors and decode only generated tokens`, async t => {
     const { state, request } = await workerFixture(t, direction);
-    const text = direction === 'en-ja' ? 'It is ready.' : '準備ができた。';
+    const text = (direction === 'en-ja' ? 'It is ready. ' : '準備ができた。').repeat(180);
     for (const payload of [{}, { context: '' }]) {
       const reply = await request({ type: 'translate', text, ...payload });
       assert.deepEqual(reply.texts, ['Official translation']);
-      assert.deepEqual(state.calls.at(-1), { input: [{ role: 'user', content: [{ type: 'text', source_lang_code: direction.split('-')[0], target_lang_code: direction.split('-')[1], text }] }],
-        options: { max_new_tokens: 256, do_sample: false } });
+      assert.deepEqual(state.templates.at(-1), {
+        messages: [{ role: 'user', content: [{ type: 'text', source_lang_code: direction.split('-')[0], target_lang_code: direction.split('-')[1], text }] }],
+        options: { tokenize: false, add_generation_prompt: true },
+      });
+      assert.equal(state.calls.at(-1).input_ids.prompt, 'official:' + text);
+      assert.equal(state.calls.at(-1).options.max_new_tokens, 400);
     }
-    assert.equal(state.tokenizations.length, 0, 'default path has no new tokenizer/settings calls');
-    const reply = await request({ type: 'translate', text, context: 'Private context, not part of the target.' });
+    state.tokenCount = 5000;
+    const context = 'Reference only. '.repeat(300);
+    const reply = await request({ type: 'translate', text, context });
     assert.deepEqual(reply.texts, ['Context translation']);
     const call = state.calls.at(-1);
-    assert.equal(typeof call.input, 'string');
-    assert.ok(call.input.startsWith('<bos><start_of_turn>user\n'));
-    assert.ok(call.input.endsWith('<end_of_turn>\n<start_of_turn>model\n'));
-    assert.deepEqual(call.options, { max_new_tokens: 256, do_sample: false, add_special_tokens: false, return_full_text: false, tokenizer_encode_kwargs: { truncation: false } });
-    assert.deepEqual(state.tokenizations.at(-1), { prompt: call.input, options: { add_special_tokens: false, truncation: false } });
-    assert.deepEqual((await request({ type: 'translate', text, context: ' ' })).texts, ['Context translation'], 'whitespace is nonempty context');
+    assert.equal(call.input, translateGemmaContextPrompt(text, context, { source_lang: direction.split('-')[0], target_lang: direction.split('-')[1] }));
+    assert.deepEqual(call.options, { max_new_tokens: 3192, do_sample: false, forced_eos_token_id: null });
+    assert.deepEqual(state.decoded.at(-1), { tokens: [8n, 106n], options: { skip_special_tokens: true } });
+    assert.equal(state.tokenizations.length, 3);
+    for (const [index, { input_ids, attention_mask }] of state.calls.entries()) {
+      assert.deepEqual(state.tokenizations[index], { prompt: input_ids.prompt, options: { add_special_tokens: false, truncation: false } });
+      assert.equal(attention_mask, 'mask');
+    }
+    assert.deepEqual((await request({ type: 'translate', text, context: ' ' })).texts, ['Context translation']);
     assert.deepEqual((await request({ type: 'translate', text, context: '' })).texts, ['Official translation']);
     assert.equal((await request({ type: 'drain' })).type, 'drained');
   });
-  test(`${direction}: invalid context, target and token budget report errors without truncation, inference or fallback`, async t => {
-    const { state, request } = await workerFixture(t, direction);
-    for (const context of [null, 42, 'x'.repeat(4001)]) {
-      const reply = await request({ type: 'translate', text: 'target', context });
-      assert.equal(reply.type, 'error'); assert.match(reply.message, /context.*(TEXT|4,000)/);
-    }
-    assert.equal((await request({ type: 'translate', text: 'x'.repeat(1001), context: 'ctx' })).type, 'error');
-    state.tokenCount = 3841;
-    const reply = await request({ type: 'translate', text: 'target', context: 'ctx' });
-    assert.equal(reply.type, 'error'); assert.match(reply.message, /3,840-token.*256 output tokens reserved/);
-    assert.equal(state.calls.length, 0);
-    // There is no retry against different text or the official prompt. The
-    // protocol queue remains usable for a later, valid independent request.
-    state.tokenCount = 3840;
-    assert.equal((await request({ type: 'translate', text: 'target', context: 'ctx' })).type, 'result');
-    assert.equal(state.calls.length, 1);
-    state.invalidOutput = true;
-    assert.match((await request({ type: 'translate', text: 'target', context: 'ctx' })).message, /invalid context-aware translation/);
-    state.invalidOutput = false; state.inferenceError = true;
-    assert.match((await request({ type: 'translate', text: 'target', context: 'ctx' })).message, /TranslateGemma inference failed: Controlled device failure/);
-  });
 }
+
+test('invalid text or context and full prompts never infer, truncate or fall back', async t => {
+  const { state, request } = await workerFixture(t, 'en-ja', { capacity: 2048 });
+  for (const context of [null, 42]) {
+    const reply = await request({ type: 'translate', text: 'target', context });
+    assert.match(reply.message, /context.*TEXT/);
+  }
+  assert.equal((await request({ type: 'translate', text: 42 })).type, 'error');
+  for (const [context, count] of [['', 2048], ['reference', 2049], ['reference', 2047]]) {
+    state.tokenCount = count;
+    const reply = await request({ type: 'translate', text: 'target', context });
+    assert.equal(reply.type, 'error'); assert.equal(reply.recoverable, true);
+    assert.match(reply.message, /of 2048 tokens/);
+  }
+  assert.equal(state.calls.length, 0);
+  state.tokenCount = 100; state.inferenceError = true;
+  const failure = await request({ type: 'translate', text: 'target' });
+  assert.match(failure.message, /TranslateGemma inference failed: Controlled device failure/);
+  assert.equal(failure.recoverable, false);
+});
+
+test('the smaller tokenizer limit bounds output and only a real end token completes a translation', async t => {
+  const { state, request } = await workerFixture(t, 'ja-en', { tokenizerLimit: 4096 });
+  state.tokenCount = 3796;
+  for (const context of ['', 'reference']) {
+    state.output = Array(300).fill(7n);
+    const reply = await request({ type: 'translate', text: 'target', context });
+    assert.equal(state.calls.at(-1).options.max_new_tokens, 300);
+    assert.equal(reply.type, 'error'); assert.equal(reply.recoverable, true);
+    assert.match(reply.message, /Incomplete translation discarded/);
+    assert.equal(reply.texts, undefined);
+  }
+  assert.equal(state.decoded.length, 0);
+  state.output[299] = 1n;
+  assert.deepEqual((await request({ type: 'translate', text: 'target' })).texts, ['Official translation']);
+  assert.equal(state.loads, 1);
+});
 
 test('one loaded production Worker switches ja/en/fr/de per request, including context, normalization and validation recovery', async t => {
   const { state, request } = await workerFixture(t, 'ja-en');

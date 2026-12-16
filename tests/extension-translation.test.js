@@ -30,7 +30,11 @@ function workerFixture({ holdLoad = false, failLoad = false, failTranslate = fal
     request.worker.reply({ id: request.id, type: failTranslate ? 'error' : 'result',
       message: 'inference failed', texts: empty ? [] : [text] });
   };
-  return { workers, requests, workerFactory, complete };
+  const rejectLimit = index => {
+    const { worker, id } = requests[index];
+    worker.reply({ id, type: 'error', recoverable: true, message: 'TranslateGemma prompt too long' });
+  };
+  return { workers, requests, workerFactory, complete, rejectLimit };
 }
 async function schedulerGraph(options = {}) {
   const f = workerFixture(options), outputs = [], states = [], plain = [], formatted = [];
@@ -104,12 +108,13 @@ for (const direction of ['en-ja', 'ja-en']) {
     assert.ok(f.workers.every(w => w.terminated)); await f.pipeline.dispose();
   });
   test(`${direction}: a recoverable per-utterance error clears stale translation and preserves later successful routing`, async () => {
-    const f = await graph(); f.send('first'); f.send('x'.repeat(1001)); f.send('last'); await tick();
+    const f = await graph(); f.send('first'); f.send('over budget'); f.send('last'); await tick();
     f.complete(0, 'translated first'); await tick();
-    assert.match(f.formatted[1], /\|\|TranslateGemma 4B accepts/);
+    f.rejectLimit(1); await tick();
+    assert.match(f.formatted[1], /\|\|TranslateGemma prompt too long/);
     assert.doesNotMatch(f.formatted[1], /translated first/);
-    assert.ok(f.states.some(state => /Translation unavailable: .*accepts at most 1,000/.test(state)));
-    f.complete(1, 'translated last'); await f.pipeline.stop();
+    assert.ok(f.states.some(state => /Translation unavailable: TranslateGemma prompt too long/.test(state)));
+    f.complete(2, 'translated last'); await f.pipeline.stop();
     assert.deepEqual(f.plain, ['translated first', 'translated last']);
     assert.equal(f.formatted[2], 'last|translated last|'); await f.pipeline.dispose();
   });
@@ -154,7 +159,7 @@ test('scheduler accepts only TEXT and emits successful strings once to independe
     ...['a', 'b'].map(id => ({ from: ['scheduler', 'text'], to: [id, 'text'] })),
   ] });
   await pipeline.start();
-  emit('same'); emit('same'); emit('x'.repeat(1001)); emit('next'); await tick();
+  emit('same'); emit('same'); emit('next'); await tick();
   assert.deepEqual(a, [], 'pending is never a TEXT value');
   f.complete(0, 'first'); await tick(); f.complete(1, 'second'); await tick();
   const stopping = pipeline.stop(); await tick(); f.complete(2, 'third'); await stopping;
@@ -205,10 +210,10 @@ test('saved label/direction changes apply only to fresh Nodes and keep the activ
 
 
 test('optional error wire is not required to clear a previous translation in the direct formatter', async () => {
-  const f = await schedulerGraph({ includeError: false }); f.send('one'); f.send('x'.repeat(1001)); await tick();
-  f.complete(0, 'previous translation'); await f.pipeline.stop();
+  const f = await schedulerGraph({ includeError: false }); f.send('one'); f.send('over budget'); await tick();
+  f.complete(0, 'previous translation'); await tick(); f.rejectLimit(1); await f.pipeline.stop();
   assert.equal(f.formatted[0], 'one|previous translation|');
-  assert.equal(f.formatted[1], 'x'.repeat(1001) + '||');
+  assert.equal(f.formatted[1], 'over budget||');
   assert.deepEqual(f.plain, ['previous translation']); await f.pipeline.dispose();
 });
 
@@ -371,11 +376,21 @@ for (const direction of ['en-ja', 'ja-en']) {
     const next = await schedulerGraph({ direction }); next.send('fresh'); await tick();
     assert.equal(next.requests[0].context, undefined); next.complete(0, 'fresh output'); await next.pipeline.stop(); await next.pipeline.dispose();
   });
-  test(`${direction}: context is bounded before storage and invalid updates report an explicit failure`, async () => {
+  test(`${direction}: long context and provisional and committed inputs reach the same Worker intact`, async () => {
     const f = await schedulerGraph({ direction });
-    f.setContext('x'.repeat(4000)); await tick(); assert.equal(f.scheduler.translationContext.length, 4000);
-    f.setContext('x'.repeat(4001)); await tick();
-    assert.match(f.pipeline.errors[0].message, /context accepts at most 4,000/);
-    assert.equal(f.requests.length, 0); await f.pipeline.dispose(); assert.equal(f.scheduler.translationContext, '');
+    const context = 'Reference material. '.repeat(230);
+    const source = 'The whole selection should be translated. '.repeat(40);
+    f.setContext(context); f.preview(source); await tick();
+    assert.equal(f.requests[0].context, context);
+    assert.equal(f.requests[0].text, source);
+    f.complete(0, 'preview'); await tick();
+    assert.deepEqual(f.outputs[0], { provisionalSource: source, provisionalText: 'preview', provisionalError: '' });
+    const final = source.repeat(20); // A single idle request can exceed the waiting FIFO budget.
+    f.send(final); await tick();
+    assert.equal(f.requests[1].text, final);
+    assert.equal(f.requests[1].context, context);
+    f.complete(1, 'complete'); await f.pipeline.stop();
+    assert.deepEqual(f.outputs.at(-1), { source: final, text: 'complete', error: '' });
+    await f.pipeline.dispose(); assert.equal(f.scheduler.translationContext, '');
   });
 }

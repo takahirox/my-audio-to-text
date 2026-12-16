@@ -40,9 +40,8 @@ export class TranslationSchedulerNode {
     const source = { inputs: {}, outputs: { text: TEXT }, start: context => { this.send = text => context.emit('text', text); } };
     // Read the active job's accepted snapshot, never the mutable latest context.
     const translator = new this.TranslationNode({ workerFactory: this.workerFactory, loadOptions: { cacheOnly: true }, requireSingleOutput: true,
-      // A rejected PLaMo prompt/request fails only its accepted job. Fatal Worker
-      // or load failures still follow the Pipeline's session failure path.
-      ...(this.TranslationNode.recoverRequestErrors ? { onTranslationError: error => this.active?.reject(error) } : {}),
+      // A request limit fails only its job. Fatal errors still fail the Pipeline.
+      onTranslationError: error => this.active?.reject(error),
       getTranslationContext: () => this.active?.job.translationContext ?? '',
       getTranslationLanguages: () => this.active?.job.languages ?? {} });
     const sink = new TextOutputNode(text => this.active?.resolve(text));
@@ -118,18 +117,18 @@ export class TranslationSchedulerNode {
     };
     if (port === 'provisional') {
       this.previewId = id; this.hasPreview = true;
-      if (source.length > 1000) {
-        this.emit({ source, id, context, provisional: true, revision: this.revision }, undefined,
-          'Provisional translation accepts at most 1,000 characters.');
+      const limitError = this.TranslationNode.inputLimitError?.(source, true);
+      if (limitError) {
+        this.emit({ source, id, context, provisional: true, revision: this.revision }, undefined, limitError);
         return;
       }
       this.preview = { ...own(), provisional: true, revision: this.revision };
       this.pump(); return;
     }
     this.clearPreview(context);
-    // Bound closed work too. Overflow is an explicit branch failure, never a
-    // silently dropped utterance; the existing default FIFO remains unchanged.
-    if (this.finals.length >= 32 || this.queuedChars + source.length > 32768) throw Error('Translation backlog limit exceeded (32 windows / 32,768 characters).');
+    // Bound waiting work without imposing the backlog size on an idle translator.
+    const waiting = this.active || this.finals.length;
+    if (this.finals.length >= 32 || (waiting && this.queuedChars + source.length > 32768)) throw Error('Translation backlog limit exceeded (32 windows / 32,768 characters).');
     // Empty utterances still have a position in the FIFO; they need no inference.
     this.finals.push(own());
     this.queuedChars += source.length;
@@ -152,9 +151,6 @@ export class TranslationSchedulerNode {
         if (this.acceptsContext) this.TranslationNode.contextPolicy(job.translationContext);
         if (!job.source.trim()) { this.emit(job, ''); continue; }
         if (this.error) { this.emit(job, undefined, this.error); continue; }
-        if (job.source.length > 1000) {
-          this.emit(job, undefined, `${this.modelName} accepts at most 1,000 characters per utterance.`); continue;
-        }
         const text = await new Promise((resolve, reject) => {
           this.active = { job, resolve, reject };
           this.send(job.source);

@@ -65,10 +65,13 @@ unit shorter than the bound. Long words may split. Empty strings are ignored;
 whitespace-only text is retained. Unknown ports, non-TEXT text and individual text
 inputs over **32,768** code units fail visibly before being accepted. Split larger
 source events first. After processing, pending text is shorter than maxChars;
-TextWindow retains no emitted history or background input FIFO. Consumers retain
-their own limits: translators require chunks of at most **1,000** units, so choose
-maxChars for the connected consumer. Larger batches are available for other text
-consumers.
+TextWindow retains no emitted history or background input FIFO.
+
+TranslateGemma can also take TEXT directly. To control chunk size, connect
+`Number.value` to `TextWindow.maxChars` and send the windows to the translator.
+The [TranslateGemma token budget](translation-nodes.md) includes the complete
+prompt, any reference context and the translation. A character count cannot
+guarantee a token count. [PLaMo](plamo-translation.md) has its own limits.
 
 Stop cancels the timer, emits the pending tail exactly once, and lets the
 translator drain before the sink closes. Repeated Stop cannot duplicate it.
@@ -119,9 +122,10 @@ inference runs again even if a matching preview succeeded.
 
 ## Bounds, errors and independent branches
 
-Every translator has a FIFO of at most **32 waiting inputs / 32,768 waiting code
-units**, plus one active request. Its one pending preview accepts at most **1,000**
-units. Sustained input faster than inference eventually reports a visible error
+Each translator has one active request, one replaceable pending preview and a
+committed FIFO of at most **32 waiting inputs / 32,768 waiting code units**.
+An idle TranslateGemma can accept a single request larger than that waiting
+budget. Sustained input faster than inference eventually reports a visible error
 and fails that path; start a fresh session with a slower source. It does not
 silently skip or truncate text and claim a complete transcript. Keep an independent
 original-ASR display when source retention across overload is needed.

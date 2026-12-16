@@ -29,7 +29,10 @@ test('a fatal translation backlog failure replaces an earlier validation notice 
   const session = new TabSession(() => {}, { graph, prepareTranslateGemma: async () => {},
     translationWorkerFactory: () => {
       const worker = { postMessage(data) {
-        queueMicrotask(() => worker.onmessage?.({ data: { id: data.id, type: data.type === 'load' ? 'ready' : 'drained' } }));
+        if (data.type === 'translate' && data.text !== 'over budget') return;
+        const reply = data.type === 'translate' ? { type: 'error', recoverable: true, message: 'Prompt too long' }
+          : { type: data.type === 'load' ? 'ready' : 'drained' };
+        queueMicrotask(() => worker.onmessage?.({ data: { id: data.id, ...reply } }));
       }, terminate() {} };
       return worker;
     } });
@@ -40,13 +43,13 @@ test('a fatal translation backlog failure replaces an earlier validation notice 
       pipeline.entries.get('source').context.emit('value', text);
       await new Promise(resolve => setImmediate(resolve));
     };
-    await send('x'.repeat(1001));
-    assert.match(session.view.error, /translator: Translation unavailable: .*1,000 characters/);
-    await send('x'.repeat(32769));
+    await send('over budget');
+    assert.match(session.view.error, /translator: Translation unavailable: Prompt too long/);
+    await send('active'); await send('x'.repeat(32769));
     assert.equal(pipeline.entries.get('translator').failed, true);
     assert.match(session.view.error, /^translator: Translation backlog limit exceeded/);
     assert.match(session.view.error, /Start a new session to retry/);
-    assert.doesNotMatch(session.view.error, /1,000 characters/);
+    assert.doesNotMatch(session.view.error, /Prompt too long/);
     const notice = session.view.error;
     pipeline.onError(pipeline.errors[0], 'translator');
     assert.equal(session.view.error, notice, 'the same Pipeline failure keeps one notice');

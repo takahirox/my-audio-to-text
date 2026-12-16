@@ -1,3 +1,4 @@
+import { gemmaRuntime } from '../fixtures/translategemma-runtime.js';
 import { test, expect } from '@playwright/test';
 
 // Replace only the heavy runtime module: production nodes and both real Worker
@@ -6,6 +7,7 @@ async function modelFixture(page, mode = 'success') {
   await page.context().route('**/vendor/translation/transformers.js', route => route.fulfill({
     contentType: 'text/javascript', body: `
       export const env = { backends: { onnx: { wasm: {} } } };
+      ${gemmaRuntime}
       export async function pipeline(task, model, options) {
         if (!/^[a-f0-9]{40}$/.test(options.revision)) throw Error('Unpinned revision');
         if (options.device !== 'webgpu') throw Error('Wrong device');
@@ -13,20 +15,7 @@ async function modelFixture(page, mode = 'success') {
         options.progress_callback({ status: 'progress', file: 'weights', progress: 50 });
         if (${JSON.stringify(mode)} === 'load-error') throw Error('Offline cache miss');
         if (${JSON.stringify(mode)} === 'loading') await new Promise(resolve => setTimeout(resolve, 1000));
-        const translate = async (input, settings) => {
-          if (!settings || settings.do_sample !== false || settings.max_new_tokens !== 256) throw Error('Wrong generation settings');
-          if (${JSON.stringify(mode)} === 'inference-error') throw Error('Inference failed');
-          const text = typeof input === 'string' ? input : input[0].content[0].text;
-          if (typeof input !== 'string') {
-            const content = input[0].content[0];
-            if (!['ja-en', 'en-ja', 'fr-de'].includes(content.source_lang_code + '-' + content.target_lang_code) || content.type !== 'text') throw Error('Wrong translation template');
-          }
-          await new Promise(resolve => setTimeout(resolve, text === 'slow' ? 1000 : 10));
-          if (text === 'zero') return [];
-          return (text === 'multi' ? ['first', 'second'] : [({ ja: 'Japanese: ', en: 'English: ', de: 'German: ' }[input[0].content[0].target_lang_code]) + text]).map(output => ({ generated_text: [...input, { role: 'assistant', content: output }] }));
-        };
-        translate.tokenizer = text => ({ input_ids: { dims: [1, text === 'tokens' ? 513 : 10] } });
-        return translate;
+        return fixturePipeline(${JSON.stringify(mode)});
       }
     `,
   }));
@@ -75,7 +64,12 @@ for (const slug of ['translategemma']) {
     await page.getByRole('link', { name: 'Translation · TranslateGemma 4B', exact: true }).click();
     await expect(page.locator('#run')).toBeEnabled(); await expect(page.locator('select')).toHaveCount(0);
     await observe(page);
-    for (const input of ['今日は良い天気です。', 'multi', 'zero', ]) {
+    for (const input of ['今日は良い天気です。', 'multi', 'zero', '選択した文章を翻訳します。'.repeat(120)]) {
+      if (input.length > 1000) {
+        const context = '参考資料。'.repeat(850);
+        await page.locator('#context').fill(context);
+        await expect(page.locator('#context')).toHaveValue(context);
+      }
       await page.locator('#input').fill(input); await page.locator('#run').click();
       await expect(page.locator('#status')).toHaveText('Complete');
       await expect(page.locator('#output')).toHaveText(input === 'multi' ? 'first\nsecond' : input === 'zero' ? '' : 'English: ' + input);

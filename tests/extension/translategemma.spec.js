@@ -252,7 +252,7 @@ for (const type of ['TranslateGemma4B']) test(`${type}: explicit context graph r
       context.emit('value', 'private context only'); await built.pipeline.entries.get('gemma').queue;
       const worker = window.graphWorkers.at(-1);
       const before = worker.messages.filter(m => m.type === 'translate').length;
-      context.emit('value', 'first context'); input.emit('value', 'First target');
+      context.emit('value', 'first context'); input.emit('value', '選択した文章を翻訳します。'.repeat(120));
       context.emit('value', 'second context'); input.emit('value', 'Second target');
       context.emit('value', ''); input.emit('value', 'Official target');
       await built.pipeline.stop();
@@ -262,7 +262,7 @@ for (const type of ['TranslateGemma4B']) test(`${type}: explicit context graph r
   expect(result.before).toBe(0); expect(result.errors).toEqual([]);
   expect(result.messages.map(m => m.context)).toEqual(['first context', 'second context', undefined]);
   const target = 'English';
-  expect(result.outputs).toEqual(['First target', 'Second target', 'Official target'].map(text => `${target}: ${text}`));
+  expect(result.outputs).toEqual(['選択した文章を翻訳します。'.repeat(120), 'Second target', 'Official target'].map(text => `${target}: ${text}`));
   expect(f.requests).toHaveLength(before);
   expect(await live.evaluate(() => window.graphWorkers.length === 1 && window.graphWorkers[0].released)).toBe(true);
 });

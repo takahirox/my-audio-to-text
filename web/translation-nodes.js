@@ -34,7 +34,7 @@ class WorkerTranslationNode {
       const pending = this.pending.get(data.id);
       if (!pending) return; // completed, unrelated or stale reply
       this.pending.delete(data.id);
-      if (data.type === 'error') pending.reject(new Error(data.message));
+      if (data.type === 'error') pending.reject(Object.assign(new Error(data.message), { recoverable: data.recoverable }));
       else if (data.type === pending.type) pending.resolve(data);
       else pending.reject(new Error(`Unexpected translation Worker reply: ${data.type}`));
     };
@@ -80,7 +80,8 @@ class WorkerTranslationNode {
     const metadata = id !== undefined || context.connectedInputs?.includes('id');
     const identity = id === undefined ? {} : { id };
     try {
-      if (text.length > 1000) throw new RangeError('Use a short snippet of at most 1,000 characters.');
+      const limitError = this.constructor.inputLimitError?.(text);
+      if (limitError) throw new RangeError(limitError);
       if (!text.trim()) {
         if (metadata) context.emitOutputs({ ...identity, source: text, text: '', error: '' });
         return;
@@ -95,7 +96,8 @@ class WorkerTranslationNode {
       }
     } catch (error) {
       if (!metadata) {
-        if (this.onTranslationError && !this.failureError && !this.disposed && !context.signal.aborted) return this.onTranslationError(error);
+        if (this.onTranslationError && (error.recoverable || this.constructor.recoverRequestErrors)
+          && !this.failureError && !this.disposed && !context.signal.aborted) return this.onTranslationError(error);
         throw error;
       }
       if (this.disposed || context.signal.aborted) return;
@@ -150,6 +152,11 @@ export class TranslateGemmaTranslationNode extends WorkerTranslationNode {
 }
 
 export class Plamo3Translate2BTranslationNode extends WorkerTranslationNode {
+  static inputLimitError(text, provisional = false) {
+    if (text.length > 1000) return provisional
+      ? 'Provisional translation accepts at most 1,000 characters.'
+      : 'PLaMo 3 Translate 2B accepts at most 1,000 characters per utterance.';
+  }
   static recoverRequestErrors = true;
   static supportsContext = true;
   static contextPolicy = validatePlamoContext;

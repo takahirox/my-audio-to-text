@@ -3,19 +3,13 @@ import { translateGemmaLanguages, TRANSLATE_GEMMA_LANGUAGES } from './translateg
 // onnx-community/translategemma-text-4b-it-ONNX@f7874a1ac60758872a4f78aac0df95b17b776994
 // The official structured API has no context field. Empty context bypasses this
 // helper in the Worker and retains the original structured-template call.
-export const MAX_TRANSLATE_GEMMA_CONTEXT_CHARS = 4000;
-export const MAX_TRANSLATE_GEMMA_PROMPT_TOKENS = 3840;
-
 export function validateTranslateGemmaContext(context) {
   if (typeof context !== 'string') throw new TypeError('TranslateGemma context must be TEXT.');
-  if (context.length > MAX_TRANSLATE_GEMMA_CONTEXT_CHARS) {
-    throw new RangeError('TranslateGemma context accepts at most 4,000 characters; supply a shorter context.');
-  }
 }
 
 export function translateGemmaContextPrompt(text, context, languages = {}) {
   validateTranslateGemmaContext(context);
-  if (typeof text !== 'string' || text.length > 1000) throw new RangeError('TranslateGemma accepts at most 1,000 characters per utterance.');
+  if (typeof text !== 'string') throw new TypeError('TranslateGemma text must be TEXT.');
   const { source_lang: sourceCode, target_lang: targetCode } = translateGemmaLanguages(languages);
   const source = TRANSLATE_GEMMA_LANGUAGES[sourceCode], target = TRANSLATE_GEMMA_LANGUAGES[targetCode];
   // Escape every '<' in external data: neither tokenizer controls nor our
@@ -31,11 +25,4 @@ export function translateGemmaContextPrompt(text, context, languages = {}) {
     + `Produce only the ${target} translation, without any additional explanations or commentary. `
     + `Please translate the following ${source} text into ${target}:\n\n\n`
     + escape(text.trim()) + '<end_of_turn>\n<start_of_turn>model\n';
-}
-
-export function validateTranslateGemmaPrompt(translate, prompt) {
-  const tokens = translate.tokenizer(prompt, { add_special_tokens: false, truncation: false }).input_ids;
-  if (tokens.dims.at(-1) > MAX_TRANSLATE_GEMMA_PROMPT_TOKENS) {
-    throw new RangeError('TranslateGemma context and text exceed the 3,840-token prompt budget (256 output tokens reserved); shorten the context or text.');
-  }
 }
