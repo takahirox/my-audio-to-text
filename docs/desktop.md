@@ -351,13 +351,30 @@ graph's **Start** entry in the tray. Start requires neither microphone
 access nor a focused output Node. Use **Stop** to finish and drain accepted
 work, or **Cancel** to discard pending work.
 
-On macOS, grant [Accessibility access](#packaged-app-permissions). On X11,
-enable AT-SPI accessibility in the desktop session. Selection is available
-from editable and read-only controls that expose it through the OS. Protected
-fields are skipped. Some applications or document views expose no usable
-selection. Graph Actions use the last selection from an external
-app. Selected Text uses neither the clipboard nor keyboard shortcuts to
-read text.
+On macOS, grant [Accessibility access](#packaged-app-permissions). The helper
+requests Chrome’s web accessibility tree while observing selections. It can
+take a few seconds to become available. The helper checks web text markers
+for Chrome and Safari pages, and reads selected text or ranges in Chrome
+text fields, Terminal.app and TextEdit. Support depends on the focused view
+exposing the selection. Each poll allows up to three seconds, including a
+final focus check. Selections can be missed when the app responds slowly.
+[Native fixtures](evidence/desktop-436.md) cover these paths. Live selections
+in these apps remain unverified.
+
+If the available reads time out or the focused item does not support
+selection, **Run graphs** and the indicator show each warning once per
+graph session. The helper keeps polling and retains the previous text.
+A successful read clears the warning, even if the text is unchanged.
+Clearing a selection does not trigger an unsupported-item warning. If focus
+moves during a read, the helper discards the old result and its warning.
+
+On X11, enable AT-SPI accessibility in the desktop session.
+
+Both platforms read selections from editable and read-only controls that
+expose them through the OS. The helper skips protected fields and pauses
+during macOS secure input. Graph Actions use the last selection
+from an external app. Selected Text uses neither the clipboard nor
+keyboard shortcuts to read text.
 
 ### Models and hardware
 

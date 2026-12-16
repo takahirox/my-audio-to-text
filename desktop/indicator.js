@@ -10,7 +10,7 @@ window.indicator.onUpdate(rows => {
     const state = document.createElement('span');
     state.setAttribute('role', 'status');
     if (rows.length === 1) state.id = 'state';
-    state.textContent = view.error || [view.waitingForInput && 'Waiting for an input field.', view.outputWarning].filter(Boolean).join(' ')
+    state.textContent = view.error || [view.waitingForInput && 'Waiting for an input field.', view.outputWarning, view.selectionWarning].filter(Boolean).join(' ')
       || ({ preparing: 'Preparing…', running: view.microphone ? 'Recording' : 'Running',
         stopping: 'Finishing…', canceling: 'Canceling…' })[view.phase] || '';
     const control = document.createElement('button');

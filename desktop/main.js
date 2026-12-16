@@ -85,16 +85,16 @@ function publish() {
 function showIndicator() {
   const rows = [];
   for (const { graphId, name, controller: { state } } of executions.graphs.values()) {
-    const { id, phase, error, microphone, waitingForInput, outputWarning } = state;
+    const { id, phase, error, microphone, waitingForInput, outputWarning, selectionWarning } = state;
     if (phase === 'idle' && !error) continue;
-    rows.push({ graphId, name, id, phase, error, microphone, waitingForInput, outputWarning });
+    rows.push({ graphId, name, id, phase, error, microphone, waitingForInput, outputWarning, selectionWarning });
   }
   send(indicator, 'indicator:update', rows);
   if (!rows.length) return indicator.hide();
   const { workArea } = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
   const width = indicatorWidth;
   const height = Math.min(Math.floor(workArea.height / 2), rows.reduce((sum, row) =>
-    sum + (row.error || row.outputWarning || row.waitingForInput ? 112 : 50), 8));
+    sum + (row.error || row.outputWarning || row.selectionWarning || row.waitingForInput ? 112 : 50), 8));
   const bounds = { width, height, x: workArea.x + workArea.width - width - 16, y: workArea.y + workArea.height - height - 16 };
   const previous = indicator.getBounds();
   if (Object.keys(bounds).some(key => bounds[key] !== previous[key])) indicator.setBounds(bounds);
@@ -602,7 +602,7 @@ else {
       : ['/usr/bin/python3', ['-u', join(import.meta.dirname, 'x11-accessibility.py')]];
     target = new FocusedTarget(...helper, {
       onFailure: (id, error) => { void controllerFor(id)?.cancel(error, id); },
-      onSelection: (id, text, error) => controllerFor(id)?.selection(id, text, error),
+      onSelection: (id, ...args) => controllerFor(id)?.selection(id, ...args),
       onShortcut: (key, context) => { if (!quitting) shortcuts.release(key, context); },
       onLost: error => {
         for (const { id, controller } of executions.active.values()) controller.selection(id, undefined, error);

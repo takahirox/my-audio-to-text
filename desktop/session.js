@@ -98,10 +98,16 @@ export class DesktopSession {
     if (this.observesSelection(session, id)) return session.selectedText;
   }
 
-  selection(id, text, error) {
+  selection(id, text, error, warning) {
     const session = this.current;
     if (!this.observesSelection(session, id) || !session.selectionSetup || session.selectionEnded) return;
+    if (typeof warning === 'string') {
+      // Recoverable AX failures leave both observation and the snapshot intact.
+      this.update({ selectionWarning: warning });
+      return;
+    }
     if (typeof error === 'string') {
+      if (this.state.selectionWarning) this.update({ selectionWarning: '' });
       session.selectedText = undefined;
       session.selectionEnded = error;
     } else {
@@ -125,7 +131,7 @@ export class DesktopSession {
     if (this.current !== session || this.state.phase !== phase) return;
     this.current = null;
     const retainedText = phase === 'stopping' && session.pending ? session.pending.map(item => item.text).join('') : '';
-    this.update({ phase: 'idle', error, waitingForInput: false, retainedText, microphone: false, actions: [], id: null });
+    this.update({ phase: 'idle', error, waitingForInput: false, selectionWarning: '', retainedText, microphone: false, actions: [], id: null });
   }
 
   insert(id, text) {

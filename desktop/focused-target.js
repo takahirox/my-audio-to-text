@@ -21,7 +21,7 @@ export class FocusedTarget {
       const message = JSON.parse(line);
       if (message.failed) this.onFailure(message.failed, message.error);
       if (message.shortcut) this.onShortcut(message.shortcut, message.context);
-      if (message.selection) this.onSelection?.(message.selection, message.text, message.error);
+      if (message.selection) this.onSelection?.(message.selection, message.text, message.error, message.warning);
       const complete = this.pending.get(message.request);
       complete?.(message);
     });
