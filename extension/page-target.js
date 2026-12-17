@@ -58,3 +58,44 @@ export async function observePageSelection(target, publish, signal, unavailable,
   signal.addEventListener('abort', () => connection.close(), { once: true });
   await connection.request('observe-selection');
 }
+
+// One document port per running Live execution. Only send presentation data,
+// keeping the owner-bound invoke callbacks in the extension.
+export class FloatingPageActions {
+  constructor(report, connect = (...args) => new PageConnection(...args)) {
+    this.report = report;
+    this.connect = connect;
+  }
+  update(view, target) {
+    const id = view.state === 'running' && view.activeSessionId;
+    const actions = id ? view.graphActions.filter(action => action.presentation === 'floating') : [];
+    if (this.owner && (this.owner.id !== id || !actions.length)) {
+      const previous = this.owner;
+      this.owner = null;
+      previous.port?.close();
+      this.report('');
+    }
+    if (!actions.length) return;
+    const owner = this.owner ??= { id };
+    const unavailable = () => {
+      if (this.owner !== owner || owner.failed) return;
+      owner.failed = true;
+      owner.port?.close();
+      this.report('Floating Buttons unavailable. Invoke the toolbar on a normal page and start a new session.');
+    };
+    if (!target) return unavailable();
+    if (owner.failed) return;
+    const buttons = actions.map(({ id, label, disabled, reason }) => ({ id, label, disabled, reason }));
+    const snapshot = JSON.stringify(buttons);
+    if (owner.snapshot === snapshot) return;
+    owner.snapshot = snapshot;
+    try {
+      owner.port ??= this.connect(target, event => {
+        if (this.owner !== owner || owner.failed) return;
+        if (event.event === 'ended') unavailable();
+        if (event.event === 'press') void actions.find(action => action.id === event.id)?.invoke();
+      });
+      void owner.port.request('floating-actions', { buttons, name: view.activeGraphName }).catch(unavailable);
+    } catch { unavailable(); }
+  }
+}

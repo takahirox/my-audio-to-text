@@ -27,8 +27,9 @@ and Models keep their dark appearance:
   switchable tab whose pane shows only content, without a repeated heading or
   Copy text control. Select and copy text using the browser's native commands. A compact
   recording panel retains Start/Stop and an accurate session-state pill.
-  Graph-configured Button sources appear in a separate Graph Actions band when
-  present. Actionable errors, graph-change warnings and model recovery remain
+  Button sources appear in a separate Graph Actions band by default. Buttons
+  set to **Floating** appear on the authorized page while running.
+  Actionable errors, graph-change warnings and model recovery remain
   visible. Only the overall session state and permission instructions appear
   alongside recording controls; routine per-Node waiting, loading, inference,
   queue and completion diagnostics are available on demand in **Session details**.
@@ -304,7 +305,7 @@ in a reusable Subgraph.
 - On-demand processing — connect `Selected Text.text → Hold.input` and
   `Button.trigger → Hold.trigger`, then connect
   `Hold.value → Text Processing.input1` and `Text Processing.result → Display.input1`.
-  Press the Button in **Live → Graph Actions** to process the latest selection.
+  Press the Button in **Live → Graph Actions** or on the page to process the latest selection.
   You can press it again to process the same text. Text Processing requires a
   nonempty input, so select text before pressing the Button.
 
@@ -313,6 +314,19 @@ there using the graph as the default or via **Graphs → Launch**. In Live, wait
 for the model to be ready and press **Start**. Return to the page to select
 other text. Live retains the latest snapshot when you switch to its controls.
 Either example runs without a microphone or a focused output Node.
+
+To stay on the page, set the Button's **presentation** to **Floating** before
+invoking the toolbar. Drag the graph name to move the panel. It can hold
+several Buttons. Clicking one preserves the page selection and field focus.
+Selecting text alone leaves a triggered Hold silent. An accepted click emits
+the usual trigger and shares busy checks with Graph Actions. See the
+[translation example](graph-actions.md#process-a-selection-on-demand).
+
+Floating Buttons use the same toolbar authorization even in graphs without
+Selected Text. They need no Web voice typing permission. Stop, closing Live,
+or leaving the authorized document removes the controls. If Live reports
+that floating Buttons are unavailable, invoke the toolbar on the desired
+page and start a new session.
 
 Only the toolbar-authorized top-level document is observed, and only while
 the graph is running. Read-only page text and ordinary input and textarea

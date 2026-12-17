@@ -333,6 +333,7 @@ function renderPreparation(view) {
 }
 
 function renderActions({ id, phase, actions = [] }) {
+  if (!android) actions = actions.filter(action => action.presentation !== 'floating');
   const container = element('live-action-buttons');
   element('live-actions').hidden = !actions.length;
   const existing = new Map([...container.children].map(control => [control.dataset.node, control]));

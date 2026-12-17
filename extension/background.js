@@ -62,7 +62,7 @@ async function launch(tab, graphId) {
       if (!state.defaultId) throw Error('No runnable graphs. Right-click the extension toolbar icon → Graphs → Graph Library to create or repair a graph.');
       // Bind to the invoked document before opening Live. The isolated
       // adapter reads no selection until the graph starts.
-      if (state.selectedText) {
+      if (state.needsPage) {
         const target = await authorizePage(tab.id).catch(() => null);
         if (target) await bindPage(target).catch(() => {});
       }

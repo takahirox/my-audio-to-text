@@ -27,7 +27,7 @@
     else queueMicrotask(() => { if (document.hasFocus()) previousFocus = null; });
   }, true);
   document.addEventListener('pointerdown', event => {
-    if (!event.isTrusted) return;
+    if (!event.isTrusted || floatingPanels.has(event.target)) return;
     selectField(field(event.composedPath()[0]));
     // A deliberate click elsewhere supersedes old focus, even on a nonfocusable
     // element. Dynamic comment activation will then provide a real focusin.
@@ -48,7 +48,8 @@
     }
     return !document.hasFocus() && editable(previousFocus) ? previousFocus : null;
   }
-  const ownControl = element => element?.closest?.('[data-local-web-voice], [data-local-text-recovery]');
+  const floatingPanels = new Set();
+  const ownControl = element => floatingPanels.has(element) || element?.closest?.('[data-local-web-voice], [data-local-text-recovery]');
   function protectedText(element) {
     if (!(element instanceof HTMLElement)) return false;
     const autocomplete = element.getAttribute('autocomplete')?.toLowerCase().split(/\s+/) || [];
@@ -88,28 +89,132 @@
     sample(true);
     return () => controller.abort();
   }
+  function createActions(name, press, ended) {
+    const host = document.createElement('div');
+    host.dataset.localFloatingActions = '';
+    host.popover = 'manual';
+    const shadow = host.attachShadow({ mode: 'closed' });
+    const style = document.createElement('style');
+    style.textContent = `
+      :host {
+        all: initial !important; position: fixed !important; display: none !important;
+        inset: var(--actions-y, 12px) auto auto var(--actions-x, 12px) !important;
+        width: min(200px, 100vw - 24px) !important; max-height: calc(100vh - 24px) !important;
+        box-sizing: border-box !important; overflow: hidden !important; user-select: none !important;
+        color-scheme: light dark !important; font: 14px system-ui, sans-serif !important;
+        color: light-dark(#171a22, #f6f7fa) !important; background: light-dark(#fff, #202833) !important;
+        border: 1px solid #8d94a3 !important; border-radius: 8px !important; box-shadow: 0 2px 8px #161a2430 !important;
+      }
+      :host(:popover-open) { display: flex !important; flex-direction: column !important; }
+      header { cursor: move; touch-action: none; padding: 6px 10px; text-align: center;
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: none; }
+      header::before { content: ""; display: block; margin: 0 auto 3px; width: 30px; height: 3px; border-radius: 3px; background: #8d94a3; }
+      div { overflow: auto; overscroll-behavior: contain; padding: 0 6px 6px; }
+      button { display: block; width: 100%; min-height: 44px; font: inherit; cursor: pointer; overflow-wrap: anywhere; }
+      button + button { margin-top: 4px; }
+      button:disabled { cursor: default; }
+    `;
+    const handle = document.createElement('header'), list = document.createElement('div');
+    handle.textContent = name;
+    handle.title = 'Drag to move · ' + name;
+    shadow.append(style, handle, list);
+    // Keep document ranges, text field selections and focused output ownership.
+    for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+      host.addEventListener(type, event => {
+        if (type === 'pointerdown' || type === 'mousedown') event.preventDefault();
+        event.stopPropagation();
+      });
+    }
+    document.documentElement.append(host);
+    try { host.showPopover(); } catch (error) { host.remove(); throw error; }
+    const slot = floatingPanels.size;
+    floatingPanels.add(host);
+    let x = innerWidth - 212 - slot * 212, y = 12, drag;
+    function place() {
+      const box = host.getBoundingClientRect();
+      x = Math.max(12, Math.min(x, innerWidth - box.width - 12));
+      y = Math.max(12, Math.min(y, innerHeight - box.height - 12));
+      host.style.setProperty('--actions-x', x + 'px');
+      host.style.setProperty('--actions-y', y + 'px');
+    }
+    handle.addEventListener('pointerdown', event => {
+      if (event.button !== 0 || drag) return;
+      handle.setPointerCapture(event.pointerId);
+      drag = { id: event.pointerId, dx: event.clientX - x, dy: event.clientY - y };
+    });
+    handle.addEventListener('pointermove', event => {
+      if (drag?.id !== event.pointerId) return;
+      x = event.clientX - drag.dx;
+      y = event.clientY - drag.dy;
+      place();
+    });
+    handle.addEventListener('lostpointercapture', () => { drag = null; });
+    window.addEventListener('resize', place);
+    window.addEventListener('pagehide', ended);
+    return {
+      update(buttons) {
+        // The execution snapshot fixes the IDs and order for this port.
+        buttons.forEach(({ id, label, disabled, reason }, index) => {
+          let button = list.children[index];
+          if (!button) {
+            button = document.createElement('button');
+            button.type = 'button';
+            button.textContent = label;
+            button.onclick = event => { if (event.isTrusted && !button.disabled) press(id); };
+            list.append(button);
+          }
+          button.disabled = disabled;
+          button.title = reason || id;
+        });
+        place();
+      },
+      remove() {
+        window.removeEventListener('pagehide', ended);
+        window.removeEventListener('resize', place);
+        floatingPanels.delete(host);
+        host.remove();
+      },
+    };
+  }
   chrome.runtime.onConnect.addListener(port => {
-    if (port.name !== 'local-page-target' || port.sender?.id !== chrome.runtime.id) return;
-    let disposed = false, output, stopSelection;
+    if (port.sender?.id !== chrome.runtime.id) return;
+    const live = port.sender.url?.split(/[?#]/)[0] === chrome.runtime.getURL('extension/recorder.html');
+    if (live && port.name === 'live-page-watch') {
+      // Also expire the grant when the document enters the back/forward cache.
+      const end = () => port.disconnect();
+      window.addEventListener('pagehide', end, { once: true });
+      port.onDisconnect.addListener(() => window.removeEventListener('pagehide', end));
+      return;
+    }
+    if (port.name !== 'local-page-target') return;
+    let disposed = false, output, stopSelection, actions;
     const post = message => { if (!disposed) { try { port.postMessage(message); } catch { cleanup(); } } };
     function cleanup() {
       disposed = true;
+      actions?.remove(); actions = null;
       stopSelection?.(); stopSelection = null;
       output?.listeners.abort(); output?.delivery.dispose(); output = null;
+    }
+    function ended() {
+      post({ event: 'ended', error: 'Toolbar document navigated or closed.' });
+      cleanup();
     }
     port.onDisconnect.addListener(cleanup);
     async function command(message) {
       if (disposed) return;
       switch (message.action) {
         case 'describe': return { label: document.title.slice(0, 80) || 'Authorized page', frame: 'top frame' };
+        case 'floating-actions': {
+          if (!live) throw Error('Floating Buttons require an authorized Live window.');
+          actions ??= createActions(message.name, id => post({ event: 'press', id }), ended);
+          actions.update(message.buttons);
+          return true;
+        }
         case 'observe-selection': {
-          if (stopSelection || port.sender?.url?.split(/[?#]/)[0] !== chrome.runtime.getURL('extension/recorder.html')) {
+          if (stopSelection || !live) {
             throw Error('Selection requires an authorized Live window.');
           }
-          stopSelection = observeSelection(text => post({ event: 'selection', text }), () => {
-            post({ event: 'ended', error: 'Toolbar document navigated or closed.' });
-            cleanup();
-          });
+          stopSelection = observeSelection(text => post({ event: 'selection', text }), ended);
           if (disposed) stopSelection();
           return true;
         }

@@ -16,6 +16,20 @@ async function fixture() {
 const simple = () => ({ version: 15, nodes: [graphNode('Text', 'source'), graphNode('Display', 'display')], edges: [edge('source', 'value', 'display', 'input1')] });
 const voice = () => ({ version: 15, nodes: [graphNode('MicrophoneAudio', 'mic'), graphNode('SpeechToTextMoonshineSmallJa', 'asr'), graphNode('FocusedInputTextOutputNode', 'field')], edges: [edge('mic', 'audio', 'asr', 'audio'), edge('asr', 'final', 'field', 'text')] });
 
+test('only executable floating Buttons need toolbar page access in a graph without Selected Text', async () => {
+  const f = await fixture(), graph = simple();
+  const button = graphNode('Button', 'action');
+  graph.nodes.push(button, graphNode('Hold', 'hold'));
+  graph.edges = [edge('source', 'value', 'hold', 'input'), edge('action', 'trigger', 'hold', 'trigger'),
+    edge('hold', 'value', 'display', 'input1')];
+  for (const presentation of ['graph-actions', 'floating']) {
+    button.settings.presentation = presentation;
+    const next = await f.store.create({ name: presentation, graph });
+    const launch = await f.launch('live-open', next.graphs.at(-1).id);
+    assert.equal(!!launch.needsPage, presentation === 'floating');
+  }
+});
+
 test('valid last selection survives rename and reorder; checking a window never changes it', async () => {
   const f = await fixture();
   const next = await f.store.create({ name: 'Second', graph: simple() }), id = next.graphs.at(-1).id;

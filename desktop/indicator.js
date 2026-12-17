@@ -1,7 +1,8 @@
 const controls = document.getElementById('controls');
 window.indicator.onUpdate(rows => {
+  document.getElementById('handle').hidden = !rows.some(row => row.actions.length);
   document.body.dataset.recording = String(rows.some(row => row.microphone));
-  controls.replaceChildren(...rows.map(view => {
+  controls.replaceChildren(...rows.flatMap(view => {
     const row = document.createElement('div');
     row.className = 'activity';
     row.dataset.recording = String(view.microphone);
@@ -19,6 +20,14 @@ window.indicator.onUpdate(rows => {
     control.title = control.textContent + ' · ' + view.name;
     control.onclick = () => view.id ? window.indicator.stop(view.id) : window.indicator.dismiss(view.graphId);
     row.append(name, state, control);
-    return row;
+    return [row, ...view.actions.map(action => {
+      const button = document.createElement('button');
+      button.className = 'action';
+      button.textContent = action.label;
+      button.title = [view.name, action.label, action.id, action.reason].filter(Boolean).join(' · ');
+      button.disabled = action.disabled;
+      button.onclick = () => window.indicator.press(view.id, action.id).catch(error => console.error(error.message));
+      return button;
+    })];
   }));
 });

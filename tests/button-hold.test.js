@@ -10,6 +10,7 @@ import { SYNTHESIZED_AUDIO } from '../web/synthesized-audio.js';
 import { AUDIO_STREAM } from '../web/audio-stream.js';
 import { graphNode, edge, validateGraph, executableGraph, nodeDefinition, GRAPH_VERSION, saveGraph, readGraph, INPUT_TYPES } from '../extension/graph.js';
 import { TabSession } from '../extension/session.js';
+import { FloatingPageActions } from '../extension/page-target.js';
 import { domText } from './fixtures/dom.js';
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
@@ -141,6 +142,55 @@ function sessionFixture({ holdLoad = false, failLoad = false } = {}) {
   } });
   return { session, workers, states, request: () => workers.at(-1)?.messages.at(-1), complete: (summary = 'result') => { const worker = workers.at(-1); worker.reply(worker.messages.at(-1).id, 'result', { result: summary }); } };
 }
+
+test('floating page port admits only its own running Buttons and shares busy and cancellation state', async () => {
+  const f = sessionFixture(), s = f.session;
+  const graph = manualGraph();
+  const [floating, ordinary] = graph.nodes.filter(node => node.type === 'Button');
+  delete ordinary.settings.presentation;
+  floating.settings.presentation = 'unknown';
+  assert.match(validateGraph(graph).join(' '), /z.presentation/);
+  floating.settings.presentation = 'floating';
+  const ports = [], messages = [];
+  const actions = new FloatingPageActions(message => messages.push(message), (target, send) => {
+    const port = { send, async request(action, { buttons }) {
+      assert.equal(action, 'floating-actions');
+      assert.deepEqual(buttons.map(button => button.id), ['z']);
+      this.button = buttons[0];
+    }, close() { this.closed = true; } };
+    ports.push(port);
+    return port;
+  });
+  const target = { tabId: 1, documentId: 'doc' };
+  s.render = view => actions.update(view, target);
+  s.setGraph(graph);
+  assert.equal(s.view.graphActions[0].presentation, 'graph-actions');
+  assert.equal(ports.length, 0);
+  await s.start(); await tick();
+  const [port] = ports;
+  assert.equal(port.button.disabled, false);
+  port.send({ event: 'press', id: 'a' });
+  port.send({ event: 'press', id: 'z' });
+  assert.equal(port.button.disabled, true);
+  assert.match(port.button.reason, /busy/);
+  port.send({ event: 'press', id: 'z' });
+  await tick();
+  assert.equal(domText(s.view.displays.otherView), '');
+  assert.equal(f.request().inputs[0], 'A');
+  f.complete(); await tick();
+  assert.equal(port.button.disabled, false);
+  assert.equal(f.workers[0].messages.filter(m => m.type === 'process').length, 1);
+  await s.cancel();
+  assert.equal(port.closed, true);
+  await s.start(); await tick();
+  port.send({ event: 'press', id: 'z' });
+  ports[1].send({ event: 'ended' });
+  ports[1].send({ event: 'press', id: 'z' });
+  await tick();
+  assert.equal(f.workers.length, 1);
+  assert.match(messages.at(-1), /unavailable/);
+  await s.stop();
+});
 
 test('manual actions: no audio permission or eager model load; duplicate captions, fan-out, FIFO snapshot, busy and Stop draining', async () => {
   const f = sessionFixture(), s = f.session;

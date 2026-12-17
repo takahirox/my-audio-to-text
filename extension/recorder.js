@@ -1,4 +1,5 @@
 import { TabSession } from './session.js';
+import { FloatingPageActions } from './page-target.js';
 import { renderTextRegions } from './live-text-regions.js';
 import { PLAYBACK_AUDIO, GRAPH_VERSION, GRAPH_KEY, INPUT_TYPES, executableGraph, graphExecutionFingerprint } from './graph.js';
 import { openLibrary, readLiveGraph, readSelectedGraph, readLibrary, resolvedEntryGraph, LIBRARY_KEY } from './graph-library.js';
@@ -13,6 +14,7 @@ let selectedGraphId = params.get('graph');
 const readWindowGraph = () => readSelectedGraph(localStorage, selectedGraphId);
 const element = id => document.getElementById(id);
 const floatingDisplays = new LocalFloatingDisplays({ keepBelow: document.querySelector('.recording-heading') });
+const floatingActions = new FloatingPageActions(message => { element('floating-action-status').textContent = message; });
 let displaySessionId;
 const stateChannel = new BroadcastChannel('live-graph-state');
 function renderDiagnostics(view) {
@@ -50,7 +52,7 @@ function clearAudio() {
   audioURLs.clear(); element('audio-outputs').replaceChildren();
 }
 function renderGraphActions(view) {
-  const container = element('graph-action-buttons'), actions = view.graphActions || [];
+  const container = element('graph-action-buttons'), actions = view.graphActions.filter(action => action.presentation !== 'floating');
   element('graph-action-area').hidden = !actions.length;
   const byId = new Map([...container.children].map(button => [button.dataset.nodeId, button]));
   for (const [index, action] of actions.entries()) {
@@ -70,6 +72,7 @@ function renderGraphActions(view) {
 function graphState(view) { return { sessionId, graph: view.activeSavedGraph, graphId: view.activeGraphId, state: view.state, tabId: view.tabId }; }
 const session = new TabSession(view => {
   renderGraphActions(view);
+  floatingActions.update(view, view.activePageTarget);
   const graphName = view.state === 'idle' ? view.savedGraphName : view.activeGraphName;
   element('live-graph-name').textContent = graphName;
   document.title = graphName;
@@ -150,7 +153,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (message.type === 'get-live-graph-state') { respond(graphState(session.view)); return; }
 });
 chrome.tabs.onRemoved.addListener(tabId => { session.tabEnded(tabId); });
-chrome.tabs.onUpdated.addListener((tabId, change) => { if (change.status === 'loading') { session.tabEnded(tabId); } });
+chrome.tabs.onUpdated.addListener((tabId, change) => { if (change.status === 'loading') session.tabLoading(tabId); });
 stateChannel.onmessage = ({ data }) => { if (data.type === 'get-live-graph-state' && !closed) stateChannel.postMessage(graphState(session.view)); };
 window.addEventListener('pagehide', () => { stateChannel.postMessage({ sessionId, state: 'idle' }); closed = true; void session.close(); clearAudio(); stateChannel.close(); });
 window.addEventListener('error', event => session.fail(event.message));
@@ -166,9 +169,19 @@ async function invokeTab(tabId) {
   if (!refreshSaved()) return;
   const key = liveTabGrantKey(sessionId);
   const grant = (await chrome.storage.session.get(key).catch(() => ({})))[key];
-  if (grant?.tabId === tabId && grant.pageTarget?.tabId === tabId
+  if (grant?.tabId === tabId && grant.pageTarget?.tabId === tabId && grant.pageTarget.documentId
       && (grant.windowId === undefined || grant.windowId === (await chrome.windows.getCurrent()).id)) {
-    session.selectionTarget = grant.pageTarget;
+    // Chrome also reports loading for same-document history changes. Keep a
+    // passive port to the granted document across Start/Stop, without reading
+    // selections or creating controls until a graph runs.
+    const target = grant.pageTarget;
+    const watch = chrome.tabs.connect(tabId, { name: 'live-page-watch', documentId: target.documentId });
+    watch.onDisconnect.addListener(() => {
+      void chrome.runtime.lastError; // An already-gone document also expires the grant.
+      session.pageEnded(target);
+    });
+    window.addEventListener('pagehide', () => watch.disconnect(), { once: true });
+    session.selectionTarget = target;
   }
   await session.prepareFocusedOutput(tabId);
   // Toolbar invocation selects the target. Capture and permission requests

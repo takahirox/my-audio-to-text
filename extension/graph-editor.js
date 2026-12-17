@@ -819,9 +819,10 @@ export class GraphEditor {
       this.inspector.append(facts);
     }
     for (const [key, values] of Object.entries(definition.settings || {})) {
+      if (globalThis.AndroidHost && node.type === 'Button' && key === 'presentation') continue;
       const label = el('label', key + ' '), select = el('select'); select.setAttribute('aria-label', `${node.id} ${key}`);
-      for (const value of values) { const option = el('option', value); option.value = value; select.append(option); }
-      select.value = node.settings[key]; select.onchange = () => this.updateSetting(node, key, select.value);
+      for (const value of values) { const option = el('option', definition.settingLabels?.[key]?.[value] ?? value); option.value = value; select.append(option); }
+      select.value = node.settings[key] ?? values[0]; select.onchange = () => this.updateSetting(node, key, select.value);
       label.append(select); this.inspector.append(label);
     }
     for (const [key, spec] of Object.entries(definition.textSettings || {})) {

@@ -35,7 +35,7 @@ const models = graph => graphModelRequirements(graph).map(({ key, title }) => ({
 function specification(type, definition) {
   const node = graphNode(type, 'example');
   const settings = {
-    ...map(definition.settings || {}, values => ({ type: 'string', enum: values })),
+    ...map(definition.settings || {}, (values, key) => ({ type: 'string', enum: values, ...(definition.optionalSettings?.includes(key) && { optional: true }) })),
     ...map(definition.textSettings || {}, (spec, key) => ({
       type: 'string', ...spec, ...(['condition', 'prompt'].includes(key) && { nonBlank: true }),
     })),

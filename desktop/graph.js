@@ -1,7 +1,7 @@
 import { assertGraph, edge, executableGraph, graphNode, GRAPH_VERSION, NODE_TYPES, PLAYBACK_AUDIO, SELECTED_TEXT } from '../extension/graph.js';
 import { graphModelRequirements } from '../extension/graph-model-preparation.js';
 import { assertSubgraph, resolveSubgraphs } from '../extension/subgraphs.js';
-import { buttonLabel } from '../web/button-node.js';
+import { graphActions } from '../extension/graph-actions.js';
 
 export const MICROPHONE = 'MicrophoneAudio';
 export const JAPANESE_ASR = 'SpeechToTextMoonshineSmallJa';
@@ -66,7 +66,7 @@ export function planGraph(value, mode, definitions = []) {
   if (mode === 'live' && focused) throw Error('Start this graph from the global shortcut or tray.');
   if (!graph.nodes.length) throw Error('No executable path. Connect a source through complete processors to an output destination.');
   const displays = byType('Display').map(({ id, settings }) => ({ id, settings }));
-  const actions = byType('Button').map(({ id, settings }) => ({ id, label: buttonLabel(settings.label) }));
+  const actions = graphActions(graph, null, false);
   const modelKeys = graphModelRequirements(graph).map(({ key }) => key);
   return { graph, microphone, playback, focused, selectedText, displays, actions, modelKeys };
 }

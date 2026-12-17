@@ -1,7 +1,7 @@
 import { writeMoonshineAssetFixture } from './moonshine-asset-fixture.js';
 import { moonshineWorkerFixture } from '../fixtures/moonshine-worker.js';
 import { expectPreparedIdle } from './live-lifecycle.js';
-import { floatingDisplays } from './floating-displays.js';
+import { dragDisplay, floatingDisplays } from './floating-displays.js';
 import { test as base, expect, chromium } from '@playwright/test';
 import { cp, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -223,6 +223,142 @@ test('first toolbar-created Live popup prepares a pre-focused editor before wind
   await live.locator('#stop').click(); await expect(live.locator('#status')).toContainText('Stopped');
   await expect(t.website.locator('#chosen')).toHaveValue('existingconfirmed fixture');
   await expect(live.locator('[data-display="transcript"] .display-content')).toHaveText('confirmed fixture');
+});
+
+async function saveFloatingButtons(t, sourceType = 'SelectedText') {
+  const source = graphNode(sourceType, 'source');
+  const port = sourceType === 'Text' ? 'value' : 'text';
+  if (sourceType === 'Text') source.settings.value = 'fixed text';
+  const graph = {
+    version: GRAPH_VERSION, nodes: [source, graphNode('Display', 'latest')],
+    edges: [edge('source', port, 'latest', 'input1')],
+  };
+  for (const id of ['a', 'b', 'normal']) {
+    const button = graphNode('Button', id);
+    if (id !== 'normal') button.settings = { label: 'Show', presentation: 'floating' };
+    graph.nodes.push(button, graphNode('Hold', 'hold-' + id), graphNode('Display', 'result-' + id));
+    graph.edges.push(edge('source', port, 'hold-' + id, 'input'), edge(id, 'trigger', 'hold-' + id, 'trigger'),
+      edge('hold-' + id, 'value', 'result-' + id, 'input1'));
+  }
+  await t.page.evaluate(async graph => (await import('./graph-library.js')).saveLiveGraphData(localStorage, graph), graph);
+}
+
+test('floating Buttons preserve document and field selections, move and detach with their Live owner', async ({ targets: t }) => {
+  await saveFloatingButtons(t);
+  await t.page.reload();
+  await t.page.locator('#start').click();
+  await expect(t.page.locator('#floating-action-status')).toContainText('Invoke the toolbar');
+  await expect(t.website.locator('[data-local-floating-actions]')).toHaveCount(0);
+  await t.page.close();
+  const opening = t.context.waitForEvent('page');
+  await t.invoke();
+  const live = await opening, page = t.website;
+  await live.waitForURL(/extension\/recorder.html/);
+  const panel = page.locator('[data-local-floating-actions]');
+  const result = id => live.locator(`[data-display="result-${id}"] .display-content`);
+  await expect(live.locator('#graph-action-buttons button')).toHaveText(['Run action']);
+  await expect(panel).toHaveCount(0);
+  await live.locator('#start').click();
+  await expect(panel).toBeVisible();
+  await page.bringToFront();
+  await page.evaluate(() => {
+    getSelection().selectAllChildren(document.querySelector('#editable'));
+    document.addEventListener('click', () => getSelection().removeAllRanges());
+  });
+  await expect(result('a')).toBeEmpty();
+  const initial = await panel.boundingBox();
+  await dragDisplay(page, initial, -90, 100);
+  const box = await panel.boundingBox();
+  expect(box.x).toBeCloseTo(initial.x - 90, 0);
+  expect(box.y).toBeCloseTo(initial.y + 100, 0);
+  // Real pointer clicks in the two 44px rows inside the closed shadow root.
+  const click = offset => page.mouse.click(box.x + box.width / 2, box.y + box.height - offset);
+  await click(76);
+  await expect(result('a')).toHaveText('draft');
+  expect(await page.evaluate(() => getSelection().toString())).toBe('draft');
+  const field = page.locator('#chosen');
+  await field.evaluate(element => { element.focus(); element.setSelectionRange(1, 5); });
+  await expect(result('b')).toBeEmpty();
+  await click(28);
+  await expect(result('b')).toHaveText('xist');
+  await expect(result('a')).toHaveText('draft');
+  await expect(field).toBeFocused();
+  expect(await field.evaluate(element => [element.selectionStart, element.selectionEnd])).toEqual([1, 5]);
+  await live.locator('#stop').click();
+  await expect(panel).toHaveCount(0);
+  await live.locator('#start').click();
+  await expect(panel).toBeVisible();
+  await live.close();
+  await expect(panel).toHaveCount(0);
+});
+
+async function clickLastFloatingButton(page, panel) {
+  await page.bringToFront();
+  const box = await panel.boundingBox();
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height - 28);
+}
+
+test('floating Buttons survive same-document history changes and restart, then detach on reload', async ({ targets: t }) => {
+  await saveFloatingButtons(t);
+  await t.page.close();
+  const opening = t.context.waitForEvent('page');
+  await t.invoke();
+  const live = await opening, page = t.website;
+  await live.waitForURL(/extension\/recorder.html/);
+  await live.locator('#start').click();
+  const panel = page.locator('[data-local-floating-actions]');
+  await expect(panel).toBeVisible();
+  await page.bringToFront();
+  const result = live.locator('[data-display="result-b"] .display-content');
+  for (const method of ['replaceState', 'pushState']) {
+    await page.evaluate(method => {
+      history[method]({}, '', method === 'replaceState' ? location.href : '/next');
+      const editable = document.querySelector('#editable');
+      editable.textContent = method;
+      getSelection().selectAllChildren(editable);
+    }, method);
+    await expect(live.locator('[data-display="latest"] .display-content')).toHaveText(method);
+    await expect(panel).toBeVisible();
+    await clickLastFloatingButton(page, panel);
+    await expect(result).toHaveText(method);
+  }
+  await live.locator('#stop').click();
+  await expect(panel).toHaveCount(0);
+  await live.locator('#start').click();
+  await expect(panel).toBeVisible();
+  await expect(live.locator('[data-display="latest"] .display-content')).toHaveText('pushState');
+  await expect(result).toBeEmpty();
+  await clickLastFloatingButton(page, panel);
+  await expect(result).toHaveText('pushState');
+  await page.reload();
+  await expect(live.locator('#floating-action-status')).toContainText('unavailable');
+  await expect(panel).toHaveCount(0);
+});
+
+test('floating Buttons without Selected Text survive history changes before Start and between runs', async ({ targets: t }) => {
+  await saveFloatingButtons(t, 'Text');
+  await t.page.close();
+  const opening = t.context.waitForEvent('page');
+  await t.invoke();
+  const live = await opening, page = t.website;
+  await live.waitForURL(/extension\/recorder.html/);
+  const panel = page.locator('[data-local-floating-actions]');
+  const result = live.locator('[data-display="result-b"] .display-content');
+  for (const path of ['/first', '/second']) {
+    await expect(live.locator('#start')).toBeEnabled();
+    await page.evaluate(path => history.pushState({}, '', path), path);
+    await live.locator('#start').click();
+    await expect(panel).toBeVisible();
+    await expect(result).toBeEmpty();
+    await clickLastFloatingButton(page, panel);
+    await expect(result).toHaveText('fixed text');
+    await live.locator('#stop').click();
+    await expect(panel).toHaveCount(0);
+  }
+  await page.reload();
+  await live.locator('#start').click();
+  await expect(live.locator('#floating-action-status')).toContainText('unavailable');
+  await expect(panel).toHaveCount(0);
 });
 
 test('toolbar Selected Text reads the authorized document only while Live runs and keeps the snapshot for Graph Actions', async ({ targets: t }) => {

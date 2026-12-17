@@ -938,6 +938,63 @@ test('packaged Live keeps same-ID Actions and displays separate and edits two na
   assert.equal((await get(page)).library.shortcuts[entries[1].id], 'Control+Alt+Shift+F7');
 });
 
+test('movable desktop indicator gates Selected Text through execution-owned floating Buttons', { timeout: 30000 }, async t => {
+  const { app, page } = await launch(t);
+  await app.evaluate(({ app }) => {
+    const { createRequire } = process.getBuiltinModule('node:module');
+    const { FocusedTarget } = createRequire(app.getAppPath() + '/package.json')('./desktop/focused-target.js');
+    const request = FocusedTarget.prototype.request;
+    FocusedTarget.prototype.request = function (action, id, value) {
+      if (action === 'observe-selection') globalThis.selectText = text => this.onSelection(id, text);
+      if (['observe-selection', 'stop-selection'].includes(action)) return Promise.resolve();
+      return request.call(this, action, id, value);
+    };
+  });
+  const value = graph([spec('SelectedText', 'selection')], []);
+  for (const id of ['first', 'second', 'ordinary']) {
+    value.nodes.push(spec('Button', id, { label: id, presentation: id === 'ordinary' ? 'graph-actions' : 'floating' }),
+      spec('Hold', id + '-hold'), spec('Display', id + '-display'));
+    value.edges.push(edge('selection', 'text', id + '-hold', 'input'), edge(id, 'trigger', id + '-hold', 'trigger'),
+      edge(id + '-hold', 'value', id + '-display', 'input1'));
+  }
+  page.setDefaultTimeout(4000);
+  await addLive(page, 'On demand', value);
+  const indicator = app.windows().find(win => win.url().endsWith('/indicator.html'));
+  indicator.setDefaultTimeout(4000);
+  const start = page.getByRole('button', { name: 'Start', exact: true });
+  await start.click();
+  await phase(page, 'running');
+  await expect(page.locator('#live-action-buttons button')).toHaveText(['ordinary']);
+  await expect(indicator.locator('.action')).toHaveText(['first', 'second']);
+  await expect(indicator.locator('#handle')).toBeVisible();
+  const panel = await app.browserWindow(indicator);
+  assert.equal(await panel.evaluate(win => win.isAlwaysOnTop() && !win.isFocused()), true);
+  const position = await panel.evaluate(win => {
+    const [x, y] = win.getPosition();
+    win.setPosition(x - 40, y - 40);
+    return win.getPosition();
+  });
+  await app.evaluate(() => { selectText('old'); selectText('latest'); });
+  assert.deepEqual((await get(page)).items, []);
+  await indicator.locator('.action').first().evaluate(button => { window.stale = button.onclick; });
+  await indicator.getByRole('button', { name: 'second' }).click();
+  await expect.poll(async () => (await get(page)).items.map(({ node, item }) => [node, item])).toEqual([['second-display', 'latest']]);
+  assert.deepEqual(await panel.evaluate(win => win.getPosition()), position);
+  assert.equal(await panel.evaluate(win => win.isFocused()), false);
+  await page.locator('#stop-live').click();
+  await phase(page, 'idle');
+  await expect(indicator.locator('.action')).toHaveCount(0);
+  await start.click();
+  await phase(page, 'running');
+  await app.evaluate(() => selectText('fresh'));
+  await indicator.evaluate(() => window.stale());
+  assert.deepEqual((await get(page)).items, []);
+  await indicator.getByRole('button', { name: 'first', exact: true }).click();
+  await expect.poll(async () => (await get(page)).items.map(({ node, item }) => [node, item])).toEqual([['first-display', 'fresh']]);
+  await page.locator('#cancel-live').click();
+  await expect(indicator.locator('.action')).toHaveCount(0);
+});
+
 test('Selected Text translation survives shortcut dictation and updates after its Stop drain', { timeout: 45000 }, async t => {
   const { app, page, runtime } = await launch(t);
   const translation = graph([
