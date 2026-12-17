@@ -83,7 +83,9 @@ export class FloatingPageActions {
       owner.port?.close();
       this.report('Floating Buttons unavailable. Invoke the toolbar on a normal page and start a new session.');
     };
-    if (!target) return unavailable();
+    // Chrome reports loading even for same-document history changes. Once
+    // connected, the document-bound port reports pagehide or disconnection.
+    if (!owner.port && !target) return unavailable();
     if (owner.failed) return;
     const buttons = actions.map(({ id, label, disabled, reason }) => ({ id, label, disabled, reason }));
     const snapshot = JSON.stringify(buttons);
