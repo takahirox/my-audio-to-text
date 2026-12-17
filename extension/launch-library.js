@@ -29,7 +29,7 @@ export async function launchLibrary(storage, operation = 'live-list', id, locks 
   }
   const entries = choices(library);
   const defaultId = entries.some(entry => entry.id === library.assignments[target]) ? library.assignments[target] : null;
-  const selectedText = !web && defaultId && executableGraph(resolvedEntryGraph(entries.find(entry => entry.id === defaultId), library))
-    .nodes.some(node => node.type === SELECTED_TEXT);
-  return { graphs: entries.map(({ id, name }) => ({ id, name })), defaultId, ...(selectedText && { selectedText }) };
+  const needsPage = !web && defaultId && executableGraph(resolvedEntryGraph(entries.find(entry => entry.id === defaultId), library))
+    .nodes.some(node => node.type === SELECTED_TEXT || (node.type === 'Button' && node.settings.presentation === 'floating'));
+  return { graphs: entries.map(({ id, name }) => ({ id, name })), defaultId, ...(needsPage && { needsPage }) };
 }

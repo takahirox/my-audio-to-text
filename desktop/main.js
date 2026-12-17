@@ -87,16 +87,24 @@ function showIndicator() {
   for (const { graphId, name, controller: { state } } of executions.graphs.values()) {
     const { id, phase, error, microphone, waitingForInput, outputWarning, selectionWarning } = state;
     if (phase === 'idle' && !error) continue;
-    rows.push({ graphId, name, id, phase, error, microphone, waitingForInput, outputWarning, selectionWarning });
+    const actions = phase === 'running' ? state.actions.filter(action => action.presentation === 'floating') : [];
+    rows.push({ graphId, name, id, phase, error, microphone, waitingForInput, outputWarning, selectionWarning, actions });
   }
   send(indicator, 'indicator:update', rows);
   if (!rows.length) return indicator.hide();
-  const { workArea } = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
-  const width = indicatorWidth;
-  const height = Math.min(Math.floor(workArea.height / 2), rows.reduce((sum, row) =>
-    sum + (row.error || row.outputWarning || row.selectionWarning || row.waitingForInput ? 112 : 50), 8));
-  const bounds = { width, height, x: workArea.x + workArea.width - width - 16, y: workArea.y + workArea.height - height - 16 };
+  // Keep the user's drag position through busy updates and concurrent runs.
+  const movable = rows.some(row => row.actions.length);
   const previous = indicator.getBounds();
+  const keepPosition = movable && indicator.isVisible();
+  const { workArea } = keepPosition ? screen.getDisplayMatching(previous) : screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+  const width = Math.min(indicatorWidth, workArea.width);
+  const height = Math.min(Math.floor(workArea.height / 2), rows.reduce((sum, row) =>
+    sum + (row.error || row.outputWarning || row.selectionWarning || row.waitingForInput ? 112 : 50)
+      + row.actions.length * 44, movable ? 34 : 8));
+  const right = workArea.x + workArea.width - width, bottom = workArea.y + workArea.height - height;
+  const bounds = { width, height,
+    x: Math.max(workArea.x, keepPosition ? Math.min(previous.x, right) : right - 16),
+    y: Math.max(workArea.y, keepPosition ? Math.min(previous.y, bottom) : bottom - 16) };
   if (Object.keys(bounds).some(key => bounds[key] !== previous[key])) indicator.setBounds(bounds);
   if (!indicator.isVisible()) indicator.showInactive();
 }
@@ -525,11 +533,14 @@ function bindIPC() {
   ui('live', id => { if (typeof id === 'string' && !deleting.has(id)) void executions.start(id); });
   ui('stop', id => { void controllerFor(id)?.stop(); });
   ui('cancel', id => { void controllerFor(id)?.cancel('', id); });
-  ui('press', (id, node) => {
+  function press(id, node, presentation) {
     const controller = controllerFor(id);
     if (controller?.state.phase === 'running'
-        && controller.current.plan.actions.some(action => action.id === node)) return run('press', id, node);
-  });
+        && controller.current.plan.actions.some(action => action.id === node && action.presentation === presentation)
+        && controller.state.actions.some(action => action.id === node && !action.disabled)) return run('press', id, node);
+  }
+  ui('press', (id, node) => press(id, node, 'graph-actions'));
+  handle('indicator', () => indicator, 'indicator:press', (id, node) => press(id, node, 'floating'));
   ui('enable-speakers', id => {
     if (['running', 'stopping'].includes(controllerFor(id)?.state.phase)) return run('enableSpeakers', id);
   });
@@ -663,6 +674,7 @@ else {
     target.connect();
     bindIPC();
     const fitDisplays = () => {
+      if (indicator?.isVisible()) showIndicator();
       for (const displays of floatingDisplays.values()) {
         for (const display of displays.values()) fitFloatingDisplay(display);
       }
@@ -671,7 +683,7 @@ else {
     screen.on('display-removed', fitDisplays);
     primary = createRuntime();
     indicator = makeWindow('indicator', {
-      ...(mac && { type: 'panel' }), frame: false, focusable: false, alwaysOnTop: true, skipTaskbar: true, resizable: false,
+      ...(mac && { type: 'panel', acceptFirstMouse: true }), frame: false, focusable: false, alwaysOnTop: true, skipTaskbar: true, resizable: false,
     });
     await indicator.loadURL(appURL('indicator'));
     management = makeWindow('management', { width: 1100, height: 760, minWidth: 650, minHeight: 470, icon });

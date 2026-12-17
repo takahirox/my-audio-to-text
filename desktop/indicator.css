@@ -1,5 +1,10 @@
 :root { color-scheme: dark; font: 14px system-ui, sans-serif; }
-body { margin: 0; padding: 4px 12px; background: #171a22; color: #f6f7fa; }
+body { margin: 0; display: flex; flex-direction: column; height: 100vh; background: #171a22; color: #f6f7fa; }
+#controls { padding: 4px 12px; overflow: auto; }
+#handle:not([hidden]) { flex: 0 0 26px; display: grid; place-items: center; -webkit-app-region: drag; }
+#handle::after { content: ""; width: 30px; height: 3px; border-radius: 3px; background: #8d94a3; }
+.action { display: block; width: 100%; height: 40px; margin-bottom: 4px; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.action:disabled { cursor: default; }
 .activity { display: flex; gap: 12px; align-items: center; min-height: 50px; }
 strong { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-width: 6rem; }
 [role="status"] { overflow-wrap: anywhere; }

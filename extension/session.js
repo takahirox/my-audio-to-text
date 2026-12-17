@@ -40,7 +40,7 @@ export class TabSession {
   update(values = {}) {
     Object.assign(this.view, values);
     this.view.graphActions = this.graphActions();
-    this.render({ ...this.view });
+    this.render({ ...this.view, activePageTarget: this.session?.selectionTarget });
   }
   // Live opts into this lifetime before exposing Start. Preparing owns an inert
   // graph; Start transfers that same owner. A used graph is single-use, so idle

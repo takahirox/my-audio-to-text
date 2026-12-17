@@ -1,4 +1,5 @@
 import { TabSession } from './session.js';
+import { FloatingPageActions } from './page-target.js';
 import { renderTextRegions } from './live-text-regions.js';
 import { PLAYBACK_AUDIO, GRAPH_VERSION, GRAPH_KEY, INPUT_TYPES, executableGraph, graphExecutionFingerprint } from './graph.js';
 import { openLibrary, readLiveGraph, readSelectedGraph, readLibrary, resolvedEntryGraph, LIBRARY_KEY } from './graph-library.js';
@@ -13,6 +14,7 @@ let selectedGraphId = params.get('graph');
 const readWindowGraph = () => readSelectedGraph(localStorage, selectedGraphId);
 const element = id => document.getElementById(id);
 const floatingDisplays = new LocalFloatingDisplays({ keepBelow: document.querySelector('.recording-heading') });
+const floatingActions = new FloatingPageActions(message => { element('floating-action-status').textContent = message; });
 let displaySessionId;
 const stateChannel = new BroadcastChannel('live-graph-state');
 function renderDiagnostics(view) {
@@ -50,7 +52,7 @@ function clearAudio() {
   audioURLs.clear(); element('audio-outputs').replaceChildren();
 }
 function renderGraphActions(view) {
-  const container = element('graph-action-buttons'), actions = view.graphActions || [];
+  const container = element('graph-action-buttons'), actions = view.graphActions.filter(action => action.presentation !== 'floating');
   element('graph-action-area').hidden = !actions.length;
   const byId = new Map([...container.children].map(button => [button.dataset.nodeId, button]));
   for (const [index, action] of actions.entries()) {
@@ -70,6 +72,7 @@ function renderGraphActions(view) {
 function graphState(view) { return { sessionId, graph: view.activeSavedGraph, graphId: view.activeGraphId, state: view.state, tabId: view.tabId }; }
 const session = new TabSession(view => {
   renderGraphActions(view);
+  floatingActions.update(view, view.activePageTarget);
   const graphName = view.state === 'idle' ? view.savedGraphName : view.activeGraphName;
   element('live-graph-name').textContent = graphName;
   document.title = graphName;

@@ -7,13 +7,45 @@ deliveries. Any compatible graph path can consume them; Button has no knowledge
 of text, summaries or models.
 
 Set `label` in the inspector (up to 120 UTF-16 characters). Blank/whitespace uses
-“Run action”. Auto Save, Undo/Redo, JSON Import and Export preserve the setting.
-Live renders only Buttons in executable paths, in ascending Node ID order.
+“Run action”. Choose a `presentation` for each Button on desktop and Chrome.
+Auto Save, Undo/Redo, JSON Import and Export preserve both settings.
+
+| Presentation | Saved value | Where to click |
+| --- | --- | --- |
+| Graph Actions (default) | `graph-actions` or omitted | Run graphs on desktop, Live in Chrome |
+| Floating | `floating` | Desktop status panel or the web page where you invoked the extension toolbar |
+
+Only Buttons on executable paths appear, in ascending Node ID order.
 IDs address actions; duplicate captions remain independent. Positions affect only
 the editor. Graph Actions wraps beside/below the recording controls; native
 buttons support keyboard, touch and a minimum 44px target at narrow widths.
-Button-only graphs can Start without invoking a tab or requesting audio access.
+Graph Actions can run without invoking a tab. Neither presentation requires audio.
 `INPUT_TYPES` continues to classify audio capture sources only.
+
+## Process a selection on demand
+
+Set the Button's label to **Translate** and its presentation to **Floating**.
+Connect two Text constants for the source and target languages. Use these
+connections for the selection and the action.
+
+```text
+Selected Text.text → Hold.input
+Button.trigger → Hold.trigger
+Hold.value → TranslateGemma.text
+TranslateGemma.text → Floating Display.text
+```
+
+Start the graph and select text. Only the click sends the latest held text
+to TranslateGemma. Click again to translate the same selection again.
+The same pattern works with other processors. Floating Display keeps its
+usual output location and lifetime, independent of the Button.
+
+Drag the panel by its top handle. The panel groups floating Buttons by graph
+and preserves the selection on pointer clicks. Both presentations share the
+same busy and failure checks. Stop or Cancel removes that graph's floating
+controls. Changes to saved settings take effect at the next Start.
+See the [desktop](desktop.md#process-selected-text) and
+[Chrome](chrome-extension.md#process-selected-text-in-live) selection guides.
 
 ## Hold's two modes
 
@@ -107,6 +139,9 @@ Run `npm test` and:
 ```sh
 npx playwright test --config playwright.extension.config.js \
   tests/extension/graph-actions.spec.js tests/extension/graph-hold-feedback.spec.js
+# With the extension and desktop packages built
+npm run test:extension -- tests/extension/targets.spec.js -g 'floating Buttons|toolbar Selected Text'
+npm run test:desktop -- --test-name-pattern='movable desktop indicator|same-ID Actions'
 ```
 
 The MV3 fixtures package production extension/web modules with controlled ASR,

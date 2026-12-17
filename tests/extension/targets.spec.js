@@ -1,7 +1,7 @@
 import { writeMoonshineAssetFixture } from './moonshine-asset-fixture.js';
 import { moonshineWorkerFixture } from '../fixtures/moonshine-worker.js';
 import { expectPreparedIdle } from './live-lifecycle.js';
-import { floatingDisplays } from './floating-displays.js';
+import { dragDisplay, floatingDisplays } from './floating-displays.js';
 import { test as base, expect, chromium } from '@playwright/test';
 import { cp, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -223,6 +223,72 @@ test('first toolbar-created Live popup prepares a pre-focused editor before wind
   await live.locator('#stop').click(); await expect(live.locator('#status')).toContainText('Stopped');
   await expect(t.website.locator('#chosen')).toHaveValue('existingconfirmed fixture');
   await expect(live.locator('[data-display="transcript"] .display-content')).toHaveText('confirmed fixture');
+});
+
+test('floating Buttons preserve document and field selections, move and detach with their Live owner', async ({ targets: t }) => {
+  const graph = { version: GRAPH_VERSION, nodes: [graphNode('SelectedText', 'source')], edges: [] };
+  for (const id of ['a', 'b', 'normal']) {
+    const button = graphNode('Button', id);
+    if (id !== 'normal') button.settings = { label: 'Show', presentation: 'floating' };
+    graph.nodes.push(button, graphNode('Hold', 'hold-' + id), graphNode('Display', 'result-' + id));
+    graph.edges.push(edge('source', 'text', 'hold-' + id, 'input'), edge(id, 'trigger', 'hold-' + id, 'trigger'),
+      edge('hold-' + id, 'value', 'result-' + id, 'input1'));
+  }
+  await t.page.evaluate(async graph => (await import('./graph-library.js')).saveLiveGraphData(localStorage, graph), graph);
+  await t.page.reload();
+  await t.page.locator('#start').click();
+  await expect(t.page.locator('#floating-action-status')).toContainText('Invoke the toolbar');
+  await expect(t.website.locator('[data-local-floating-actions]')).toHaveCount(0);
+  await t.page.close();
+  const opening = t.context.waitForEvent('page');
+  await t.invoke();
+  const live = await opening, page = t.website;
+  await live.waitForURL(/extension\/recorder.html/);
+  const panel = page.locator('[data-local-floating-actions]');
+  const result = id => live.locator(`[data-display="result-${id}"] .display-content`);
+  await expect(live.locator('#graph-action-buttons button')).toHaveText(['Run action']);
+  await expect(panel).toHaveCount(0);
+  await live.locator('#start').click();
+  await expect(panel).toBeVisible();
+  await page.bringToFront();
+  await page.evaluate(() => {
+    getSelection().selectAllChildren(document.querySelector('#editable'));
+    document.addEventListener('click', () => getSelection().removeAllRanges());
+  });
+  await expect(result('a')).toBeEmpty();
+  const initial = await panel.boundingBox();
+  await dragDisplay(page, initial, -90, 100);
+  const box = await panel.boundingBox();
+  expect(box.x).toBeCloseTo(initial.x - 90, 0);
+  expect(box.y).toBeCloseTo(initial.y + 100, 0);
+  // Real pointer clicks in the two 44px rows inside the closed shadow root.
+  const click = offset => page.mouse.click(box.x + box.width / 2, box.y + box.height - offset);
+  await click(76);
+  await expect(result('a')).toHaveText('draft');
+  expect(await page.evaluate(() => getSelection().toString())).toBe('draft');
+  const field = page.locator('#chosen');
+  await field.evaluate(element => { element.focus(); element.setSelectionRange(1, 5); });
+  await expect(result('b')).toBeEmpty();
+  await click(28);
+  await expect(result('b')).toHaveText('xist');
+  await expect(result('a')).toHaveText('draft');
+  await expect(field).toBeFocused();
+  expect(await field.evaluate(element => [element.selectionStart, element.selectionEnd])).toEqual([1, 5]);
+  await live.locator('#stop').click();
+  await expect(panel).toHaveCount(0);
+  await live.locator('#start').click();
+  await expect(panel).toBeVisible();
+  await live.close();
+  await expect(panel).toHaveCount(0);
+  const reopening = t.context.waitForEvent('page');
+  await t.invoke();
+  const fresh = await reopening;
+  await fresh.waitForURL(/extension\/recorder.html/);
+  await fresh.locator('#start').click();
+  await expect(panel).toBeVisible();
+  await page.reload();
+  await expect(fresh.locator('#floating-action-status')).toContainText('unavailable');
+  await expect(panel).toHaveCount(0);
 });
 
 test('toolbar Selected Text reads the authorized document only while Live runs and keeps the snapshot for Graph Actions', async ({ targets: t }) => {

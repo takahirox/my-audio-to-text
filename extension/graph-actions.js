@@ -14,7 +14,8 @@ export function graphActions(graph, owner, running) {
     .sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0).map(spec => {
       const reachable = owner?.pipeline?.entries.get(spec.id)?.reachable || new Set();
       const reason = actionReason(owner, reachable, running);
-      return { id: spec.id, label: buttonLabel(spec.settings.label), disabled: !!reason, reason };
+      return { id: spec.id, label: buttonLabel(spec.settings.label), presentation: spec.settings.presentation ?? 'graph-actions',
+        disabled: !!reason, reason };
     });
 }
 

@@ -327,8 +327,14 @@ current native caret on desktop.
 
 To run a graph, connect a Display, Floating Display, Speaker,
 Audio player / WAV, or Focused Application Text Output. Button Nodes with executable paths appear under **Graph
-Actions**. A Button wired to `Hold.trigger` emits the held `TEXT` at every
-accepted click. Display renders text, keyed pairs, and keyed history snapshots
+Actions** by default. Choose **Floating** in a Button's presentation setting
+to show it under the graph name in the always-on-top status panel while running.
+Drag the top handle to move the panel. It accepts clicks without taking focus
+from the foreground app. Several Buttons and graphs can share the panel.
+Stop or Cancel removes the controls for that execution.
+
+Each accepted Button click triggers a connected Hold to emit its stored
+`TEXT`. Display renders text, keyed pairs, and keyed history snapshots
 in their configured tabs. Speaker plays clips and streaming audio. Audio player
 / WAV retains generated clips for replay and saving. For focused output, use a
 shortcut or the tray to keep the intended field focused at Start. You can
@@ -353,7 +359,7 @@ another app. Selecting different text replaces the value. **Stop** and
 - On-demand processing — connect `Selected Text.text → Hold.input` and
   `Button.trigger → Hold.trigger`, then connect
   `Hold.value → Text Processing.input1` and `Text Processing.result → Display.input1`.
-  Each accepted click in **Run graphs → Graph Actions** processes the latest selection,
+  Each accepted click in **Run graphs → Graph Actions** or on a floating Button processes the latest selection,
   including when it matches the previous click. Select text before pressing
   the Button because Text Processing requires a nonempty input.
 
@@ -390,8 +396,8 @@ the requested Copy or race with restoration.
 
 On X11, enable AT-SPI accessibility in the desktop session. The helper
 reads exposed selections directly without using the clipboard or sending
-a shortcut. On both platforms, Graph Actions use the last selection
-from an external app.
+a shortcut. On macOS and X11, floating Buttons and Graph Actions use the
+last selection from an external app.
 
 ### Models and hardware
 

@@ -49,6 +49,7 @@ test('Live Graph Actions: manual ASR snapshots, keyboard/touch, busy, tabs, Stop
     await expect(editor.getByRole('button', { name: 'held input trigger', exact: true })).toBeVisible();
     await editor.getByRole('button', { name: 'Select generate', exact: true }).click();
     await expect(editor.getByLabel('generate label', { exact: true })).toHaveValue('Generate summary');
+    await expect(editor.getByLabel('generate presentation')).toHaveValue('graph-actions');
     await editor.evaluate(async graph => (await import('./graph-library.js')).saveLiveGraphData(localStorage, graph), graph);
     await editor.reload();
     expect(await editor.evaluate(async () => (await import('./graph-library.js')).readLiveGraphData(localStorage))).toEqual(graph);
@@ -158,6 +159,8 @@ test('Button Sources palette, caption Save/Load/Import/Export, duplicate caption
     await expect(editor.locator('#graph-node-type [role="option"][data-type=Button]')).toHaveCount(1);
     await expect(editor.locator('#graph-node-type [role="option"][data-type=SelectedText]')).toHaveCount(1);
     await editor.locator('#graph-palette-toggle').click();
+    await editor.getByRole('button', { name: 'Select parked', exact: true }).click();
+    await editor.getByLabel('parked presentation').selectOption({ label: 'Floating' });
     await editor.getByRole('button', { name: 'Select z', exact: true }).click();
     await expect(editor.getByRole('button', { name: 'z output trigger', exact: true })).toBeVisible();
     expect(await editor.locator('[data-node=z] [data-direction=input]').count()).toBe(0);
@@ -167,6 +170,7 @@ test('Button Sources palette, caption Save/Load/Import/Export, duplicate caption
     await settleAutoSave(editor);
     await editor.reload();
     const saved = await editor.evaluate(async () => (await import('./graph-library.js')).readLiveGraphData(localStorage));
+    expect(saved.nodes.find(n => n.id === 'parked').settings.presentation).toBe('floating');
     expect(saved.nodes.filter(n => ['a', 'z'].includes(n.id)).map(n => n.settings.label)).toEqual(['Duplicate', 'Duplicate']);
     await editor.getByRole('button', { name: 'Select z', exact: true }).click();
     await editor.getByLabel('z label', { exact: true }).fill('Unsaved'); await editor.getByLabel('z label', { exact: true }).press('Tab');
@@ -181,6 +185,8 @@ test('Button Sources palette, caption Save/Load/Import/Export, duplicate caption
     await editor.locator('input[type=file]').setInputFiles({ name: 'buttons.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(exported)) });
     await expect(editor.locator('#graph-errors')).toBeEmpty();
     await settleAutoSave(editor);
+    await editor.getByRole('button', { name: 'Select parked', exact: true }).click();
+    await expect(editor.getByLabel('parked presentation')).toHaveValue('floating');
     const page = await context.newPage(); await page.goto(base + 'recorder.html');
     const buttons = page.locator('#graph-action-buttons button');
     await expect(buttons).toHaveCount(2); expect(await buttons.evaluateAll(nodes => nodes.map(n => n.dataset.nodeId))).toEqual(['a', 'z']);
