@@ -153,7 +153,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (message.type === 'get-live-graph-state') { respond(graphState(session.view)); return; }
 });
 chrome.tabs.onRemoved.addListener(tabId => { session.tabEnded(tabId); });
-chrome.tabs.onUpdated.addListener((tabId, change) => { if (change.status === 'loading') { session.tabEnded(tabId); } });
+chrome.tabs.onUpdated.addListener((tabId, change) => { if (change.status === 'loading') session.tabLoading(tabId); });
 stateChannel.onmessage = ({ data }) => { if (data.type === 'get-live-graph-state' && !closed) stateChannel.postMessage(graphState(session.view)); };
 window.addEventListener('pagehide', () => { stateChannel.postMessage({ sessionId, state: 'idle' }); closed = true; void session.close(); clearAudio(); stateChannel.close(); });
 window.addEventListener('error', event => session.fail(event.message));
@@ -169,9 +169,19 @@ async function invokeTab(tabId) {
   if (!refreshSaved()) return;
   const key = liveTabGrantKey(sessionId);
   const grant = (await chrome.storage.session.get(key).catch(() => ({})))[key];
-  if (grant?.tabId === tabId && grant.pageTarget?.tabId === tabId
+  if (grant?.tabId === tabId && grant.pageTarget?.tabId === tabId && grant.pageTarget.documentId
       && (grant.windowId === undefined || grant.windowId === (await chrome.windows.getCurrent()).id)) {
-    session.selectionTarget = grant.pageTarget;
+    // Chrome also reports loading for same-document history changes. Keep a
+    // passive port to the granted document across Start/Stop, without reading
+    // selections or creating controls until a graph runs.
+    const target = grant.pageTarget;
+    const watch = chrome.tabs.connect(tabId, { name: 'live-page-watch', documentId: target.documentId });
+    watch.onDisconnect.addListener(() => {
+      void chrome.runtime.lastError; // An already-gone document also expires the grant.
+      session.pageEnded(target);
+    });
+    window.addEventListener('pagehide', () => watch.disconnect(), { once: true });
+    session.selectionTarget = target;
   }
   await session.prepareFocusedOutput(tabId);
   // Toolbar invocation selects the target. Capture and permission requests

@@ -177,8 +177,16 @@
     };
   }
   chrome.runtime.onConnect.addListener(port => {
-    if (port.name !== 'local-page-target' || port.sender?.id !== chrome.runtime.id) return;
+    if (port.sender?.id !== chrome.runtime.id) return;
     const live = port.sender.url?.split(/[?#]/)[0] === chrome.runtime.getURL('extension/recorder.html');
+    if (live && port.name === 'live-page-watch') {
+      // Also expire the grant when the document enters the back/forward cache.
+      const end = () => port.disconnect();
+      window.addEventListener('pagehide', end, { once: true });
+      port.onDisconnect.addListener(() => window.removeEventListener('pagehide', end));
+      return;
+    }
+    if (port.name !== 'local-page-target') return;
     let disposed = false, output, stopSelection, actions;
     const post = message => { if (!disposed) { try { port.postMessage(message); } catch { cleanup(); } } };
     function cleanup() {

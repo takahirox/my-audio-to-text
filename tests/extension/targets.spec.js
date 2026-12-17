@@ -225,16 +225,19 @@ test('first toolbar-created Live popup prepares a pre-focused editor before wind
   await expect(live.locator('[data-display="transcript"] .display-content')).toHaveText('confirmed fixture');
 });
 
-async function saveFloatingButtons(t) {
+async function saveFloatingButtons(t, sourceType = 'SelectedText') {
+  const source = graphNode(sourceType, 'source');
+  const port = sourceType === 'Text' ? 'value' : 'text';
+  if (sourceType === 'Text') source.settings.value = 'fixed text';
   const graph = {
-    version: GRAPH_VERSION, nodes: [graphNode('SelectedText', 'source'), graphNode('Display', 'latest')],
-    edges: [edge('source', 'text', 'latest', 'input1')],
+    version: GRAPH_VERSION, nodes: [source, graphNode('Display', 'latest')],
+    edges: [edge('source', port, 'latest', 'input1')],
   };
   for (const id of ['a', 'b', 'normal']) {
     const button = graphNode('Button', id);
     if (id !== 'normal') button.settings = { label: 'Show', presentation: 'floating' };
     graph.nodes.push(button, graphNode('Hold', 'hold-' + id), graphNode('Display', 'result-' + id));
-    graph.edges.push(edge('source', 'text', 'hold-' + id, 'input'), edge(id, 'trigger', 'hold-' + id, 'trigger'),
+    graph.edges.push(edge('source', port, 'hold-' + id, 'input'), edge(id, 'trigger', 'hold-' + id, 'trigger'),
       edge('hold-' + id, 'value', 'result-' + id, 'input1'));
   }
   await t.page.evaluate(async graph => (await import('./graph-library.js')).saveLiveGraphData(localStorage, graph), graph);
@@ -289,7 +292,13 @@ test('floating Buttons preserve document and field selections, move and detach w
   await expect(panel).toHaveCount(0);
 });
 
-test('floating Buttons survive same-document history changes and detach on reload', async ({ targets: t }) => {
+async function clickLastFloatingButton(page, panel) {
+  await page.bringToFront();
+  const box = await panel.boundingBox();
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height - 28);
+}
+
+test('floating Buttons survive same-document history changes and restart, then detach on reload', async ({ targets: t }) => {
   await saveFloatingButtons(t);
   await t.page.close();
   const opening = t.context.waitForEvent('page');
@@ -310,11 +319,44 @@ test('floating Buttons survive same-document history changes and detach on reloa
     }, method);
     await expect(live.locator('[data-display="latest"] .display-content')).toHaveText(method);
     await expect(panel).toBeVisible();
-    const box = await panel.boundingBox();
-    await page.mouse.click(box.x + box.width / 2, box.y + box.height - 28);
+    await clickLastFloatingButton(page, panel);
     await expect(result).toHaveText(method);
   }
+  await live.locator('#stop').click();
+  await expect(panel).toHaveCount(0);
+  await live.locator('#start').click();
+  await expect(panel).toBeVisible();
+  await expect(live.locator('[data-display="latest"] .display-content')).toHaveText('pushState');
+  await expect(result).toBeEmpty();
+  await clickLastFloatingButton(page, panel);
+  await expect(result).toHaveText('pushState');
   await page.reload();
+  await expect(live.locator('#floating-action-status')).toContainText('unavailable');
+  await expect(panel).toHaveCount(0);
+});
+
+test('floating Buttons without Selected Text survive history changes before Start and between runs', async ({ targets: t }) => {
+  await saveFloatingButtons(t, 'Text');
+  await t.page.close();
+  const opening = t.context.waitForEvent('page');
+  await t.invoke();
+  const live = await opening, page = t.website;
+  await live.waitForURL(/extension\/recorder.html/);
+  const panel = page.locator('[data-local-floating-actions]');
+  const result = live.locator('[data-display="result-b"] .display-content');
+  for (const path of ['/first', '/second']) {
+    await expect(live.locator('#start')).toBeEnabled();
+    await page.evaluate(path => history.pushState({}, '', path), path);
+    await live.locator('#start').click();
+    await expect(panel).toBeVisible();
+    await expect(result).toBeEmpty();
+    await clickLastFloatingButton(page, panel);
+    await expect(result).toHaveText('fixed text');
+    await live.locator('#stop').click();
+    await expect(panel).toHaveCount(0);
+  }
+  await page.reload();
+  await live.locator('#start').click();
   await expect(live.locator('#floating-action-status')).toContainText('unavailable');
   await expect(panel).toHaveCount(0);
 });

@@ -472,9 +472,16 @@ export class TabSession {
       ...(this.session ? {} : { translationStatus: translationEnabled ? 'Translation enabled for the next session' : 'Translation off' }) });
     if (changed && this.livePreparation && !this.session && !this.closed) void this.prepareModels();
   }
+  pageEnded(target) {
+    if (this.selectionTarget === target) this.selectionTarget = null;
+    if (this.session?.selectionTarget === target) this.session.selectionTarget = null;
+    this.update();
+  }
   tabEnded(tabId) {
-    if (this.selectionTarget?.tabId === tabId) this.selectionTarget = null;
-    if (this.session?.selectionTarget?.tabId === tabId) this.session.selectionTarget = null;
+    if (this.selectionTarget?.tabId === tabId) this.pageEnded(this.selectionTarget);
+    this.tabLoading(tabId);
+  }
+  tabLoading(tabId) {
     if (this.outputTarget?.tabId === tabId) this.outputTarget = null;
     if (this.session?.outputTarget?.tabId === tabId) {
       for (const spec of this.session.description?.nodes || []) if (FIELD_TYPES.includes(spec.type)) {
